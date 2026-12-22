@@ -1,8 +1,21 @@
 import { useState } from 'react';
-import { MessageSquare, PanelLeftClose, Plus, Search } from 'lucide-react';
+import {
+  ChevronRight,
+  Folder,
+  Layers,
+  MessageSquare,
+  MoreHorizontal,
+  PanelLeftClose,
+  Plus,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type { SessionSummary } from '@omuvo/protocol/v1';
 import { BrandMark } from '@omuvo/ui';
 import { translate } from './i18n';
+import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
+import type { Destination, Organization } from './organization';
+import './sidebar.css';
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -15,6 +28,13 @@ interface SidebarProps {
   listError: string;
   cursor: string | null;
   onMore: (cursor: string | null) => Promise<void>;
+  organization: Organization;
+}
+
+function activityDate({ updatedAt, createdAt }: SessionSummary) {
+  if (updatedAt && Number.isFinite(Date.parse(updatedAt))) return updatedAt;
+  if (createdAt && Number.isFinite(Date.parse(createdAt))) return createdAt;
+  return undefined;
 }
 
 export function Sidebar({
@@ -28,83 +48,334 @@ export function Sidebar({
   listError,
   cursor,
   onMore,
+  organization,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
-  const visible = sessions.filter((session) =>
-    session.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-  );
+  const [action, setAction] = useState<OrganizationAction | null>(null);
+  const [menu, setMenu] = useState('');
+  const [order, setOrder] = useState('recent');
+  const [showUnassigned, setShowUnassigned] = useState(true);
+  const [showDates, setShowDates] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const search = query.trim().toLocaleLowerCase();
+  const visible = sessions.filter((session) => {
+    const assigned = organization.assignments[session.sessionId];
+    const workspace = organization.workspaces.find(({ id }) => id === assigned?.workspaceId);
+    const project = workspace?.projects.find(({ id }) => id === assigned?.projectId);
+    return [session.title, workspace?.name, project?.name]
+      .join(' ')
+      .toLocaleLowerCase()
+      .includes(search);
+  });
+  if (order === 'title') {
+    visible.sort((first, second) => first.title.localeCompare(second.title));
+  } else {
+    visible.sort((first, second) => {
+      const firstDate = activityDate(first);
+      const secondDate = activityDate(second);
+      if (firstDate === secondDate) return 0;
+      if (!firstDate) return 1;
+      if (!secondDate) return -1;
+      return Date.parse(secondDate) - Date.parse(firstDate);
+    });
+  }
 
-  return (
-    <aside className={`sidebar ${open ? 'open' : ''}`} aria-label="会话侧栏" inert={!open}>
-      <div className="brand-row">
-        <div className="identity">
-          <BrandMark /> <span>omuvo</span>
-        </div>
+  function start(destination: Destination | null) {
+    organization.setDraftLocation(destination);
+    setMenu('');
+    onNew();
+  }
+
+  function show(next: OrganizationAction) {
+    setMenu('');
+    setAction(next);
+  }
+
+  function setExpanded(id: string) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }
+
+  function row(session: SessionSummary) {
+    const active = currentId === session.sessionId;
+    const date = showDates ? activityDate(session) : undefined;
+    return (
+      <div className={`organization-row ${active ? 'current' : ''}`} key={session.sessionId}>
         <button
           type="button"
-          className="icon-button collapse-button"
-          onClick={() => setOpen(false)}
-          title="收起侧栏"
-          aria-label="收起侧栏"
+          className={`session-entry ${active ? 'active' : ''}`}
+          onClick={() => {
+            setMenu('');
+            onSelect(session.sessionId);
+          }}
+          aria-current={active ? 'page' : undefined}
+          title={session.title}
         >
-          <PanelLeftClose size={17} />
+          <MessageSquare size={14} />
+          <span>{session.title}</span>
+          {date && <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>}
+        </button>
+        <button
+          type="button"
+          className="icon-button organization-action"
+          title="移动会话"
+          aria-label={`移动会话：${session.title}`}
+          onClick={() => show({ kind: 'move', session })}
+        >
+          <MoreHorizontal size={15} />
         </button>
       </div>
-      <button type="button" className="new-session" onClick={onNew}>
-        <Plus size={17} /> {translate('session.new')}
-      </button>
-      <label className="search-box">
-        <Search size={16} aria-hidden="true" />
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索会话"
-          aria-label="搜索会话"
-        />
-      </label>
-      <nav className="session-nav" aria-label="会话">
-        <h2>会话</h2>
-        {visible.length ? (
-          visible.map((session) => (
-            <button
-              type="button"
-              key={session.sessionId}
-              className={`session-entry ${currentId === session.sessionId ? 'active' : ''}`}
-              onClick={() => onSelect(session.sessionId)}
-              aria-current={currentId === session.sessionId ? 'page' : undefined}
-              title={session.title}
-            >
-              <MessageSquare size={15} />
-              <span>{session.title}</span>
-            </button>
-          ))
-        ) : (
-          <p className="sidebar-empty">
-            {listing ? '正在读取会话…' : query ? '没有匹配的会话' : '暂无会话'}
-          </p>
-        )}
-        {listError && (
-          <p className="sidebar-empty" role="alert">
-            {listError}
-          </p>
-        )}
-        {(cursor || listError) && (
+    );
+  }
+
+  function branch(
+    id: string,
+    name: string,
+    kind: 'workspace' | 'project',
+    actions: React.ReactNode,
+  ) {
+    const Icon = kind === 'workspace' ? Layers : Folder;
+    return (
+      <>
+        <div className="organization-row">
           <button
-            className="load-more"
             type="button"
-            disabled={listing}
-            onClick={() => onMore(cursor)}
+            className="organization-branch"
+            aria-expanded={!collapsed.has(id)}
+            onClick={() => setExpanded(id)}
           >
-            {listing ? '正在加载…' : listError ? '重试' : '加载更多'}
+            <ChevronRight size={13} className="organization-chevron" />
+            <Icon size={14} />
+            <span>{name}</span>
           </button>
+          <button
+            type="button"
+            className="icon-button organization-action"
+            aria-label={`${name} 操作`}
+            title={`${name} 操作`}
+            aria-expanded={menu === id}
+            onClick={() => setMenu(menu === id ? '' : id)}
+          >
+            <MoreHorizontal size={15} />
+          </button>
+        </div>
+        {menu === id && <div className="organization-menu">{actions}</div>}
+      </>
+    );
+  }
+
+  const unassigned = visible.filter(({ sessionId }) => !organization.assignments[sessionId]);
+
+  return (
+    <>
+      <aside
+        className={`sidebar ${open ? 'open' : ''}`}
+        aria-label="会话侧栏"
+        inert={!open}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && menu) setMenu('');
+        }}
+      >
+        <div className="brand-row">
+          <div className="identity">
+            <BrandMark /> <span>omuvo</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button collapse-button"
+            onClick={() => setOpen(false)}
+            title="收起侧栏"
+            aria-label="收起侧栏"
+          >
+            <PanelLeftClose size={17} />
+          </button>
+        </div>
+        <button type="button" className="new-session" onClick={() => start(null)}>
+          <Plus size={17} /> {translate('session.new')}
+        </button>
+        <label className="search-box">
+          <Search size={16} aria-hidden="true" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+          />
+        </label>
+        <nav className="session-nav" aria-label="会话">
+          {showUnassigned && unassigned.length > 0 && (
+            <section className="organization-section">
+              <h2>未归类</h2>
+              {unassigned.map(row)}
+            </section>
+          )}
+          <section className="organization-section">
+            <div className="organization-heading">
+              <h2>工作区</h2>
+              <button
+                type="button"
+                className="icon-button organization-action"
+                aria-label="新建工作区"
+                title="新建工作区"
+                onClick={() => show({ kind: 'workspace' })}
+              >
+                <Plus size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-button organization-action"
+                aria-label="会话列表设置"
+                title="会话列表设置"
+                aria-expanded={menu === 'settings'}
+                onClick={() => setMenu(menu === 'settings' ? '' : 'settings')}
+              >
+                <SlidersHorizontal size={15} />
+              </button>
+            </div>
+            {menu === 'settings' && (
+              <div className="organization-menu organization-settings">
+                <label>
+                  排序
+                  <select value={order} onChange={(event) => setOrder(event.target.value)}>
+                    <option value="recent">最近活动</option>
+                    <option value="title">标题</option>
+                  </select>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={showUnassigned}
+                    onChange={(event) => setShowUnassigned(event.target.checked)}
+                  />
+                  显示未归类会话
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={showDates}
+                    onChange={(event) => setShowDates(event.target.checked)}
+                  />
+                  显示会话日期
+                </label>
+              </div>
+            )}
+            {organization.workspaces.map((workspace) => {
+              const workspaceId = workspace.id;
+              const matching = visible.filter(
+                ({ sessionId }) => organization.assignments[sessionId]?.workspaceId === workspaceId,
+              );
+              if (
+                search &&
+                !matching.length &&
+                !workspace.name.toLocaleLowerCase().includes(search) &&
+                !workspace.projects.some(({ name }) => name.toLocaleLowerCase().includes(search))
+              )
+                return null;
+              return (
+                <div key={workspaceId}>
+                  {branch(
+                    workspaceId,
+                    workspace.name,
+                    'workspace',
+                    <>
+                      <button type="button" onClick={() => start({ workspaceId })}>
+                        在这里新建对话
+                      </button>
+                      <button type="button" onClick={() => show({ kind: 'project', workspace })}>
+                        新建项目
+                      </button>
+                      <button type="button" onClick={() => show({ kind: 'promote', workspace })}>
+                        转为项目
+                      </button>
+                    </>,
+                  )}
+                  {(!collapsed.has(workspaceId) || search) && (
+                    <div className="organization-children">
+                      {workspace.projects.map((project) => {
+                        const projectId = project.id;
+                        const entries = matching.filter(
+                          ({ sessionId }) =>
+                            organization.assignments[sessionId]?.projectId === projectId,
+                        );
+                        if (
+                          search &&
+                          !entries.length &&
+                          !project.name.toLocaleLowerCase().includes(search)
+                        )
+                          return null;
+                        return (
+                          <div key={projectId}>
+                            {branch(
+                              projectId,
+                              project.name,
+                              'project',
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => start({ workspaceId, projectId })}
+                                >
+                                  在这里新建对话
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    show({ kind: 'directory', title: `${project.name} · 绑定目录` })
+                                  }
+                                >
+                                  查看绑定目录
+                                </button>
+                              </>,
+                            )}
+                            {(!collapsed.has(projectId) || search) && (
+                              <div className="organization-children">{entries.map(row)}</div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {matching
+                        .filter(({ sessionId }) => !organization.assignments[sessionId]?.projectId)
+                        .map(row)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+          {!visible.length && (
+            <p className="sidebar-empty">
+              {listing ? '正在读取会话…' : query ? '没有匹配的会话' : '暂无会话'}
+            </p>
+          )}
+          {listError && (
+            <p className="sidebar-empty" role="alert">
+              {listError}
+            </p>
+          )}
+          {(cursor || listError) && (
+            <button
+              className="load-more"
+              type="button"
+              disabled={listing}
+              onClick={() => onMore(cursor)}
+            >
+              {listing ? '正在加载…' : listError ? '重试' : '加载更多'}
+            </button>
+          )}
+        </nav>
+        {organization.workspaces.length > 0 && (
+          <p className="organization-session-notice">归类与工作区记忆仅保留在此窗口。</p>
         )}
-      </nav>
-      <div className="sidebar-footer">
-        <span className="device-mark" aria-hidden="true">
-          O
-        </span>
-        <span>本机工作台</span>
-      </div>
-    </aside>
+      </aside>
+      {action && (
+        <OrganizationActionDialog
+          action={action}
+          organization={organization}
+          onClose={() => setAction(null)}
+        />
+      )}
+    </>
   );
 }

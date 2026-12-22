@@ -4,8 +4,8 @@ import {
   AlertCircle,
   Braces,
   ClipboardList,
+  GitCompare,
   PanelLeftOpen,
-  RefreshCw,
   ScanSearch,
 } from 'lucide-react';
 import { RequestError, RuntimeClient } from '@omuvo/client';
@@ -14,14 +14,21 @@ import type {
   ErrorReason,
   InteractionResponse,
   OperationReceipt,
+  TimelineItem,
 } from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
+import { ChangesPanel } from './ChangesPanel';
+import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
 import { Sidebar } from './Sidebar';
+import { Workbench, useNarrowWorkbench } from './Workbench';
+import { usesLocalModel } from './agent';
 import { locale, translate } from './i18n';
+import { useOrganization } from './organization';
 import { useRuntime, useSession, useSessions, waitForSnapshot } from './useSessions';
+import { workbenchLabels as labels } from './workbenchLabels';
 import './styles.css';
 
 const suggestions = [
@@ -35,7 +42,7 @@ function Welcome({ onSuggest }: { onSuggest: (prompt: string) => void }) {
     <section className="welcome" aria-label={translate('welcome.label')}>
       <SignalArt />
       <h2>{translate('welcome.title')}</h2>
-      <p>{translate('welcome.description')}</p>
+      <p>{usesLocalModel ? labels.localModelWelcome : translate('welcome.description')}</p>
       <div className="suggestions">
         {suggestions.map(([Icon, label, prompt]) => (
           <button type="button" onClick={() => onSuggest(translate(prompt))} key={label}>
@@ -86,6 +93,9 @@ function App() {
   const [client] = useState(() => new RuntimeClient());
   const [open, setOpen] = useState(() => !matchMedia('(max-width: 680px)').matches);
   const [currentId, setCurrentId] = useState(sessionIdFromUrl);
+  const narrow = useNarrowWorkbench(setOpen);
+  const organization = useOrganization(currentId);
+  const [selectedChange, selectChange] = useState<{ sessionId: string | null; itemId: string }>();
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [notices, setNotices] = useState(new Map<string, Notice>());
   const [pending, setPending] = useState(new Set<string>());
@@ -101,10 +111,14 @@ function App() {
   const list = useSessions(client, can('Session.list'));
   const { view, retry } = useSession(client, currentId, list.putSession);
   const snapshot = view?.snapshot;
-  const key = currentId ?? '';
+  const key = currentId ?? organization.draftKey;
   const value = drafts.get(key) ?? '';
   const notice = notices.get(key);
   const items = snapshot?.timeline.items ?? [];
+  const changes = items.filter(
+    (item): item is Extract<TimelineItem, { kind: 'diff' }> => item.kind === 'diff',
+  );
+  const activeChange = selectedChange?.sessionId === currentId ? selectedChange.itemId : '';
   const requests = snapshot?.interactions ?? [];
   const turn = snapshot?.turn;
   const running =
@@ -175,7 +189,7 @@ function App() {
       selected.current = id;
       setCurrentId(id);
     }
-    if (matchMedia('(max-width: 680px)').matches) setOpen(false);
+    if (narrow) setOpen(false);
   }
 
   function changeDraft(text: string) {
@@ -293,6 +307,7 @@ function App() {
   function send() {
     if (!value.trim() || running || !maySend) return;
     const version = selectionVersion.current;
+    const attachment = organization.attachment;
     void withPending(key, async (retarget) => {
       let id = currentId;
       let revision = snapshot?.revision;
@@ -300,19 +315,21 @@ function App() {
         let createdId: string | undefined;
         const created = await write(
           key,
-          () => client.create({}),
+          () => client.create(organization.projectName ? { workspaceId: 'local' } : {}),
           (receipt) => {
             const target = receipt.details?.sessionId;
             if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
             createdId = target;
+            const stillSelected = selectionVersion.current === version;
+            organization.created(target, stillSelected);
             setDrafts((previous) => {
               const moved = new Map(previous);
               if (!moved.has(target)) moved.set(target, value);
-              if (moved.get('') === value) moved.delete('');
+              if (moved.get(key) === value) moved.delete(key);
               return moved;
             });
             void list.loadPage(null);
-            if (selectionVersion.current === version) choose(target);
+            if (stillSelected) choose(target);
           },
         );
         if (!created || !createdId) return;
@@ -323,10 +340,16 @@ function App() {
       if (!revision) throw new Error('等待会话同步后再发送，草稿已保留。');
       const sessionId = id;
       const expectedRevision = revision;
+      const submittedAttachment =
+        attachment?.workspaceId === organization.workspaceForSend(sessionId)
+          ? attachment
+          : undefined;
+      const text = submittedAttachment ? value + '\n\n' + submittedAttachment.text : value;
       await write(
         sessionId,
-        () => client.startTurn({ sessionId, expectedRevision, text: value }),
+        () => client.startTurn({ sessionId, expectedRevision, text }),
         (receipt) => {
+          if (submittedAttachment) organization.clearAttachment(submittedAttachment);
           const turnId = receipt.details?.turnId;
           if (turnId)
             setSent((current) => new Map(current).set(sessionId, { turnId, text: value }));
@@ -378,31 +401,42 @@ function App() {
   const retryable = unavailable || reconnecting;
 
   return (
-    <div className={open ? 'workspace' : 'workspace sidebar-closed'}>
-      <Sidebar
-        sessions={list.sessions}
-        currentId={currentId}
-        open={open}
-        setOpen={setOpen}
-        onNew={() => {
-          choose(null);
-          setFocusVersion((number) => number + 1);
-        }}
-        onSelect={choose}
-        listing={list.listing}
-        listError={list.listError}
-        cursor={list.cursor}
-        onMore={list.loadPage}
-      />
-      {open && (
-        <button
-          type="button"
-          className="sidebar-backdrop"
-          aria-label="收起会话侧栏"
-          onClick={() => setOpen(false)}
+    <Workbench
+      open={open}
+      setOpen={setOpen}
+      narrow={narrow}
+      onMemory={organization.openMemory}
+      label={label}
+      statusClass={statusClass}
+      runtimeState={runtimeState}
+      onRetry={
+        retryable
+          ? () => {
+              if (view?.status === 'error') retry();
+              client.connect();
+            }
+          : undefined
+      }
+      sidebar={
+        <Sidebar
+          sessions={list.sessions}
+          currentId={currentId}
+          open={open}
+          setOpen={setOpen}
+          onNew={() => {
+            choose(null);
+            setFocusVersion((number) => number + 1);
+          }}
+          onSelect={choose}
+          listing={list.listing}
+          listError={list.listError}
+          cursor={list.cursor}
+          onMore={list.loadPage}
+          organization={organization}
         />
-      )}
-      <main className="main-panel" inert={open && matchMedia('(max-width: 680px)').matches}>
+      }
+    >
+      <main className="main-panel">
         <header className="main-header">
           <div className="header-title">
             {!open && (
@@ -416,130 +450,144 @@ function App() {
                 <PanelLeftOpen size={18} />
               </button>
             )}
+            {organization.path && (
+              <span className="header-breadcrumb" title={organization.path}>
+                {organization.path} /
+              </span>
+            )}
             <h1 title={title}>{title}</h1>
           </div>
           <div className="header-status">
-            <span
-              role="status"
-              data-runtime-state={runtimeState}
-              className={['status-pill', statusClass].join(' ')}
-            >
-              {label}
-            </span>
-            {retryable && (
+            {changes.length > 0 && (
               <button
                 type="button"
-                className="icon-button"
-                title="重试连接"
-                aria-label="重试连接"
+                className="workbench-button"
+                aria-controls="session-changes"
+                aria-expanded={Boolean(activeChange)}
                 onClick={() => {
-                  if (view?.status === 'error') retry();
-                  client.connect();
+                  selectChange(
+                    activeChange ? undefined : { sessionId: currentId, itemId: changes[0].itemId },
+                  );
                 }}
               >
-                <RefreshCw size={15} />
+                <GitCompare size={15} /> {labels.changes} <span>{changes.length}</span>
               </button>
             )}
           </div>
         </header>
-        <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
-          {empty ? (
-            <Welcome
-              onSuggest={(prompt) => {
-                changeDraft(prompt);
-                setFocusVersion((number) => number + 1);
-              }}
-            />
-          ) : !snapshot ? (
-            <div className="loading-session" role="status">
-              {readError ? '无法打开会话' : '正在读取会话…'}
-            </div>
-          ) : (
-            <Conversation
-              key={currentId}
-              items={items}
-              earlier={snapshot.timeline.earlier}
-              running={running && requests.length === 0}
-              requestCount={requests.length}
-            >
-              {requests.map((prompt) => (
-                <RequestCard
-                  key={prompt.interactionId}
-                  request={prompt}
-                  busy={pending.has(key) || !mayRespond}
-                  onRespond={(response: InteractionResponse) => {
-                    if (mayRespond && currentId) {
-                      relay(() =>
-                        client.respond({
-                          sessionId: currentId,
-                          turnId: prompt.turnId,
-                          interactionId: prompt.interactionId,
-                          response,
-                        }),
-                      );
-                    }
-                  }}
-                />
-              ))}
-            </Conversation>
-          )}
-          <div className="compose-area">
-            {failure && (
-              <div className="message-error" role="alert">
-                <AlertCircle size={16} />
-                <div>
-                  <div>{failure}</div>
-                  {recovery && (
-                    <>
-                      <small>操作 ID {recovery.operationId}</small>
-                      <div className="message-error-actions">
-                        <button
-                          type="button"
-                          disabled={!can('Operation.get') || pending.has(key)}
-                          onClick={recover}
-                        >
-                          查询操作
-                        </button>
-                        {mayRelease && (
+        <div className="conversation-region">
+          <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
+            {empty ? (
+              <Welcome
+                onSuggest={(prompt) => {
+                  changeDraft(prompt);
+                  setFocusVersion((number) => number + 1);
+                }}
+              />
+            ) : !snapshot ? (
+              <div className="loading-session" role="status">
+                {readError ? '无法打开会话' : '正在读取会话…'}
+              </div>
+            ) : (
+              <Conversation
+                key={currentId}
+                items={items}
+                earlier={snapshot.timeline.earlier}
+                running={running && requests.length === 0}
+                requestCount={requests.length}
+                onChangeSelect={(itemId) => selectChange({ sessionId: currentId, itemId })}
+              >
+                {requests.map((prompt) => (
+                  <RequestCard
+                    key={prompt.interactionId}
+                    request={prompt}
+                    busy={pending.has(key) || !mayRespond}
+                    onRespond={(response: InteractionResponse) => {
+                      if (mayRespond && currentId) {
+                        relay(() =>
+                          client.respond({
+                            sessionId: currentId,
+                            turnId: prompt.turnId,
+                            interactionId: prompt.interactionId,
+                            response,
+                          }),
+                        );
+                      }
+                    }}
+                  />
+                ))}
+              </Conversation>
+            )}
+            <div className="compose-area">
+              {failure && (
+                <div className="message-error" role="alert">
+                  <AlertCircle size={16} />
+                  <div>
+                    <div>{failure}</div>
+                    {recovery && (
+                      <>
+                        <small>操作 ID {recovery.operationId}</small>
+                        <div className="message-error-actions">
                           <button
                             type="button"
-                            disabled={pending.has(key)}
-                            onClick={() =>
-                              setNotice(key, {
-                                text: '原操作结果仍未确认。草稿已保留，继续操作需要重新提交。',
-                                recovery: { ...recovery, released: true },
-                              })
-                            }
+                            disabled={!can('Operation.get') || pending.has(key)}
+                            onClick={recover}
                           >
-                            已核对，解除界面限制
+                            查询操作
                           </button>
-                        )}
-                      </div>
-                    </>
-                  )}
+                          {mayRelease && (
+                            <button
+                              type="button"
+                              disabled={pending.has(key)}
+                              onClick={() =>
+                                setNotice(key, {
+                                  text: '原操作结果仍未确认。草稿已保留，继续操作需要重新提交。',
+                                  recovery: { ...recovery, released: true },
+                                })
+                              }
+                            >
+                              已核对，解除界面限制
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
-            <Composer
-              value={value}
-              onChange={changeDraft}
-              onSend={send}
-              onStop={() => {
-                if (mayStop && currentId && turn) {
-                  relay(() => client.stopTurn({ sessionId: currentId, turnId: turn.turnId }));
-                }
-              }}
-              running={running}
-              canSend={maySend}
-              canStop={mayStop}
-              busy={pending.has(key)}
-              focusVersion={focusVersion}
-            />
-            <p className="compose-hint">会话由本机 Codex 处理，模型请求使用你的 Codex 配置。</p>
+              )}
+              <Composer
+                value={value}
+                onChange={changeDraft}
+                onSend={send}
+                onStop={() => {
+                  if (mayStop && currentId && turn) {
+                    relay(() => client.stopTurn({ sessionId: currentId, turnId: turn.turnId }));
+                  }
+                }}
+                running={running}
+                canSend={maySend}
+                canStop={mayStop}
+                busy={pending.has(key)}
+                focusVersion={focusVersion}
+                projectName={organization.projectName}
+                onMemory={organization.openMemory}
+                memoryAttached={Boolean(organization.attachment)}
+              />
+              {usesLocalModel && <p className="compose-hint">{labels.localModel}</p>}
+            </div>
           </div>
+          {changes.length > 0 && activeChange && (
+            <ChangesPanel
+              entries={changes}
+              selectedId={activeChange}
+              onSelect={(itemId) => selectChange({ sessionId: currentId, itemId })}
+              onClose={() => selectChange(undefined)}
+            />
+          )}
         </div>
       </main>
-    </div>
+      <MemoryDialog organization={organization} />
+    </Workbench>
   );
 }
 

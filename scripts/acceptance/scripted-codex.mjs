@@ -11,6 +11,7 @@ const threads = [
 let turnCount = 0;
 let active;
 let pendingApproval;
+let rejectedFirstMemoryTurn = false;
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const notify = (method, params) => emit({ method, params });
@@ -41,6 +42,17 @@ input.on('line', (line) => {
     case 'thread/list':
       reply({ data: threads, nextCursor: null });
       break;
+    case 'thread/start': {
+      const created = {
+        id: `native-new-${threads.length}`,
+        cwd: workspace,
+        preview: '',
+        turns: [],
+      };
+      threads.push(created);
+      reply({ thread: created });
+      break;
+    }
     case 'thread/read':
     case 'thread/resume':
       if (!thread) throw new Error('unknown fixture thread');
@@ -48,6 +60,15 @@ input.on('line', (line) => {
       break;
     case 'turn/start': {
       if (!thread || active) throw new Error('unexpected native start');
+      const text = request.params.input[0].text;
+      if (text.startsWith('Retry the first workspace turn')) {
+        record(`native/memory-turn:${JSON.stringify(text)}`);
+        if (!rejectedFirstMemoryTurn) {
+          rejectedFirstMemoryTurn = true;
+          emit({ id: request.id, error: { code: -32000, message: 'fixture rejected first turn' } });
+          break;
+        }
+      }
       turnCount += 1;
       const threadId = thread.id;
       const turn = { id: `native-turn-${turnCount}`, status: 'inProgress' };
@@ -66,7 +87,7 @@ input.on('line', (line) => {
         delta: `Fixture turn ${turnCount}`,
       });
       reply({ turn });
-      if (request.params.input[0].text === 'approval') {
+      if (text === 'approval') {
         const id = 9000 + turnCount;
         pendingApproval = { id, threadId };
         emit({

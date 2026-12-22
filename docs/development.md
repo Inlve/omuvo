@@ -16,13 +16,21 @@ pnpm dev
 
 `pnpm dev` builds and opens the desktop workbench. The first launch may download the pinned Electron version. To choose a cache location, set `electron_config_cache` to a writable directory, then run `pnpm --filter @omuvo/desktop exec install-electron`. The Runtime listens on `127.0.0.1` only. Closing the window can leave the Runtime running, and on macOS the Dock can reopen the window. Press Ctrl-C to end the development session.
 
+### Local model development
+
+On Unix, run `pnpm dev:web:ollama` with Ollama already listening on `127.0.0.1:11434` and the local GGUF model `guoxuter/ov_intent_analysis_sft:v7_q8` installed. Open the printed access link in a dedicated browser profile. The launcher constructs an isolated Web build, Runtime database, and workspace in a private temporary directory. Press Ctrl-C to stop and clean up. It does not install a model, launch Codex, read native history, execute tools, or use cloud fallback.
+
+The development adapter translates the existing local conversation path into bounded, streamed model requests. It uses one model request at a time and keeps short histories in memory. This intent analysis model exercises request and response plumbing; its output can differ from a general-purpose agent.
+
 ## Commands
 
 Run `pnpm test:runtime` with Codex on PATH to exercise the Rust server with two controllers and a read-only observer, then restart the Runtime and read native history. This uses a temporary home and a loopback Responses fixture. Run `OMUVO_TEST_IDLE=1 pnpm test:runtime` to also check a second turn after 65 seconds of inactivity. The manual release workflow runs the shorter test on Linux and macOS. The Windows job exercises the Rust suites without the CLI integration.
 
 The [local transport](../packages/contracts/v1/transport.en.md) issues short-lived access links. Keep them out of logs and review comments. Use a dedicated browser profile for Web access. Loopback cookies are shared across ports on the same host. Use a separate private state directory for each test environment.
 
-Run `pnpm test:desktop-web` on a graphical Unix workstation with Chrome, Electron and Codex installed. The suite builds the workspace and opens isolated Electron and Chrome profiles with temporary state. It uses the installed Chrome or `OMUVO_TEST_CHROME`. The native CLI uses a loopback model fixture. A scripted adapter provides deterministic approval and stop races. This GUI suite runs separately from headless `pnpm verify`.
+For workbench changes, start with `pnpm test:workbench` on a graphical Unix workstation with Chrome and Electron installed. It runs the scripted Desktop/Web approval, stale-stop and draft checks and the workbench organization and memory checks serially. It uses an adapter fixture with temporary state and needs neither Codex nor Ollama.
+
+When checking real local inference, run `pnpm test:web:ollama` with Chrome and the local Ollama model. It covers streaming across two turns and view recovery after reload. For native app-server compatibility, run `pnpm test:desktop-web` with the local Codex CLI installed. The native test uses a loopback model fixture and the suite also runs the scripted Desktop/Web case. These acceptance commands run separately from headless `pnpm verify`. Set `OMUVO_TEST_CHROME` to override the installed Chrome executable.
 
 | Command                                                                                               | Purpose                                                                               |
 | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |

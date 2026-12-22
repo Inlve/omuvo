@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { ArrowUp, Square, Terminal } from 'lucide-react';
+import { ArrowUp, BookOpen, Folder, Square, Terminal } from 'lucide-react';
+import { agentName } from './agent';
+import { workbenchLabels as labels } from './workbenchLabels';
 
 interface ComposerProps {
   value: string;
@@ -11,6 +13,9 @@ interface ComposerProps {
   busy: boolean;
   running: boolean;
   focusVersion: number;
+  projectName: string;
+  onMemory: () => void;
+  memoryAttached: boolean;
 }
 
 export function Composer({
@@ -23,6 +28,9 @@ export function Composer({
   busy,
   running,
   focusVersion,
+  projectName,
+  onMemory,
+  memoryAttached,
 }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null);
 
@@ -41,7 +49,7 @@ export function Composer({
       <textarea
         ref={field}
         aria-label="消息"
-        placeholder="问 Codex，或描述你的任务…"
+        placeholder="输入消息，或描述你的任务…"
         rows={2}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -57,13 +65,26 @@ export function Composer({
         }}
       />
       <div className="composer-footer">
-        <span className="provider">
-          <Terminal size={15} /> Codex
-        </span>
-        <div className="composer-actions">
-          <span className="key-hint">
-            ↵ 发送 <span>·</span> ⇧↵ 换行
+        <div className="composer-context">
+          <span className="provider">
+            <Terminal size={15} /> {agentName}
           </span>
+          {projectName && (
+            <span className="composer-directory" title={labels.localDirectory}>
+              <Folder size={14} /> <span>{projectName}</span>
+            </span>
+          )}
+        </div>
+        <div className="composer-actions">
+          <button
+            type="button"
+            className="workbench-button composer-memory"
+            aria-haspopup="dialog"
+            data-attached={memoryAttached}
+            onClick={onMemory}
+          >
+            <BookOpen size={14} /> {memoryAttached ? labels.memoryAttached : labels.memory}
+          </button>
           {running ? (
             <button
               type="button"
