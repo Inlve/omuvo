@@ -1,0 +1,191 @@
+import { useState } from 'react';
+
+export interface Destination {
+  workspaceId: string;
+  projectId?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  directory: 'local';
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  projects: Project[];
+}
+
+export interface MemoryNote {
+  id: string;
+  title: string;
+  text: string;
+  source: string;
+}
+
+interface OrganizationState {
+  workspaces: Workspace[];
+  assignments: Record<string, Destination | null>;
+  notes: Record<string, MemoryNote[]>;
+  archives: Record<string, { name: string; notes: MemoryNote[] }>;
+}
+
+const emptyOrganization: OrganizationState = {
+  workspaces: [],
+  assignments: {},
+  notes: {},
+  archives: {},
+};
+
+export const localDirectory = '本机 · Runtime 当前目录';
+
+function resolve(workspaces: Workspace[], destination: Destination | null) {
+  const workspace = workspaces.find(({ id }) => id === destination?.workspaceId);
+  const project = workspace?.projects.find(({ id }) => id === destination?.projectId);
+  return { workspace, project };
+}
+
+function locateDraft(workspaces: Workspace[], ownerId: string | null): Destination | null {
+  if (!ownerId) return null;
+  for (const workspace of workspaces) {
+    if (workspace.id === ownerId) return { workspaceId: ownerId };
+    if (workspace.projects.some(({ id }) => id === ownerId)) {
+      return { workspaceId: workspace.id, projectId: ownerId };
+    }
+  }
+  return null;
+}
+
+export function useOrganization(currentId: string | null) {
+  const [state, setState] = useState(emptyOrganization);
+  const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [pending, setPending] = useState<{
+    scope: string;
+    workspaceId: string;
+    note: MemoryNote;
+  } | null>(null);
+
+  const location = currentId
+    ? (state.assignments[currentId] ?? null)
+    : locateDraft(state.workspaces, draftOwnerId);
+  const { workspace, project } = resolve(state.workspaces, location);
+  const scope = JSON.stringify([currentId, location]);
+  if (pending && pending.scope !== scope) setPending(null);
+  const selectedNote =
+    pending?.scope === scope && pending.workspaceId === workspace?.id ? pending.note : undefined;
+
+  function createWorkspace(name: string) {
+    const next = { id: crypto.randomUUID(), name, projects: [] };
+    setState((previous) => ({ ...previous, workspaces: [...previous.workspaces, next] }));
+  }
+
+  function createProject(workspaceId: string, name: string) {
+    const next: Project = { id: crypto.randomUUID(), name, directory: 'local' };
+    setState((previous) => ({
+      ...previous,
+      workspaces: previous.workspaces.map((group) =>
+        group.id === workspaceId ? { ...group, projects: [...group.projects, next] } : group,
+      ),
+    }));
+  }
+
+  function promote(workspaceId: string, targetId: string) {
+    const projectId = workspaceId;
+    setState((previous) => {
+      const source = previous.workspaces.find(({ id }) => id === workspaceId);
+      const target = previous.workspaces.find(({ id }) => id === targetId);
+      if (!source || source.projects.length || !target || target === source) return previous;
+      const project: Project = { id: projectId, name: source.name, directory: 'local' };
+      const assignments = { ...previous.assignments };
+      for (const id of Object.keys(assignments)) {
+        if (assignments[id]?.workspaceId === workspaceId) {
+          assignments[id] = { workspaceId: targetId, projectId };
+        }
+      }
+      const notes = { ...previous.notes };
+      const archived = notes[workspaceId];
+      delete notes[workspaceId];
+      return {
+        workspaces: previous.workspaces
+          .filter((group) => group !== source)
+          .map((group) =>
+            group === target ? { ...group, projects: [...group.projects, project] } : group,
+          ),
+        assignments,
+        notes,
+        archives: archived?.length
+          ? { ...previous.archives, [projectId]: { name: source.name, notes: archived } }
+          : previous.archives,
+      };
+    });
+    setPending(null);
+  }
+
+  function assign(sessionId: string, destination: Destination | null) {
+    setState((previous) => ({
+      ...previous,
+      assignments: { ...previous.assignments, [sessionId]: destination },
+    }));
+    if (sessionId === currentId) setPending(null);
+  }
+
+  function created(sessionId: string) {
+    if (draftOwnerId) {
+      setState((previous) => {
+        const destination = locateDraft(previous.workspaces, draftOwnerId);
+        if (!destination) return previous;
+        return {
+          ...previous,
+          assignments: { ...previous.assignments, [sessionId]: destination },
+        };
+      });
+    }
+  }
+
+  function saveNote(title: string, text: string, source: string) {
+    if (!workspace) return;
+    const note = { id: crypto.randomUUID(), title, text, source };
+    setState((previous) => ({
+      ...previous,
+      notes: { ...previous.notes, [workspace.id]: [...(previous.notes[workspace.id] ?? []), note] },
+    }));
+  }
+
+  return {
+    workspaces: state.workspaces,
+    assignments: state.assignments,
+    workspaceName: workspace?.name ?? '',
+    projectName: project?.name ?? '',
+    path: [workspace?.name, project?.name].filter(Boolean).join(' / '),
+    location,
+    scope,
+    draftKey: 'draft:' + (draftOwnerId ?? ''),
+    createWorkspace,
+    createProject,
+    promote,
+    assign,
+    created,
+    setDraftLocation: (destination: Destination | null) => {
+      setDraftOwnerId(destination?.projectId ?? destination?.workspaceId ?? null);
+      setPending(null);
+    },
+    memoryOpen,
+    openMemory: () => setMemoryOpen(true),
+    closeMemory: () => setMemoryOpen(false),
+    notes: workspace ? (state.notes[workspace.id] ?? []) : [],
+    archive: project ? state.archives[project.id] : undefined,
+    saveNote,
+    selectedNote,
+    attach: (note: MemoryNote) => {
+      if (workspace) setPending({ scope, workspaceId: workspace.id, note });
+    },
+    attachment: selectedNote
+      ? `工作区参考资料（由用户选择附加）\n${selectedNote.title}\n来源：${selectedNote.source}\n${selectedNote.text}`
+      : '',
+    clearAttachment: () => setPending((current) => (current === pending ? null : current)),
+  };
+}
+
+export type Organization = ReturnType<typeof useOrganization>;

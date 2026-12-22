@@ -13,6 +13,8 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import 'highlight.js/styles/github.css';
 import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
+import { agentName } from './agent';
+import { workbenchLabels as labels } from './workbenchLabels';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
@@ -101,7 +103,13 @@ function Truncation({ truncated }: { truncated: boolean }) {
   return truncated ? <small className="timeline-note">输出已截断</small> : null;
 }
 
-function TimelineItem({ item }: { item: TimelineEntry }) {
+function TimelineItem({
+  item,
+  onChangeSelect,
+}: {
+  item: TimelineEntry;
+  onChangeSelect: (itemId: string) => void;
+}) {
   if (item.kind === 'user') {
     return (
       <article aria-label="你" className="user-message">
@@ -112,13 +120,24 @@ function TimelineItem({ item }: { item: TimelineEntry }) {
   }
   if (item.kind === 'assistant') {
     return (
-      <article aria-label="Codex" className="assistant-message">
+      <article aria-label={agentName} className="assistant-message">
         <div className="assistant-label">
-          <Sparkles size={15} /> Codex
+          <Sparkles size={15} /> {agentName}
         </div>
         <RenderMarkdown text={item.text} />
         <Truncation truncated={item.truncated} />
       </article>
+    );
+  }
+  if (item.kind === 'diff') {
+    return (
+      <button
+        type="button"
+        className="workbench-button timeline-change"
+        onClick={() => onChangeSelect(item.itemId)}
+      >
+        <ListChecks size={15} /> {labels.showChanges} {item.pathLabel}
+      </button>
     );
   }
 
@@ -126,11 +145,9 @@ function TimelineItem({ item }: { item: TimelineEntry }) {
   const title =
     item.kind === 'tool'
       ? item.title
-      : item.kind === 'diff'
-        ? item.pathLabel
-        : item.kind === 'attachment' || item.kind === 'unknown'
-          ? item.label
-          : undefined;
+      : item.kind === 'attachment' || item.kind === 'unknown'
+        ? item.label
+        : undefined;
   return (
     <details className="activity">
       <summary>
@@ -157,7 +174,6 @@ function TimelineItem({ item }: { item: TimelineEntry }) {
           {item.exitCode !== undefined && '\n退出码 ' + item.exitCode}
         </pre>
       )}
-      {item.kind === 'diff' && <pre>{item.text}</pre>}
       {item.kind === 'attachment' && item.mediaType && <pre>{item.mediaType}</pre>}
       <Truncation truncated={item.truncated} />
     </details>
@@ -169,12 +185,14 @@ export function Conversation({
   earlier,
   running,
   requestCount,
+  onChangeSelect,
   children,
 }: {
   items: TimelineEntry[];
   earlier: Earlier;
   running: boolean;
   requestCount: number;
+  onChangeSelect: (itemId: string) => void;
   children?: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -198,12 +216,12 @@ export function Conversation({
       <div className="timeline">
         {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
         {items.map((item) => (
-          <TimelineItem key={item.itemId} item={item} />
+          <TimelineItem key={item.itemId} item={item} onChangeSelect={onChangeSelect} />
         ))}
         {children}
         {running && (
           <div className="thinking" role="status">
-            <span /> Codex 正在处理
+            <span /> {agentName} 正在处理
           </div>
         )}
       </div>

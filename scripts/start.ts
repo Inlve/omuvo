@@ -141,6 +141,7 @@ function startupLine(child: ChildProcess): Promise<string> {
 export async function startRustRuntime(
   options: {
     binary?: string;
+    webRoot?: string;
     env?: NodeJS.ProcessEnv;
     args?: string[];
     quiet?: boolean;
@@ -158,7 +159,12 @@ export async function startRustRuntime(
   const runtime = manageChild(
     spawn(
       executable,
-      ['--web-root', join(projectRoot, 'apps/web/dist'), '--ready-json', ...(options.args ?? [])],
+      [
+        '--web-root',
+        options.webRoot ?? join(projectRoot, 'apps/web/dist'),
+        '--ready-json',
+        ...(options.args ?? []),
+      ],
       {
         cwd: projectRoot,
         env: options.env,

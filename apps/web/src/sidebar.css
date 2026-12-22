@@ -1,0 +1,250 @@
+.organization-row,
+.organization-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.organization-row {
+  margin-block: 2px;
+  border-radius: 8px;
+}
+
+.organization-row.current {
+  background: var(--accent-soft);
+}
+
+.organization-heading h2 {
+  flex: 1;
+  padding-bottom: 0;
+}
+
+.organization-section + .organization-section {
+  margin-top: 17px;
+}
+
+.organization-children {
+  margin-inline-start: 12px;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.organization-branch {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 32px;
+  padding-inline: 5px;
+  border: 0;
+  border-radius: 7px;
+  color: inherit;
+  background: transparent;
+  text-align: start;
+  font-size: 13px;
+  font-weight: 630;
+}
+
+.organization-branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.organization-branch svg {
+  color: var(--text-muted);
+}
+
+.organization-branch:hover,
+.organization-menu button:hover {
+  background: var(--accent-soft);
+}
+
+.organization-branch[aria-expanded='true'] .organization-chevron {
+  rotate: 90deg;
+}
+
+.organization-row .session-entry {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  font-size: 12px;
+  padding: 7px 8px;
+  min-height: 32px;
+}
+
+.organization-row time {
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.sidebar .organization-action {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 29px;
+}
+
+.organization-menu {
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  margin: 2px 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.organization-menu button {
+  padding: 6px 8px;
+  text-align: start;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+}
+
+.organization-settings {
+  gap: 7px;
+  padding: 8px;
+}
+
+.organization-settings label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.organization-settings select {
+  margin-inline-start: auto;
+}
+
+.organization-session-notice {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 6px 5px 0;
+}
+
+.organization-dialog {
+  width: min(510px, calc(100% - 26px));
+  max-height: 85dvh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: inherit;
+  background: var(--surface);
+  box-shadow: 0 14px 50px #241c4c2b;
+}
+
+.organization-dialog::backdrop {
+  background: #221c3b38;
+}
+
+.organization-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 17px;
+  border-bottom: 1px solid var(--line);
+}
+
+.organization-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.organization-dialog-body {
+  padding: 15px 17px 17px;
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.organization-dialog p {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.organization-muted {
+  color: var(--text-muted);
+}
+
+.organization-dialog form,
+.organization-dialog label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.organization-dialog form {
+  gap: 13px;
+}
+
+.organization-dialog input,
+.organization-dialog textarea,
+.organization-dialog select {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px;
+  color: inherit;
+  background: var(--surface);
+  font: inherit;
+}
+
+.organization-dialog textarea {
+  resize: vertical;
+}
+
+.organization-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.organization-dialog-body button {
+  width: fit-content;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 10px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.organization-dialog-body button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.organization-dialog-body .organization-primary,
+.organization-dialog-body .organization-primary:hover:not(:disabled) {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.organization-dialog-body button:disabled {
+  opacity: 0.5;
+}
+
+.workspace-memory-note {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.workspace-memory-note summary {
+  cursor: pointer;
+  font-weight: 620;
+}
+
+.workspace-memory-note > :not(summary) {
+  display: block;
+  margin-top: 8px;
+}
+
+.workspace-memory-note p {
+  white-space: pre-wrap;
+}

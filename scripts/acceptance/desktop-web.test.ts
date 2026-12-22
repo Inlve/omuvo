@@ -48,6 +48,10 @@ async function watchWire(page: Page) {
   let appendCount = 0;
   let cursorExpired = false;
   let approval: Extract<Request, { method: 'Interaction.respond' }> | undefined;
+  let approvalCount = 0;
+  let dropApprovalReply = false;
+  let holdReceiptLookups = false;
+  let heldReceiptLookups: Array<string | Buffer> = [];
   let lastStop: Extract<Request, { method: 'Turn.stop' }> | undefined;
   let runningTurnId: string | undefined;
   let staleRequestId: string | undefined;
@@ -90,13 +94,26 @@ async function watchWire(page: Page) {
       const message = JSON.parse(frame.toString()) as Message;
       if (message.kind === 'request') {
         if (message.method === 'Session.subscribe' && message.params.cursor) resumeCount += 1;
-        if (message.method === 'Interaction.respond') approval = message;
+        if (message.method === 'Interaction.respond') {
+          approval = message;
+          approvalCount += 1;
+        }
+        if (message.method === 'Operation.get' && holdReceiptLookups) {
+          heldReceiptLookups.push(frame);
+          return;
+        }
         if (message.method === 'Turn.stop') lastStop = message;
       }
       connection.send(frame);
     });
     connection.onMessage((frame) => {
       const message = JSON.parse(frame.toString()) as Message;
+      if (
+        dropApprovalReply &&
+        message.kind === 'response' &&
+        message.requestId === approval?.requestId
+      )
+        return;
       if (message.kind === 'response' && message.requestId === staleRequestId) {
         staleResponse = message;
         return;
@@ -119,6 +136,21 @@ async function watchWire(page: Page) {
     },
     get approval() {
       return approval;
+    },
+    get approvalCount() {
+      return approvalCount;
+    },
+    get pendingReceiptLookups() {
+      return heldReceiptLookups.length;
+    },
+    withholdApprovalReceipt() {
+      dropApprovalReply = true;
+      holdReceiptLookups = true;
+    },
+    releaseReceiptLookups() {
+      holdReceiptLookups = false;
+      for (const request of heldReceiptLookups) server?.send(request);
+      heldReceiptLookups = [];
     },
     get runningTurnId() {
       return runningTurnId;
@@ -302,6 +334,10 @@ test(
       () => Boolean(alpha.approval && beta.approval) && alpha.closures.length === 1,
       'Both controllers did not attempt approval or no native closure was confirmed',
     );
+    await waitFor(
+      () => stop(desktopPage).isEnabled(),
+      'Desktop did not settle its approval request before the replay test',
+    );
     await beta.disconnect();
     beta.allowReconnect();
     await waitFor(
@@ -391,5 +427,58 @@ test(
       finalActions.filter((event) => event.startsWith('native/interrupt:')),
       ['native/interrupt:native-turn-1', 'native/interrupt:native-turn-2'],
     );
+  },
+);
+
+test(
+  'Desktop and Web recover a lost approval receipt without retrying the write',
+  { timeout: 85_000, skip: workstationRequired },
+  async (context) => {
+    const { runtime, desktopPage, chromePage, journal } = await bootstrap(context, 'scripted');
+    const [desktopWire, webWire] = await Promise.all([
+      watchWire(desktopPage),
+      watchWire(chromePage),
+    ]);
+    await Promise.all([open(chromePage, runtime.ready.controlUrls[0]), desktopPage.reload()]);
+    await ready(desktopPage);
+    await Promise.all(
+      [desktopPage, chromePage].map((page) =>
+        page.getByRole('button', { name: 'Existing history', exact: true }).click(),
+      ),
+    );
+    await composer(chromePage).fill('approval');
+    await send(chromePage).click();
+    const approve = desktopPage.getByRole('button', { name: '允许此次操作' });
+    await waitFor(() => approve.isEnabled(), 'Desktop approval did not become writable');
+    desktopWire.holdEvents();
+    desktopWire.withholdApprovalReceipt();
+    await approve.click();
+    await waitFor(
+      () => webWire.closures.length === 1,
+      'Web did not observe the confirmed approval',
+    );
+    assert.equal(webWire.closures[0], desktopWire.approval?.operationId);
+    await desktopWire.disconnect();
+    desktopWire.allowReconnect();
+    await waitFor(
+      () => desktopWire.resumes > 0 && desktopWire.closures.length === 1,
+      'Desktop did not replay the confirmed approval',
+    );
+    await approve.waitFor({ state: 'detached' });
+    await waitFor(
+      () => desktopWire.pendingReceiptLookups > 0,
+      'Desktop did not query the original operation',
+    );
+    assert.equal(await stop(desktopPage).isDisabled(), true);
+    assert.equal(desktopWire.approvalCount, 1);
+
+    desktopWire.releaseReceiptLookups();
+    await waitFor(() => stop(desktopPage).isEnabled(), 'Receipt did not release the write lock');
+    await stop(desktopPage).click();
+    await stop(desktopPage).waitFor({ state: 'detached' });
+    assert.equal(desktopWire.approvalCount, 1);
+    const actions = (await readFile(journal, 'utf8')).trim().split('\n');
+    assert.equal(actions.filter((event) => event === 'native/approval').length, 1);
+    assert.equal(actions.filter((event) => event === 'turn/interrupt').length, 1);
   },
 );

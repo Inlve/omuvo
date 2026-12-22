@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { bootstrap, open, ready } from './fixture.ts';
+
+test(
+  'workbench groups live sessions and keeps captured memory within its workspace',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page } = await bootstrap(context, 'scripted');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const close = () => dialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+    for (const name of ['Atlas', '个人']) {
+      await button('新建工作区').click();
+      await dialog.getByLabel('工作区名称').fill(name);
+      await dialog.getByRole('button', { name: '创建工作区' }).click();
+    }
+    for (const name of ['Web', '服务端']) {
+      await button('Atlas 操作').click();
+      await button('新建项目').click();
+      await dialog.getByLabel('项目名称').fill(name);
+      const create = dialog.getByRole('button', { name: '创建项目' });
+      assert.equal(await create.isDisabled(), true);
+      await dialog.getByLabel('项目文件夹').selectOption('local');
+      await create.click();
+    }
+
+    await button('Atlas 操作').click();
+    await button('新建项目').click();
+    await dialog.getByLabel('项目名称').fill('web');
+    await dialog.getByLabel('项目文件夹').selectOption('local');
+    assert.equal(await dialog.getByRole('button', { name: '创建项目' }).isDisabled(), true);
+    await close();
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    await button('Web 操作').click();
+    await button('在这里新建对话').click();
+    await draft.fill('仅 Web 的草稿');
+    await button('服务端 操作').click();
+    await button('在这里新建对话').click();
+    assert.equal(await draft.inputValue(), '');
+    await button('Web 操作').click();
+    await button('在这里新建对话').click();
+    assert.equal(await draft.inputValue(), '仅 Web 的草稿');
+    await button('Atlas 操作').click();
+    await button('转为项目').click();
+    await dialog.getByText('这个工作区包含子项目，无法直接转换。', { exact: true }).waitFor();
+    await close();
+
+    for (const [title, project] of [
+      ['Existing history', 'Web'],
+      ['Other history', '服务端'],
+    ]) {
+      await button(`移动会话：${title}`).click();
+      await dialog.getByLabel('目标位置').selectOption({ label: `Atlas / ${project}` });
+      await dialog.getByRole('button', { name: '移动', exact: true }).click();
+    }
+    await button('Existing history').click();
+    await button('资料空间').click();
+    await dialog.getByRole('button', { name: '新建记忆' }).click();
+    await dialog.getByLabel('标题').fill('共享测试约定');
+    await dialog.getByLabel('内容').fill('保留最后确认的事件序号。');
+    await dialog.getByRole('button', { name: '保存到此工作区' }).click();
+    await dialog.getByText('共享测试约定', { exact: true }).click();
+    await dialog.getByRole('button', { name: '附加到这轮' }).click();
+    await page.locator('.composer-memory[data-attached="true"]').waitFor();
+    await button('Other history').click();
+    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await button('资料空间').click();
+    await dialog.getByText('共享测试约定', { exact: true }).waitFor();
+    await close();
+    await button('Existing history').click();
+    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+
+    await button('移动会话：Other history').click();
+    await dialog.getByLabel('目标位置').selectOption({ label: '个人' });
+    await dialog.getByRole('button', { name: '移动', exact: true }).click();
+    await button('Other history').click();
+    await button('资料空间').click();
+    await dialog.getByText('此工作区还没有记忆。', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: '新建记忆' }).click();
+    await dialog.getByLabel('标题').fill('旧工作区私人资料');
+    await dialog.getByLabel('内容').fill('原始内容');
+    await dialog.getByRole('button', { name: '保存到此工作区' }).click();
+    await close();
+    await button('个人 操作').click();
+    await button('在这里新建对话').click();
+    await draft.fill('转换之前的未发送草稿');
+    await button('资料空间').click();
+    await dialog.getByText('旧工作区私人资料', { exact: true }).click();
+    await dialog.getByRole('button', { name: '附加到这轮' }).click();
+    await page.locator('.composer-memory[data-attached="true"]').waitFor();
+    await button('Other history').click();
+    await button('个人 操作').click();
+    await button('转为项目').click();
+    await dialog.getByLabel('目标工作区').selectOption({ label: 'Atlas' });
+    assert.equal(await dialog.getByRole('button', { name: '确认转为项目' }).isDisabled(), true);
+    await dialog.getByLabel('项目文件夹').selectOption('local');
+    await dialog.getByRole('button', { name: '确认转为项目' }).click();
+    await page.locator('.organization-branch').filter({ hasText: '个人' }).waitFor();
+    await button('资料空间').click();
+    await dialog.getByText('个人 · 原工作区归档', { exact: true }).click();
+    assert.equal(await dialog.getByRole('button', { name: '附加到这轮' }).count(), 0);
+    await close();
+    assert.equal(
+      await page
+        .getByRole('heading', { level: 1 })
+        .textContent()
+        .then((text) => text?.includes('Other history')),
+      true,
+    );
+    await button('个人 操作').click();
+    await button('在这里新建对话').click();
+    assert.equal(await draft.inputValue(), '转换之前的未发送草稿');
+    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await page.reload();
+    await ready(page);
+    assert.equal(await page.locator('.organization-branch').count(), 0);
+
+    const center = page.locator('.workbench-center');
+    const sidebar = page.getByRole('complementary', { name: '会话侧栏' });
+    const expandSidebar = button('展开侧栏');
+    const narrowViewport = { width: 390, height: 800 };
+    for (const position of ['right', 'left']) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await button('布局设置').click();
+      await dialog.getByLabel('侧栏位置').selectOption(position);
+      await close();
+
+      await page.setViewportSize(narrowViewport);
+      await expandSidebar.waitFor();
+      assert.equal((await center.boundingBox())?.width, narrowViewport.width);
+      await expandSidebar.click();
+      await sidebar.waitFor();
+      const bounds = await sidebar.boundingBox();
+      assert.ok(bounds);
+      if (position === 'right') assert.equal(bounds.x + bounds.width, narrowViewport.width);
+      else assert.equal(bounds.x, 48);
+
+      await button('收起侧栏').click();
+      await sidebar.waitFor({ state: 'hidden' });
+      await expandSidebar.click();
+      await button('PR 评审').click();
+      await page.getByRole('heading', { name: 'PR 评审', exact: true }).waitFor();
+      await button('对话').click();
+      await expandSidebar.waitFor();
+      assert.equal((await center.boundingBox())?.width, narrowViewport.width);
+      await expandSidebar.click();
+      await sidebar.waitFor();
+      await button('关闭 会话侧栏').click({
+        position: { x: position === 'right' ? 60 : 378, y: 200 },
+      });
+      await sidebar.waitFor({ state: 'hidden' });
+    }
+  },
+);
