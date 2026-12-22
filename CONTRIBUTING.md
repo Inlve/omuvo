@@ -5,9 +5,9 @@ See [support](SUPPORT.md) for general questions and the [security policy](SECURI
 ## Branches and stage delivery
 
 - Start each stage in a task branch and a separate Git worktree, using the latest `main` by default. The protected `main` is the synchronization baseline. Changes land through PRs.
-- Use `<type>/<kebab-case>` for branch names. Choose a type from the commit types below and describe the work with lowercase letters, digits, and hyphens, such as `docs/community-guidelines` or `fix/session-reconnect`.
+- Use `feature/<kebab-case>` for feature branches and the corresponding commit type as the prefix for other work, such as `docs/community-guidelines` or `fix/session-reconnect`. Use lowercase ASCII letters and digits separated by hyphens. Use `feat:` for Conventional Commit subjects that introduce a feature.
 - Open one PR per stage. The PR may contain one or more commits. After local verification, sign the commits, push normally, and open the PR. Push review fixes to the same branch.
-- Target `main` by default. A stage that depends on an earlier unmerged stage can temporarily target its dependency branch. Once the dependency lands, check the PR target and diff before submitting it for merge review.
+- Open PRs directly against `main` as the integration branch. A stage that depends on an earlier unmerged stage can temporarily target its dependency branch. Once the dependency lands, check the PR target and diff before submitting it for merge review.
 - Describe the purpose, behavior changes, verification commands and results, and any remaining gaps in the PR. Call out impacts and migration requirements for permissions, privacy, protocols, or versions.
 
 ## Commit format and checks

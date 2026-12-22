@@ -24,6 +24,7 @@ test('rejects free-form subjects, invalid scopes and missing descriptions', () =
     'fix:missing space',
     'fix(): empty scope',
     'fix(work space): invalid scope',
+    'feature: add a workspace',
     'unknown: add a feature',
     'Merge branch example',
     'Revert "feat: add a workspace"',
@@ -32,10 +33,11 @@ test('rejects free-form subjects, invalid scopes and missing descriptions', () =
   }
 });
 
-test('accepts task branches with a known type and lowercase kebab case', () => {
+test('accepts feature and maintenance branches with lowercase kebab case', () => {
   for (const ref of [
     'docs/community-guidelines',
-    'feat/v2-session-list',
+    'feature/v2-session-list',
+    'ci/fast-checks',
     'fix/pagination',
     'revert/build-cache',
   ]) {
@@ -47,6 +49,8 @@ test('rejects branch names outside the task convention', () => {
   for (const ref of [
     '',
     'main',
+    'develop',
+    'feat/v2-session-list',
     'codex/community-guidelines',
     'unknown/scope',
     'docs/',

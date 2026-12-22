@@ -6,7 +6,8 @@ const conventionalHeader = new RegExp(
   `^${conventionalType}(?:\\([a-z0-9@][a-z0-9@./_-]*\\))?!?: \\S.*$`,
   'u',
 );
-const branchName = new RegExp(`^${conventionalType}/[a-z0-9]+(?:-[a-z0-9]+)*$`, 'u');
+const branchName =
+  /^(?:feature|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const fullObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const expectedHeader = 'Expected type(scope)!: description (scope and ! are optional).';
 
@@ -21,7 +22,7 @@ export function hasConventionalBranch(ref: string): boolean {
 
 function checkBranch(ref: string): void {
   if (!hasConventionalBranch(ref)) {
-    throw new Error('Expected a task branch named type/lowercase-kebab-case (e.g. docs/setup).');
+    throw new Error('Expected a task branch such as feature/session-list or fix/reconnect.');
   }
 }
 
