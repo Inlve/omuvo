@@ -15,8 +15,8 @@ The project is in early development. The local TypeScript Runtime drives real se
 
 ## Documentation
 
-- [Contributing guide](CONTRIBUTING.en.md)
-- [Development guide](docs/development.en.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Development guide](docs/development.md)
 - [Conversation API and draft v1 protocol](packages/contracts/v1/README.en.md)
-- [Versioning and releases](docs/releases.en.md) and [changelog](CHANGELOG.en.md)
-- [Security policy](SECURITY.en.md), [code of conduct](CODE_OF_CONDUCT.en.md), and [support](SUPPORT.en.md)
+- [Versioning and releases](docs/releases.md) and [changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md), [code of conduct](CODE_OF_CONDUCT.md), and [support](SUPPORT.md)

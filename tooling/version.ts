@@ -2,9 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import semver from 'semver';
 
-const chineseChangelog = 'CHANGELOG.md';
-const englishChangelog = 'CHANGELOG.en.md';
-
 function read(file: string) {
   return readFileSync(file, 'utf8');
 }
@@ -37,39 +34,12 @@ export function nextVersion(current: string, target: string) {
   return next;
 }
 
-export function releaseNotes(log: string, version: string, tag: string, file = chineseChangelog) {
+export function releaseNotes(log: string, version: string, tag: string) {
   if (tag !== 'v' + canonical(version)) throw new Error(`Expected tag v${version}`);
-  return changelogSection(log, version, file);
-}
-
-function changelogSection(log: string, heading: string, file: string) {
-  const sections = log.split(/^## /m).filter((section) => section.split('\n')[0] === heading);
-  const notes = sections[0]?.slice(heading.length).trim();
-  if (sections.length !== 1 || !notes) {
-    throw new Error(`Missing or duplicate notes for ${heading} in ${file}`);
-  }
+  const sections = log.split(/^## /m).filter((section) => section.split('\n')[0] === version);
+  const notes = sections[0]?.slice(version.length).trim();
+  if (sections.length !== 1 || !notes) throw new Error(`Missing or duplicate notes for ${version}`);
   return notes;
-}
-
-export function bilingualReleaseNotes(
-  chinese: string,
-  english: string,
-  version: string,
-  tag: string,
-) {
-  const chineseNotes = releaseNotes(chinese, version, tag, chineseChangelog);
-  const englishNotes = releaseNotes(english, version, tag, englishChangelog);
-  return `## 简体中文\n\n${chineseNotes}\n\n## English\n\n${englishNotes}`;
-}
-
-export function promoteChangelog(log: string, version: string, file: string) {
-  changelogSection(log, 'Unreleased', file);
-  if (!/^## Unreleased\n+[^#\s]/m.test(log)) {
-    throw new Error(`Add notes under ## Unreleased in ${file} first`);
-  }
-  const updated = log.replace(/^## Unreleased$/m, `## Unreleased\n\n## ${version}`);
-  releaseNotes(updated, version, 'v' + version, file);
-  return updated;
 }
 
 function check() {
@@ -104,24 +74,22 @@ function run() {
     return;
   }
   if (extra.length || !target) throw new Error('Provide a single version or tag');
+  const log = read('CHANGELOG.md');
   if (command === 'release') {
-    console.log(
-      bilingualReleaseNotes(read(chineseChangelog), read(englishChangelog), version, target),
-    );
+    console.log(releaseNotes(log, version, target));
     return;
   }
   if (command !== 'bump') throw new Error('Expected check, bump or release');
   const next = nextVersion(version, target);
-  const changes = new Map(
-    [chineseChangelog, englishChangelog].map((file) => [
-      file,
-      promoteChangelog(read(file), next, file),
-    ]),
-  );
+  if (!/^## Unreleased\n+[^#\s]/m.test(log)) throw new Error('Add notes under ## Unreleased first');
+  const updatedLog = log.replace(/^## Unreleased$/m, `## Unreleased\n\n## ${next}`);
+  releaseNotes(updatedLog, next, 'v' + next);
+  const changes = new Map<string, string>();
   for (const file of files) {
     changes.set(file, JSON.stringify({ ...manifest(file), version: next }, null, 2) + '\n');
   }
   changes.set('Cargo.toml', cargo.replace(line, line.replace(version, next)));
+  changes.set('CHANGELOG.md', updatedLog);
   const originals = new Map([...changes.keys(), 'Cargo.lock'].map((file) => [file, read(file)]));
   try {
     for (const [file, content] of changes) writeFileSync(file, content);

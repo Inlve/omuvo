@@ -1,14 +1,12 @@
-# 开发指南
+# Development guide
 
-简体中文 · [English](development.en.md)
+See the [contributing guide](../CONTRIBUTING.md) for branch, PR, and commit conventions.
 
-分支、PR 和提交规范见[贡献指南](../CONTRIBUTING.md)。
+## Setup and first run
 
-## 环境与首次运行
+Install Git, Node.js 24.22.2, standalone pnpm 12.30.1, rustup, and the local Codex CLI. The Node version is pinned in `.node-version` and the pnpm version in the root `package.json` under `packageManager`. Install pnpm directly. rustup selects Rust 1.92.0, Clippy, and rustfmt from `rust-toolchain.toml`.
 
-准备 Git、Node.js 24.22.2、独立 pnpm 12.30.1、rustup 和本机 Codex CLI。Node 版本由 `.node-version` 固定，pnpm 版本见根 `package.json` 的 `packageManager`。直接安装 pnpm。rustup 按 `rust-toolchain.toml` 选用 Rust 1.92.0、Clippy 和 rustfmt。
-
-从任务 Git worktree 的根目录运行以下命令。
+Run these commands from the root of the task worktree.
 
 ```sh
 sh scripts/check-worktree.sh
@@ -16,37 +14,37 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` 构建并打开桌面工作台。首次启动可能下载锁定版本的 Electron。如需指定缓存位置，将 `electron_config_cache` 设为可写目录，然后运行 `pnpm --filter @omuvo/desktop exec install-electron`。运行层仅监听 `127.0.0.1`。关闭窗口后运行层仍可继续运行，macOS 可从 Dock 重开窗口。按 Ctrl-C 结束开发会话。
+`pnpm dev` builds and opens the desktop workbench. The first launch may download the pinned Electron version. To choose a cache location, set `electron_config_cache` to a writable directory, then run `pnpm --filter @omuvo/desktop exec install-electron`. The Runtime listens on `127.0.0.1` only. Closing the window can leave the Runtime running, and on macOS the Dock can reopen the window. Press Ctrl-C to end the development session.
 
-## 常用命令
+## Commands
 
-| 命令                                                                                                  | 用途                                                          |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `pnpm dev:web`                                                                                        | 构建 Web 并启动本机 Runtime，输出仅供本机使用的一次性访问链接 |
-| `pnpm dev:desktop`                                                                                    | 启动 Electron 与本机 Runtime                                  |
-| `pnpm dev:runtime`                                                                                    | 单独启动 TypeScript 会话服务                                  |
-| `pnpm dev:runtime:rust`、`pnpm dev:worker`                                                            | 运行 Rust 入口，输出能力状态后退出                            |
-| `cargo run --locked -p omuvo-runtime -- --version`、`cargo run --locked -p omuvo-worker -- --version` | 查看 Rust 二进制的产品版本                                    |
-| `cargo test --locked -p omuvo-protocol`                                                               | 运行 Rust 协议 crate 的单元测试                               |
-| `pnpm --filter @omuvo/web build`、`pnpm --filter @omuvo/web typecheck`                                | 单独构建或检查交互层及共享包类型                              |
-| `pnpm format`                                                                                         | 格式化项目和 Rust 源码                                        |
-| `pnpm check`                                                                                          | 检查版本、格式、静态分析、类型和 Rust 构建准备情况            |
-| `pnpm test`                                                                                           | 执行工具、语言回退、Codex 回环集成与 Cargo 测试               |
-| `pnpm build`                                                                                          | 构建 Web、Electron 主进程及 Rust 工作区                       |
-| `pnpm verify`                                                                                         | 串行执行检查、测试和构建                                      |
+| Command                                                                                               | Purpose                                                                            |
+| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `pnpm dev:web`                                                                                        | Build Web, start the local Runtime, and print a single-use local access link       |
+| `pnpm dev:desktop`                                                                                    | Launch Electron and the local Runtime                                              |
+| `pnpm dev:runtime`                                                                                    | Start the TypeScript session service on its own                                    |
+| `pnpm dev:runtime:rust`, `pnpm dev:worker`                                                            | Run the Rust entry points, print capability status, and exit                       |
+| `cargo run --locked -p omuvo-runtime -- --version`, `cargo run --locked -p omuvo-worker -- --version` | Print the Rust binaries' product version                                           |
+| `cargo test --locked -p omuvo-protocol`                                                               | Run the Rust protocol crate's unit tests                                           |
+| `pnpm --filter @omuvo/web build`, `pnpm --filter @omuvo/web typecheck`                                | Build Web or type-check the UI and shared packages in isolation                    |
+| `pnpm format`                                                                                         | Format the project and Rust source                                                 |
+| `pnpm check`                                                                                          | Check versions, formatting, static analysis, types, and Rust compilation readiness |
+| `pnpm test`                                                                                           | Run tooling, language fallback, Codex loopback integration, and Cargo tests        |
+| `pnpm build`                                                                                          | Build Web, the Electron main process, and the Rust workspace                       |
+| `pnpm verify`                                                                                         | Run checks, tests, and builds in sequence                                          |
 
-两个锁文件均纳入版本控制。CI 使用隔离目录，在 Linux 和 macOS 运行真实 Codex CLI 与本机回环模型夹具，无需账户或实际模型调用。Windows 运行构建、静态检查、工程工具、语言与 Rust 测试。
+Both lockfiles are tracked. CI uses isolated directories and runs the real Codex CLI against a local loopback model fixture on Linux and macOS, with no account or live model calls. Windows covers builds, static checks, tooling, language, and Rust tests.
 
-## 工作区与边界
+## Workspaces and boundaries
 
-| 路径                                                                                                       | 职责                                                                                             |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [apps/web](../apps/web/README.md)、`apps/desktop`                                                          | React + Vite 交互层和 Electron 宿主，分别输出到各自的 `dist`                                     |
-| `packages/ui`、`packages/client`、`packages/protocol`                                                      | 共享组件、本机 HTTP/SSE 客户端与[现行协议](../packages/contracts/conversations.md)类型及响应校验 |
-| `apps/runtime`、`packages/host`                                                                            | 现有会话服务、Codex 原生进程适配及本机配置与鉴权                                                 |
-| [crates/runtime](../crates/runtime/README.md)、[crates/adapters/codex](../crates/adapters/codex/README.md) | Rust 运行层与 Codex 适配边界                                                                     |
-| [crates/worker](../crates/worker/README.md)、[crates/protocol](../crates/protocol/README.md)               | 执行层入口及 v1 方法协商                                                                         |
-| [packages/contracts/v1](../packages/contracts/v1/README.md)                                                | 后续协议草案及验收样例                                                                           |
-| `tooling`、`.github/workflows`                                                                             | 版本、质量与[发布工作流](releases.md)                                                            |
+| Path                                                                                                             | Responsibility                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [apps/web](../apps/web/README.en.md), `apps/desktop`                                                             | React and Vite interaction layer and Electron host, built to their respective `dist` directories                                                      |
+| `packages/ui`, `packages/client`, `packages/protocol`                                                            | Shared components, the local HTTP/SSE client, and types and response validation for the [current protocol](../packages/contracts/conversations.en.md) |
+| `apps/runtime`, `packages/host`                                                                                  | Existing session service, Codex process adapter, local configuration, and authentication                                                              |
+| [crates/runtime](../crates/runtime/README.en.md), [crates/adapters/codex](../crates/adapters/codex/README.en.md) | Rust runtime and Codex adapter boundaries                                                                                                             |
+| [crates/worker](../crates/worker/README.en.md), [crates/protocol](../crates/protocol/README.en.md)               | Execution entry point and v1 method negotiation                                                                                                       |
+| [packages/contracts/v1](../packages/contracts/v1/README.en.md)                                                   | Draft protocol and acceptance examples                                                                                                                |
+| `tooling`, `.github/workflows`                                                                                   | Versioning, quality checks, and the [release workflow](releases.md)                                                                                   |
 
-Web 和 Electron 共享 `@omuvo/ui/i18n` 的类型化消息目录。新增界面文案先加入简体中文目录，再按需提供译文。未支持的语言和缺少译文的消息回退到简体中文。现有语言覆盖欢迎页、新会话和连接状态。会话内容和协议字段来自各自的数据源。
+Web and Electron share typed messages through `@omuvo/ui/i18n`. Add new UI text to the Simplified Chinese catalog and provide translations as needed. Unsupported locales and missing translations fall back to Simplified Chinese. Existing coverage includes the welcome screen, new sessions, and connection status. Session content and protocol fields come from their respective data sources.

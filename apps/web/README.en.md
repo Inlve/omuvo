@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · English
 
-The desktop window and browser share the same React and TypeScript interface. Vite builds this layer to `apps/web/dist`. See the [development guide](../../docs/development.en.md) for build and type-check commands.
+The desktop window and browser share the same React and TypeScript interface. Vite builds this layer to `apps/web/dist`. See the [development guide](../../docs/development.md) for build and type-check commands.
 
 - The session sidebar fetches summaries of local Codex sessions one page at a time. Search covers loaded sessions. Previewing a session reads its state; sending a message asks the Runtime to resume it.
 - The timeline shows user and agent messages, public reasoning summaries, plans, tool calls, and tool output. Markdown supports tables and code highlighting. Images appear as text placeholders and links as text to avoid loading external resources.

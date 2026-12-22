@@ -1,27 +1,25 @@
-# 贡献指南
+# Contributing
 
-简体中文 · [English](CONTRIBUTING.en.md)
+See [support](SUPPORT.md) for general questions and the [security policy](SECURITY.md) for reporting suspected vulnerabilities. Follow the [code of conduct](CODE_OF_CONDUCT.md) when collaborating.
 
-一般使用问题参见[获取帮助](SUPPORT.md)。涉及潜在漏洞时，按[安全政策](SECURITY.md)报告。参与讨论和协作时遵守[行为准则](CODE_OF_CONDUCT.md)。
+## Branches and stage delivery
 
-## 分支与阶段交付
+- Start each stage in a task branch and a separate Git worktree, using the latest `main` by default. The protected `main` is the synchronization baseline. Changes land through PRs.
+- Use `<type>/<kebab-case>` for branch names. Choose a type from the commit types below and describe the work with lowercase letters, digits, and hyphens, such as `docs/community-guidelines` or `fix/session-reconnect`.
+- Open one PR per stage. The PR may contain one or more commits. After local verification, sign the commits, push normally, and open the PR. Push review fixes to the same branch.
+- Target `main` by default. A stage that depends on an earlier unmerged stage can temporarily target its dependency branch. Once the dependency lands, check the PR target and diff before submitting it for merge review.
+- Describe the purpose, behavior changes, verification commands and results, and any remaining gaps in the PR. Call out impacts and migration requirements for permissions, privacy, protocols, or versions.
 
-- 默认从最新 `main` 创建任务分支及独立 Git worktree。受保护的 `main` 作为同步基线，变更通过 PR 合入。
-- 分支使用 `<type>/<kebab-case>`。类型沿用下方提交类型，描述使用小写英文字母、数字和连字符，例如 `docs/community-guidelines` 和 `fix/session-reconnect`。
-- 一个阶段对应一个 PR，可以包含一项或多项提交。阶段通过本地验证后，签名提交、普通推送并创建 PR。审查期间的修订继续推送至同一分支。
-- PR 通常面向 `main`。若依赖尚未合入的上一阶段，可暂以依赖分支为 PR 目标。依赖合入后，核对目标和差异再提交合并审查。
-- PR 描述说明改动目的、行为影响、验证命令与结果，以及尚未覆盖的场景。涉及权限、隐私、协议或版本时，注明影响与迁移要求。
+## Commit format and checks
 
-## 提交规范与检查
+Use the Conventional Commits subject format `type(scope)!: description`. The scope and `!` are optional. For example, `fix(web): preserve drafts when switching sessions`.
 
-提交标题遵守 Conventional Commits，格式为 `type(scope)!: description`，其中 scope 和 `!` 可省略。例如 `fix(web): preserve drafts when switching sessions`。
+Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`. Git merge commits are exempt. For `git revert`, change the generated subject to `revert: <description>`.
 
-允许的类型为 `feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`build`、`ci`、`chore` 和 `revert`。Git 合并提交免检。执行 `git revert` 时，将默认标题改为 `revert: <description>`。
+Installing dependencies in each worktree registers the Husky `pre-commit` and `commit-msg` hooks. The former blocks direct commits to `main`, checks task branch names, staged whitespace, and unstaged changes to tracked files, and runs `pnpm check`. The latter validates commit subjects. CI checks branch names on same-repository PRs opened by non-bot accounts. PRs from forks or opened by bots skip the branch name check. Every PR still checks all new non-merge commits. Run `pnpm check` before committing and `pnpm verify` before handing off the stage.
 
-在每个工作树安装依赖时，Husky 注册 `pre-commit` 和 `commit-msg`。前者防止直接向 `main` 提交，检查任务分支名、暂存区空白、已跟踪文件的未暂存改动，并执行 `pnpm check`。后者检查提交标题。CI 对同仓库的非 Bot PR 检查分支名。来自 fork 或由 Bot 创建的 PR 跳过分支名检查。所有 PR 仍会校验新增的非合并提交。提交前执行 `pnpm check`，阶段交付前执行 `pnpm verify`。
+## Documentation and versions
 
-## 文档与版本
+Maintain Simplified Chinese and English versions of the product README, module, extension, and plugin documentation, and contracts and their acceptance documents. Keep each `*.md` and `*.en.md` pair in the same directory with language links near the top. Update both versions when behavior, contracts, commands, or requirements change. Keep development and release guides, the changelog, community documents, and templates in one English version. State which capabilities are implemented and which are drafts.
 
-文档提供简体中文与英文两份，同目录保留原文件名和对应的 `*.en.md`，开头提供双向语言切换。更新行为、契约、命令或检查要求时，同步维护两种语言。功能说明标明当前实现和草案的边界。
-
-搭建环境、运行和测试参见[开发指南](docs/development.md)。版本调整、发布演练和实际发布参见[版本与发布](docs/releases.md)。
+See the [development guide](docs/development.md) for setup, running the app, and testing. See [versioning and releases](docs/releases.md) for version changes, dry runs, and publishing.

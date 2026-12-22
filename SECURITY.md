@@ -1,22 +1,20 @@
-# 安全政策
+# Security policy
 
-简体中文 · [English](SECURITY.en.md)
+## Supported versions
 
-## 支持范围
+omuvo is in early development. Security fixes currently target `main`. There is no backport schedule or response time commitment.
 
-omuvo 处于早期开发阶段。当前安全修复以 `main` 为目标，尚未建立旧版本回补计划或响应时限。
+## Private reporting
 
-## 私密报告
+If the repository's GitHub **Security** page offers **Report a vulnerability**, use it to submit a private report. This feature is currently disabled here. Use [GitHub Issues](https://github.com/Inlve/omuvo/issues) only to ask maintainers for a confidential contact channel and wait for confirmation before sharing details. Keep vulnerability details, reproduction material, logs, and affected user information out of public issues, PRs, and comments.
 
-如果仓库的 GitHub **Security** 页面提供 **Report a vulnerability**，请使用该入口提交私密报告。目前仓库未启用此功能。可在 [GitHub Issues](https://github.com/Inlve/omuvo/issues) 只请求维护者提供保密联系渠道，等待渠道确认后再提交细节。公开议题、PR 和评论应省略漏洞细节、复现材料、日志及受影响用户信息。
+Through a confirmed private channel, provide the affected version or commit, scenario, minimal evidence, required permissions, and actual impact. Share only necessary and sanitized information. Remove credentials, session contents, and private paths. Coordinate public disclosure timing with the maintainers.
 
-通过已确认的私密渠道提供受影响的版本或提交、使用场景、最小化证据、所需权限和实际影响。只分享必要且已脱敏的内容，移除凭据、会话正文和私有路径。与维护者协商公开披露时间。
+## Security review checklist
 
-## 安全审查清单
-
-- **身份与权限**。在 Runtime 和 Worker 权威端复核身份、对象归属、当前授权和委托范围，覆盖预览、执行、审批、回执查询、断线续接与撤权。客户端输入、本地回环和协议握手均不授予权限。
-- **层间边界**。检查 Electron 主进程与渲染器、Runtime、Worker、原生适配器间的信任边界。核查 IPC/RPC 输入、路径约束、同源限制、沙箱、进程继承和拒绝行为。确认未知能力、失效审批和未授权操作均按拒绝处理。
-- **本地隐私与外联**。安全要求是将产品采集的数据和诊断日志保存在本地，禁止产品自行上传遥测、日志或会话内容，禁止引入厂商账号或托管服务。用户主动连接模型、Agent 或自备服务时，单独核对授权、接收方、用途和传输所需的最少字段。诊断导出需要用户检查、脱敏并主动批准。对产品、宿主、依赖、更新器和插件按本次审查的版本与配置实测出站行为，记录覆盖范围与结果。检查错误、日志、截图和渲染内容是否泄露凭据或敏感正文。
-- **资源与恢复**。限制消息、缓冲、磁盘写入、日志和进程资源。将 omuvo 自身纳入检查，覆盖持续输出、慢端、断开和异常退出。审核重试、重放和去重，避免重复副作用或资源无限累积。
-- **供应链与交付**。核对依赖和锁文件、安装脚本及网络行为。检查 CI 权限、工作流输入、签名和发布产物，尤其关注来自 PR 或用户内容的非可信输入。未经授权禁止在测试和构建中使用真实凭据或私有数据。
-- **证据与验收**。把检查映射到变更路径和具体用例，覆盖拒绝和异常路径。采用隔离目录、合成数据和回环端点，记录验证结果和未覆盖的部分。
+- **Identity and authorization**. Recheck identity, object ownership, current authorization, and delegation scope at the authoritative Runtime and Worker. Cover preview, execution, approval, receipt queries, reconnects, and revocation. Client input, loopback addresses, and protocol handshakes confer no privileges.
+- **Layer boundaries**. Inspect trust boundaries between the Electron main process and renderer, Runtime, Worker, and native adapters. Check IPC/RPC input, path constraints, same-origin restrictions, sandboxing, process inheritance, and rejection behavior. Verify that unknown capabilities, expired approvals, and unauthorized operations fail closed.
+- **Local privacy and outbound traffic**. Keep product-collected data and diagnostic logs local. Prohibit automatic uploads of product telemetry, logs, or session contents, as well as vendor accounts or hosted services. For models, Agents, or user-provided services that the user explicitly connects, separately check authorization, destination, purpose, and the minimum fields needed for the transfer. Diagnostic export requires active user inspection, redaction, and approval. Measure outbound behavior for the product, host, dependencies, updater, and plugins using the versions and configurations under review. Record the coverage and results. Check errors, logs, screenshots, and rendered content for exposure of credentials and sensitive contents.
+- **Resources and recovery**. Bound message sizes, buffering, disk writes, logs, and process resources. Include omuvo itself in these checks and cover sustained output, slow clients, disconnects, and abnormal exits. Review retries, replay, and deduplication for repeated side effects and unbounded resource use.
+- **Supply chain and delivery**. Review dependencies, lockfiles, install scripts, and network behavior. Check CI permissions, workflow inputs, signatures, and release artifacts. Pay particular attention to untrusted PR or user content. Tests and builds may only use real credentials or private data with explicit authorization.
+- **Evidence and acceptance**. Tie checks to changed paths and specific scenarios, including denial and failure paths. Use isolated directories, synthetic data, and loopback endpoints, and document results and coverage gaps.

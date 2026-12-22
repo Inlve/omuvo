@@ -1,11 +1,9 @@
-# 行为准则
+# Code of conduct
 
-简体中文 · [English](CODE_OF_CONDUCT.en.md)
+This code applies to omuvo issues, pull requests, code reviews, and other project collaboration spaces.
 
-本准则适用于 omuvo 的 Issue、PR、代码审查及其他项目协作空间。
+- Respect the experience, background, and views of other participants. Discuss specific behavior, evidence, and ways to improve the work.
+- Respect personal privacy. Get explicit consent before publishing someone else's personal information or private correspondence.
+- Harassment, discrimination, stalking, threats, and personal attacks are prohibited.
 
-- 尊重参与者的经历、背景和观点。讨论具体行为、证据和改进建议。
-- 尊重个人隐私。未经明确同意，不公开他人的个人信息或私下沟通内容。
-- 禁止骚扰、歧视、跟踪、威胁及人身攻击。
-
-可通过相关 GitHub 内容的举报入口报告违规，也可以通过公开资料中列出的私下联系方式联系项目维护者。提供相关链接和简要说明，避免传播私人信息。维护者可根据情况移除违规内容或限制互动。
+Report violations using GitHub's reporting options for the relevant content, or use a private contact method listed in a project maintainer's public profile. Provide relevant links and a brief description. Avoid spreading private information. Maintainers may remove violating content or restrict interactions as appropriate.
