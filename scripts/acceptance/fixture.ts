@@ -149,7 +149,22 @@ export async function installScriptedCodex(executable: string, directory: string
   );
 }
 
-export async function bootstrap(context: TestContext, mode: 'native' | 'scripted' | 'claude') {
+type ClaudeFixtureSetup = (paths: {
+  root: string;
+  workspace: string;
+  claudeHome: string;
+  cleanup: Array<() => Promise<unknown>>;
+}) => Promise<{
+  controlsFile: string;
+  countRequests: () => number;
+  environment: NodeJS.ProcessEnv;
+}>;
+
+export async function bootstrap(
+  context: TestContext,
+  mode: 'native' | 'scripted' | 'claude',
+  setupClaude?: ClaudeFixtureSetup,
+) {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
   const cleanup: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
   context.after(async () => {
@@ -199,6 +214,8 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   }
   const claudeHome = join(home, '.claude');
   const claudePids = join(root, 'claude-pids');
+  let controlsFile: string | undefined;
+  let claudeEnvironment: NodeJS.ProcessEnv | undefined;
   const args = [
     '--workspace',
     workingDirectory,
@@ -211,7 +228,16 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     await mkdir(claudeHome);
     const wrapper = join(root, 'tracked-claude');
     await installClaudePidWrapper(wrapper);
-    const countRequests = await installClaudeFixture(claudeHome, cleanup);
+    const prepared = await setupClaude?.({
+      root,
+      workspace: workingDirectory,
+      claudeHome,
+      cleanup,
+    });
+    controlsFile = prepared?.controlsFile;
+    claudeEnvironment = prepared?.environment;
+    const countRequests =
+      prepared?.countRequests ?? (await installClaudeFixture(claudeHome, cleanup));
     context.after(() => context.diagnostic('Local Claude fixture requests: ' + countRequests()));
     args.push('--claude', wrapper);
   }
@@ -228,6 +254,8 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
               CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1024',
               OMUVO_TEST_CLAUDE_REAL: process.env.OMUVO_TEST_CLAUDE ?? 'claude',
               OMUVO_TEST_CLAUDE_PIDS: claudePids,
+              ...(controlsFile ? { OMUVO_CLAUDE_CONTROLS: controlsFile } : {}),
+              ...claudeEnvironment,
             }
           : env,
       args,

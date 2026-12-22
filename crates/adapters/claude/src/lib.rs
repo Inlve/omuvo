@@ -1,3 +1,4 @@
+mod controls;
 mod history;
 mod stream;
 
@@ -12,8 +13,8 @@ use std::{
 };
 
 use omuvo_agent_core::{
-    Action, Event, NativeError as Error, NativeHistory, NativeSession, NativeSessionPage, Profile,
-    StartOutcome, TurnIdentity,
+    Action, Event, InteractionHandle, InteractionResponse, NativeError as Error, NativeHistory,
+    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnIdentity,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -46,6 +47,7 @@ pub struct ClaudeAdapter(Arc<Inner>);
 struct Inner {
     executable: PathBuf,
     history: history::Directory,
+    controls: Option<Arc<controls::Controls>>,
     events: mpsc::Sender<Event>,
     sessions: Mutex<Sessions>,
 }
@@ -81,13 +83,23 @@ impl ClaudeAdapter {
             .or_else(|| env::home_dir().map(|home| home.join(".claude")))
             .filter(|path| path.is_absolute())
             .ok_or(Error::Unavailable)?;
-        Self::open_with_config(executable, workspace, config).await
+        Self::open_configured(executable, workspace, config, true).await
     }
 
+    #[cfg(all(test, unix))]
     async fn open_with_config(
         executable: &Path,
         workspace: &Path,
         config: PathBuf,
+    ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
+        Self::open_configured(executable, workspace, config, false).await
+    }
+
+    async fn open_configured(
+        executable: &Path,
+        workspace: &Path,
+        config: PathBuf,
+        use_host_controls: bool,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
         let executable = if executable.components().count() > 1 {
             executable.canonicalize().map_err(|_| Error::Unavailable)?
@@ -95,17 +107,51 @@ impl ClaudeAdapter {
             executable.to_path_buf()
         };
         let directory = history::Directory::new(&config, workspace)?;
-        stream::probe(&executable, &directory.workspace).await?;
+        let controls = if use_host_controls {
+            controls::Controls::from_environment(&directory.workspace)?
+        } else {
+            None
+        };
+        stream::probe(&executable, &directory.workspace, controls.is_some()).await?;
         let (events, receiver) = mpsc::channel(64);
         Ok((
             Self(Arc::new(Inner {
                 executable,
                 history: directory,
+                controls,
                 events,
                 sessions: Mutex::default(),
             })),
             receiver,
         ))
+    }
+
+    pub fn profile(&self) -> Profile {
+        let mut profile = default_profile();
+        if self.0.controls.is_some() {
+            profile.actions = &[
+                Action::ListHistory,
+                Action::ReadHistory,
+                Action::CreateSession,
+                Action::ResumeSession,
+                Action::StartTurn,
+                Action::StopTurn,
+                Action::Respond,
+            ];
+        }
+        profile
+    }
+
+    pub fn respond(
+        &self,
+        handle: &InteractionHandle,
+        response: InteractionResponse,
+    ) -> Result<(), Error> {
+        self.0
+            .controls
+            .as_ref()
+            .ok_or(Error::Unsupported)?
+            .respond(handle, response)
     }
 
     pub async fn list(
@@ -261,7 +307,13 @@ impl ClaudeAdapter {
             &self.0.history.config,
             session,
             resumed,
+            self.0.controls.clone(),
         )?;
+        let max_turns = if self.0.controls.is_some() {
+            1
+        } else {
+            MAX_PROCESS_TURNS
+        };
         let (turns, mut queue) = mpsc::channel(1);
         let (shutdown, mut stopped) = oneshot::channel();
         let (closed, observed) = watch::channel(false);
@@ -270,7 +322,7 @@ impl ClaudeAdapter {
         tokio::spawn(async move {
             let mut final_turn = None;
             let mut graceful = true;
-            for index in 0..MAX_PROCESS_TURNS {
+            for index in 0..max_turns {
                 let Some(turn) = connection
                     .next_turn(&mut queue, &mut stopped, &events)
                     .await
@@ -279,7 +331,7 @@ impl ClaudeAdapter {
                 };
                 let id = turn.id;
                 let (status, confirmed) = connection.drive(session, turn, &events).await;
-                if status != TurnStatus::Completed || index + 1 == MAX_PROCESS_TURNS {
+                if status != TurnStatus::Completed || index + 1 == max_turns {
                     graceful = status == TurnStatus::Completed;
                     final_turn = Some((id, status, confirmed));
                     break;

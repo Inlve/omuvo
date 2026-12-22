@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
+use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use omuvo_agent_core::{NativeItem, TurnIdentity};
 use omuvo_protocol::{TextStatus, TurnStatus};
@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     Error, Event,
+    controls::{CLI_VERSION, Controls, SETTINGS, TurnControls},
     history::{assistant_item, public_text, user_item},
     turn_identity,
 };
@@ -58,9 +59,39 @@ fn command(executable: &Path, cwd: &Path) -> Command {
     command
 }
 
-pub(crate) async fn probe(executable: &Path, cwd: &Path) -> Result<(), Error> {
+pub(crate) async fn probe(executable: &Path, cwd: &Path, controlled: bool) -> Result<(), Error> {
+    probe_output(executable, cwd, "--help", |help| {
+        OPTIONS
+            .iter()
+            .copied()
+            .chain(controlled.then_some("--settings"))
+            .all(|flag| {
+                help.lines().any(|line| {
+                    line.trim_start()
+                        .split(|letter: char| letter.is_whitespace() || letter == ',')
+                        .take(3)
+                        .any(|word| word == flag)
+                })
+            })
+    })
+    .await?;
+    if controlled {
+        probe_output(executable, cwd, "--version", |version| {
+            version.trim() == CLI_VERSION
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn probe_output(
+    executable: &Path,
+    cwd: &Path,
+    argument: &str,
+    check: impl FnOnce(&str) -> bool,
+) -> Result<(), Error> {
     let mut child = command(executable, cwd)
-        .arg("--help")
+        .arg(argument)
         .stdin(Stdio::null())
         .spawn()
         .map_err(|_| Error::Unavailable)?;
@@ -74,14 +105,7 @@ pub(crate) async fn probe(executable: &Path, cwd: &Path) -> Result<(), Error> {
             .map_err(|_| Error::Unavailable)?;
         if help.len() as u64 > MAX_HELP_BYTES
             || !child.wait().await.is_ok_and(|status| status.success())
-            || !OPTIONS.iter().all(|flag| {
-                help.lines().any(|line| {
-                    line.trim_start()
-                        .split(|letter: char| letter.is_whitespace() || letter == ',')
-                        .take(3)
-                        .any(|word| word == *flag)
-                })
-            })
+            || !check(&help)
         {
             return Err(Error::Unavailable);
         }
@@ -97,6 +121,7 @@ pub(crate) struct Connection {
     stdout: BufReader<ChildStdout>,
     line: Vec<u8>,
     messages: HashSet<String>,
+    controls: Option<TurnControls>,
 }
 
 pub(crate) struct Turn {
@@ -111,8 +136,10 @@ pub(crate) fn launch(
     config: &Path,
     session: Uuid,
     resumed: bool,
+    controls: Option<Arc<Controls>>,
 ) -> Result<Connection, Error> {
-    let mut child = command(executable, cwd)
+    let mut command = command(executable, cwd);
+    command
         .env("CLAUDE_CONFIG_DIR", config)
         .stdin(Stdio::piped())
         .args([
@@ -127,6 +154,29 @@ pub(crate) fn launch(
             "--include-partial-messages",
             "--replay-user-messages",
             "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            if resumed { "--resume" } else { "--session-id" },
+        ])
+        .arg(session.to_string());
+    if controls.is_some() {
+        command.args([
+            "--tools",
+            "Read",
+            "--permission-mode",
+            "manual",
+            "--permission-prompts",
+            "host",
+            "--permission-prompt-tool",
+            "stdio",
+            "--setting-sources",
+            "",
+            "--settings",
+            SETTINGS,
+        ]);
+    } else {
+        command.args([
             "--tools",
             "",
             "--permission-mode",
@@ -135,14 +185,9 @@ pub(crate) fn launch(
             "none",
             "--setting-sources",
             "user",
-            "--strict-mcp-config",
-            "--mcp-config",
-            r#"{"mcpServers":{}}"#,
-            if resumed { "--resume" } else { "--session-id" },
-        ])
-        .arg(session.to_string())
-        .spawn()
-        .map_err(|_| Error::Unavailable)?;
+        ]);
+    }
+    let mut child = command.spawn().map_err(|_| Error::Unavailable)?;
     let stdin = child.stdin.take().ok_or(Error::Unavailable)?;
     let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     Ok(Connection {
@@ -151,6 +196,7 @@ pub(crate) fn launch(
         stdout: BufReader::new(stdout),
         line: Vec::new(),
         messages: HashSet::new(),
+        controls: controls.map(|controls| TurnControls::new(controls, cwd)),
     })
 }
 
@@ -204,10 +250,13 @@ impl Connection {
             fallback: String::new(),
             confirmed: false,
             message: None,
+            follow_up: false,
+            follow_up_message: false,
         };
+        let mut controls = self.controls.take();
         let status = tokio::select! {
             biased;
-            result = timeout(TURN_TIMEOUT, self.exchange(&turn.text, &mut projection, events)) => {
+            result = timeout(TURN_TIMEOUT, self.exchange(&turn.text, &mut projection, events, controls.as_mut())) => {
                 result.ok().and_then(Result::ok).unwrap_or(TurnStatus::Unknown)
             }
             stop = &mut turn.cancelled => {
@@ -215,6 +264,14 @@ impl Connection {
             }
             _ = events.closed() => TurnStatus::Unknown,
         };
+        if let Some(controls) = &mut controls {
+            let _ = timeout(
+                EXIT_TIMEOUT,
+                controls.settle(&projection.session, &projection.turn, events, None),
+            )
+            .await;
+        }
+        self.controls = controls;
         (status, projection.confirmed)
     }
 
@@ -231,8 +288,9 @@ impl Connection {
         text: &str,
         projection: &mut Projection,
         events: &mpsc::Sender<Event>,
+        mut controls: Option<&mut TurnControls>,
     ) -> Result<TurnStatus, Error> {
-        let mut input = serde_json::to_vec(&json!({
+        self.write(&json!({
             "type": "user",
             "session_id": projection.session,
             "uuid": projection.turn.native_id,
@@ -242,18 +300,62 @@ impl Connection {
                 "content": [{"type": "text", "text": text}],
             },
         }))
-        .map_err(|_| Error::InvalidRequest)?;
+        .await?;
+        let mut controlled_init = false;
+        loop {
+            let frame = if let Some(control) = controls.as_deref_mut() {
+                tokio::select! {
+                    frame = self.next_frame() => frame?,
+                    answer = control.next_answer() => {
+                        self.write(&control.decide(answer)?).await?;
+                        continue;
+                    }
+                }
+            } else {
+                self.next_frame().await?
+            };
+            if let Some(control) = controls.as_deref_mut() {
+                if frame["type"] == "system" && frame["subtype"] == "init" {
+                    if controlled_init || !valid_controlled_init(&frame) {
+                        return Err(Error::OutcomeUnknown);
+                    }
+                    controlled_init = true;
+                }
+                if frame["type"] == "control_request" && !(controlled_init && projection.confirmed)
+                {
+                    return Err(Error::OutcomeUnknown);
+                }
+                if let Some(response) = control
+                    .apply(&frame, &projection.session, &projection.turn, events)
+                    .await?
+                {
+                    self.write(&response).await?;
+                }
+                if control.take_follow_up() {
+                    projection.message = None;
+                    projection.follow_up = true;
+                }
+            }
+            if let Some(status) = projection.apply(&frame, &mut self.messages, events).await? {
+                return if controls
+                    .as_ref()
+                    .is_some_and(|control| control.has_pending())
+                {
+                    Err(Error::OutcomeUnknown)
+                } else {
+                    Ok(status)
+                };
+            }
+        }
+    }
+
+    async fn write(&mut self, value: &Value) -> Result<(), Error> {
+        let mut input = serde_json::to_vec(value).map_err(|_| Error::InvalidRequest)?;
         input.push(b'\n');
         self.stdin
             .write_all(&input)
             .await
-            .map_err(|_| Error::OutcomeUnknown)?;
-        loop {
-            let frame = self.next_frame().await?;
-            if let Some(status) = projection.apply(&frame, &mut self.messages, events).await? {
-                return Ok(status);
-            }
-        }
+            .map_err(|_| Error::OutcomeUnknown)
     }
 
     async fn next_frame(&mut self) -> Result<Value, Error> {
@@ -290,6 +392,17 @@ impl Connection {
     }
 }
 
+fn valid_controlled_init(frame: &Value) -> bool {
+    frame["tools"] == json!(["Read"])
+        && frame["mcp_servers"] == json!([])
+        && frame["skills"] == json!([])
+        && frame["slash_commands"] == json!([])
+        && frame["permissionMode"] == "default"
+        && frame["plugins"]
+            .as_array()
+            .is_some_and(|plugins| plugins.iter().all(|plugin| plugin["path"] == "builtin"))
+}
+
 struct Projection {
     session: String,
     turn: TurnIdentity,
@@ -299,6 +412,8 @@ struct Projection {
     fallback: String,
     confirmed: bool,
     message: Option<String>,
+    follow_up: bool,
+    follow_up_message: bool,
 }
 
 impl Projection {
@@ -337,7 +452,8 @@ impl Projection {
             Some("stream_event") => {
                 let event = &frame["event"];
                 let message = frame["api_message_id"].as_str();
-                if event["type"] == "message_start" && self.matches_input(frame) {
+                let follow_up = self.follow_up && frame["user_message_uuid"].is_null();
+                if event["type"] == "message_start" && (self.matches_input(frame) || follow_up) {
                     let Some(id) = message.filter(|id| !id.is_empty() && id.len() <= 1024) else {
                         return Ok(None);
                     };
@@ -347,6 +463,8 @@ impl Projection {
                         }
                         self.message = Some(id.to_owned());
                     }
+                    self.follow_up = false;
+                    self.follow_up_message = follow_up;
                     self.confirm(events).await?;
                 }
                 if event["type"] == "content_block_delta"
@@ -359,7 +477,11 @@ impl Projection {
                 }
             }
             Some("assistant") => {
-                if self.matches_input(frame)
+                if (self.matches_input(frame)
+                    || (self.follow_up_message
+                        && frame["user_message_uuid"].is_null()
+                        && self.message.is_some()
+                        && frame["message"]["id"].as_str() == self.message.as_deref()))
                     && self.sent_bytes == 0
                     && frame["is_error"] != true
                     && frame["error"].is_null()

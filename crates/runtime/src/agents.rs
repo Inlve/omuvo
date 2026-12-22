@@ -111,7 +111,7 @@ impl Backend {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(adapter) => adapter.respond(handle, response).await.map_err(Into::into),
-            Self::Claude(_) => Err(NativeError::Unsupported.into()),
+            Self::Claude(adapter) => adapter.respond(handle, response).map_err(Into::into),
         }
     }
 

@@ -128,7 +128,7 @@ impl Runtime {
         if let Some(executable) = claude
             && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
         {
-            let profile = omuvo_claude_adapter::default_profile();
+            let profile = adapter.profile();
             event_streams.push((profile.id.clone(), events));
             agents.push(Agent {
                 profile,
