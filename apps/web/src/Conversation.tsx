@@ -12,7 +12,7 @@ import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import 'highlight.js/styles/github.css';
-import type { TimelineEntry } from '@omuvo/protocol';
+import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
@@ -72,17 +72,41 @@ const RenderMarkdown = memo(function RenderMarkdown({ text }: { text: string }) 
   );
 });
 
-const activity = new Map<string, readonly [string, LucideIcon]>([
-  ['reasoning', ['推理摘要', Sparkles]],
-  ['plan', ['执行计划', ListChecks]],
-  ['tool', ['工具调用', Terminal]],
-]);
+const activity: Record<
+  Exclude<TimelineEntry['kind'], 'user' | 'assistant'>,
+  readonly [string, LucideIcon]
+> = {
+  reasoning_summary: ['推理摘要', Sparkles],
+  plan: ['执行计划', ListChecks],
+  tool: ['工具调用', Terminal],
+  diff: ['代码改动', ListChecks],
+  attachment: ['附件', Terminal],
+  unknown: ['事件', Terminal],
+};
+
+const entryStatus: Partial<Record<TimelineEntry['status'], string>> = {
+  streaming: '进行中',
+  failed: '失败',
+  cancelled: '已取消',
+};
+
+const stepStatus = {
+  pending: '待处理',
+  running: '进行中',
+  completed: '已完成',
+  unknown: '未知',
+};
+
+function Truncation({ truncated }: { truncated: boolean }) {
+  return truncated ? <small className="timeline-note">输出已截断</small> : null;
+}
 
 function TimelineItem({ item }: { item: TimelineEntry }) {
   if (item.kind === 'user') {
     return (
       <article aria-label="你" className="user-message">
         {item.text}
+        <Truncation truncated={item.truncated} />
       </article>
     );
   }
@@ -93,37 +117,62 @@ function TimelineItem({ item }: { item: TimelineEntry }) {
           <Sparkles size={15} /> Codex
         </div>
         <RenderMarkdown text={item.text} />
+        <Truncation truncated={item.truncated} />
       </article>
     );
   }
 
-  const [label, Icon] = activity.get(item.kind) ?? ['事件', Terminal];
+  const [label, Icon] = activity[item.kind];
+  const title =
+    item.kind === 'tool'
+      ? item.title
+      : item.kind === 'diff'
+        ? item.pathLabel
+        : item.kind === 'attachment' || item.kind === 'unknown'
+          ? item.label
+          : undefined;
   return (
     <details className="activity">
       <summary>
         <ChevronRight size={14} />
         <Icon size={15} />
-        <span>{item.title || label}</span>
-        <small>
-          {item.status === 'inProgress' ? '进行中' : item.status === 'failed' ? '失败' : ''}
-        </small>
+        <span>{title || label}</span>
+        <small>{entryStatus[item.status]}</small>
       </summary>
-      {item.kind === 'plan' || item.kind === 'reasoning' ? (
-        <RenderMarkdown text={item.text || ''} />
-      ) : (
-        <pre>{item.text || '暂无输出'}</pre>
+      {(item.kind === 'plan' || item.kind === 'reasoning_summary') && item.text && (
+        <RenderMarkdown text={item.text} />
       )}
+      {item.kind === 'plan' && Boolean(item.steps?.length) && (
+        <ol className="plan-steps">
+          {item.steps?.map((step, index) => (
+            <li key={index}>
+              {step.text} <small>{stepStatus[step.status]}</small>
+            </li>
+          ))}
+        </ol>
+      )}
+      {item.kind === 'tool' && (
+        <pre>
+          {item.text || '暂无输出'}
+          {item.exitCode !== undefined && '\n退出码 ' + item.exitCode}
+        </pre>
+      )}
+      {item.kind === 'diff' && <pre>{item.text}</pre>}
+      {item.kind === 'attachment' && item.mediaType && <pre>{item.mediaType}</pre>}
+      <Truncation truncated={item.truncated} />
     </details>
   );
 }
 
 export function Conversation({
   items,
+  earlier,
   running,
   requestCount,
   children,
 }: {
   items: TimelineEntry[];
+  earlier: Earlier;
   running: boolean;
   requestCount: number;
   children?: ReactNode;
@@ -147,8 +196,9 @@ export function Conversation({
       }}
     >
       <div className="timeline">
+        {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
         {items.map((item) => (
-          <TimelineItem key={item.id} item={item} />
+          <TimelineItem key={item.itemId} item={item} />
         ))}
         {children}
         {running && (

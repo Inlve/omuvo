@@ -7,6 +7,7 @@ interface ComposerProps {
   onSend: () => void;
   onStop: () => void;
   canSend: boolean;
+  canStop: boolean;
   busy: boolean;
   running: boolean;
   focusVersion: number;
@@ -18,6 +19,7 @@ export function Composer({
   onSend,
   onStop,
   canSend,
+  canStop,
   busy,
   running,
   focusVersion,
@@ -66,7 +68,7 @@ export function Composer({
             <button
               type="button"
               className="send-button"
-              disabled={busy || !canSend}
+              disabled={busy || !canStop}
               onClick={onStop}
               title="停止生成"
               aria-label="停止生成"

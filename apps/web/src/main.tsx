@@ -8,15 +8,20 @@ import {
   RefreshCw,
   ScanSearch,
 } from 'lucide-react';
-import { errorMessage, sessionsApi } from '@omuvo/client';
-import type { RuntimeStatus } from '@omuvo/protocol';
+import { RequestError, RuntimeClient } from '@omuvo/client';
+import type {
+  Capability,
+  ErrorReason,
+  InteractionResponse,
+  OperationReceipt,
+} from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
 import { RequestCard } from './RequestCard';
 import { Sidebar } from './Sidebar';
 import { locale, translate } from './i18n';
-import { useSession, useSessions } from './useSessions';
+import { useRuntime, useSession, useSessions, waitForSnapshot } from './useSessions';
 import './styles.css';
 
 const suggestions = [
@@ -47,61 +52,118 @@ function sessionIdFromUrl() {
   return new URL(location.href).searchParams.get('session');
 }
 
+type Confirmed = (receipt: OperationReceipt) => void;
+
+type Recovery = {
+  operationId: string;
+  confirm: Confirmed;
+  checked?: boolean;
+  released?: boolean;
+};
+
+type Notice = {
+  text: string;
+  recovery?: Recovery;
+};
+
+const conflictMessages: Partial<Record<ErrorReason, string>> = {
+  stale_revision: '会话已在另一端更新。请核对最新状态后再发送，草稿已保留。',
+  session_busy: '会话正在执行任务。任务结束后可以继续发送，草稿已保留。',
+  native_session_occupied: '会话正在被其他 Codex 客户端使用，草稿已保留。',
+  stale_turn: '当前轮次已经变化。',
+  interaction_closed: '这项交互已经处理。',
+  interaction_expired: '这项交互已过期。',
+};
+
+function describeError(error: unknown) {
+  if (error instanceof RequestError && error.reason) {
+    return conflictMessages[error.reason] ?? error.message;
+  }
+  return error instanceof Error ? error.message : '操作失败';
+}
+
 function App() {
+  const [client] = useState(() => new RuntimeClient());
   const [open, setOpen] = useState(() => !matchMedia('(max-width: 680px)').matches);
   const [currentId, setCurrentId] = useState(sessionIdFromUrl);
-  const [status, setStatus] = useState<RuntimeStatus | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [notices, setNotices] = useState(new Map<string, Notice>());
+  const [pending, setPending] = useState(new Set<string>());
+  const [sent, setSent] = useState(new Map<string, { turnId: string; text: string }>());
   const [focusVersion, setFocusVersion] = useState(0);
-  const [statusRefresh, setStatusRefresh] = useState(0);
   const inflight = useRef(new Set<string>());
   const selected = useRef(currentId);
   const selectionVersion = useRef(0);
-  const list = useSessions();
-  const { state, connection, readError, refresh, reconnect } = useSession(
-    currentId,
-    list.putSession,
+
+  const connection = useRuntime(client);
+  const connected = connection.status === 'ready';
+  const can = (method: Capability) => connected && connection.capabilities.includes(method);
+  const list = useSessions(client, can('Session.list'));
+  const { view, retry } = useSession(client, currentId, list.putSession);
+  const snapshot = view?.snapshot;
+  const key = currentId ?? '';
+  const value = drafts.get(key) ?? '';
+  const notice = notices.get(key);
+  const items = snapshot?.timeline.items ?? [];
+  const requests = snapshot?.interactions ?? [];
+  const turn = snapshot?.turn;
+  const running =
+    turn?.status === 'starting' || turn?.status === 'running' || turn?.status === 'stopping';
+  const ready = connected && view?.status === 'ready' && Boolean(snapshot);
+  const recovery = notice?.recovery;
+  const locked = Boolean(recovery && !recovery.released);
+  const mayRelease = Boolean(
+    recovery?.checked &&
+    locked &&
+    connected &&
+    (!currentId || (ready && turn?.status !== 'unknown')),
   );
-  const key = currentId || '';
-  const value = drafts[key] || '';
-  const items = state?.items || [];
-  const running = state?.running === true;
-  const requests = state?.requests || [];
-  const canMutate = Boolean(
-    status?.available && (!currentId || (state && connection === 'connected')),
-  );
-  const empty = !currentId || (state && items.length === 0 && !running && requests.length === 0);
+  const maySend =
+    !locked &&
+    can('Turn.start') &&
+    (currentId ? ready && turn?.status !== 'unknown' : can('Session.create'));
+  const mayStop = !locked && ready && can('Turn.stop') && turn?.status !== 'stopping';
+  const mayRespond = !locked && ready && can('Interaction.respond');
+  const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const title =
-    state?.session?.title ||
-    list.sessions.find((session) => session.id === currentId)?.title ||
+    snapshot?.session.title ||
+    list.sessions.find((session) => session.sessionId === currentId)?.title ||
     translate('session.new');
 
   useEffect(() => {
-    const controller = new AbortController();
-    async function refresh() {
-      try {
-        setStatus(await sessionsApi.status(controller.signal));
-      } catch (error) {
-        if (!controller.signal.aborted) setStatus({ available: false, error: errorMessage(error) });
-      }
-    }
-    void refresh();
-    const onOnline = () => void refresh();
     const onPopState = () => {
       selectionVersion.current++;
       selected.current = sessionIdFromUrl();
       setCurrentId(selected.current);
     };
-    window.addEventListener('online', onOnline);
     window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!currentId || !turn) return;
+    const previous = sent.get(currentId);
+    if (!previous || previous.turnId !== turn.turnId) return;
+    if (turn.status !== 'completed' && turn.status !== 'stopped' && turn.status !== 'failed')
+      return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      if (turn.status === 'failed') {
+        setDrafts((current) =>
+          current.get(currentId) ? current : new Map(current).set(currentId, previous.text),
+        );
+      }
+      setSent((current) => {
+        const remaining = new Map(current);
+        remaining.delete(currentId);
+        return remaining;
+      });
+    });
     return () => {
-      controller.abort();
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('popstate', onPopState);
+      active = false;
     };
-  }, [statusRefresh]);
+  }, [currentId, sent, turn]);
 
   function choose(id: string | null) {
     selectionVersion.current++;
@@ -117,99 +179,206 @@ function App() {
   }
 
   function changeDraft(text: string) {
-    setDrafts((previous) => ({ ...previous, [key]: text }));
+    setDrafts((previous) => new Map(previous).set(key, text));
+  }
+
+  function setNotice(id: string, next?: Notice) {
+    setNotices((previous) => {
+      const updated = new Map(previous);
+      if (next) updated.set(id, next);
+      else updated.delete(id);
+      return updated;
+    });
   }
 
   async function withPending(
     id: string,
-    action: (claim: (alias: string) => void) => Promise<void>,
+    action: (retarget: (id: string) => void) => Promise<void>,
   ) {
     if (inflight.current.has(id)) return;
-    inflight.current.add(id);
-    setPending((previous) => ({ ...previous, [id]: true }));
-    setErrors((previous) => ({ ...previous, [id]: '' }));
-    const claimed = [id];
-    function claim(alias: string) {
-      claimed.push(alias);
-      inflight.current.add(alias);
-      setPending((previous) => ({ ...previous, [alias]: true }));
-    }
+    let errorTarget = id;
+    const claimed = new Set<string>();
+    const retarget = (target: string) => {
+      errorTarget = target;
+      claimed.add(target);
+      inflight.current.add(target);
+      setPending((previous) => new Set(previous).add(target));
+    };
+    retarget(id);
     try {
-      await action(claim);
+      await action(retarget);
     } catch (error) {
-      setErrors((previous) => ({ ...previous, [id]: errorMessage(error) }));
-      await refresh(id);
+      setNotice(errorTarget, { text: describeError(error) });
     } finally {
       for (const item of claimed) inflight.current.delete(item);
-      setPending((previous) => ({
-        ...previous,
-        ...Object.fromEntries(claimed.map((item) => [item, false])),
-      }));
+      setPending((previous) => new Set([...previous].filter((item) => !claimed.has(item))));
     }
   }
 
-  function send() {
-    const input = value.trim();
-    if (!input || running || !canMutate) return;
-    const version = selectionVersion.current;
-    void withPending(key, async (claim) => {
-      let id = currentId;
-      if (!id) {
-        const created = await sessionsApi.create();
-        const newId = created.id;
-        id = newId;
-        claim(newId);
-        list.putSession(created);
-        try {
-          await sessionsApi.send(newId, input);
-        } catch (error) {
-          setDrafts((previous) => ({
-            ...previous,
-            [newId]: previous[newId] || value,
-            '': previous[''] === value ? '' : previous[''] || '',
-          }));
-          setErrors((previous) => ({ ...previous, [newId]: errorMessage(error) }));
-          if (selectionVersion.current === version) choose(newId);
-          await refresh(newId);
-          return;
-        }
-        if (selectionVersion.current === version) choose(id);
-      } else {
-        await sessionsApi.send(id, input);
+  function applyReceipt(
+    id: string,
+    receipt: OperationReceipt,
+    confirm: Confirmed,
+    previousRecovery?: Recovery,
+  ) {
+    if (receipt.status === 'succeeded') {
+      confirm(receipt);
+      setNotice(id);
+      return true;
+    }
+    if (receipt.status === 'failed') {
+      const reason = receipt.error?.details?.reason;
+      setNotice(id, {
+        text:
+          (reason && conflictMessages[reason]) ||
+          receipt.error?.message ||
+          '操作执行失败，草稿已保留。',
+      });
+    } else {
+      setNotice(id, {
+        text:
+          receipt.status === 'outcomeUnknown'
+            ? '执行结果未确认，草稿已保留。'
+            : '操作仍在处理，等待结果确认。',
+        recovery: {
+          operationId: receipt.operationId,
+          confirm,
+          checked: Boolean(previousRecovery && receipt.status === 'outcomeUnknown'),
+          released: previousRecovery?.released && receipt.status === 'outcomeUnknown',
+        },
+      });
+    }
+    return false;
+  }
+
+  async function write(id: string, request: () => Promise<OperationReceipt>, confirm: Confirmed) {
+    setNotice(id);
+    try {
+      return applyReceipt(id, await request(), confirm);
+    } catch (error) {
+      if (error instanceof RequestError && error.operationId && error.code === 'outcome_unknown') {
+        setNotice(id, {
+          text: '执行结果未确认，草稿已保留。',
+          recovery: { operationId: error.operationId, confirm },
+        });
+        return false;
       }
-      setDrafts((previous) => (previous[key] === value ? { ...previous, [key]: '' } : previous));
-      await refresh(id);
+      throw error;
+    }
+  }
+
+  function recover() {
+    if (!recovery || !can('Operation.get')) return;
+    void withPending(key, async () => {
+      try {
+        applyReceipt(
+          key,
+          await client.getOperation(recovery.operationId),
+          recovery.confirm,
+          recovery,
+        );
+      } catch (error) {
+        const missing =
+          error instanceof RequestError && ['not_found', 'operation_expired'].includes(error.code);
+        setNotice(key, {
+          text: missing
+            ? '无法查询原操作的结果，草稿已保留。请核对当前会话。'
+            : describeError(error),
+          recovery: { ...recovery, checked: recovery.checked || missing },
+        });
+      }
     });
   }
 
-  const relay = (action: (id: string) => Promise<void>) => {
-    if (currentId && canMutate)
-      void withPending(key, async () => {
-        await action(currentId);
-        await refresh(currentId);
+  function send() {
+    if (!value.trim() || running || !maySend) return;
+    const version = selectionVersion.current;
+    void withPending(key, async (retarget) => {
+      let id = currentId;
+      let revision = snapshot?.revision;
+      if (!id) {
+        let createdId: string | undefined;
+        const created = await write(
+          key,
+          () => client.create({}),
+          (receipt) => {
+            const target = receipt.details?.sessionId;
+            if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
+            createdId = target;
+            setDrafts((previous) => {
+              const moved = new Map(previous);
+              if (!moved.has(target)) moved.set(target, value);
+              if (moved.get('') === value) moved.delete('');
+              return moved;
+            });
+            void list.loadPage(null);
+            if (selectionVersion.current === version) choose(target);
+          },
+        );
+        if (!created || !createdId) return;
+        id = createdId;
+        retarget(id);
+        revision = (await waitForSnapshot(client, id)).revision;
+      }
+      if (!revision) throw new Error('等待会话同步后再发送，草稿已保留。');
+      const sessionId = id;
+      const expectedRevision = revision;
+      await write(
+        sessionId,
+        () => client.startTurn({ sessionId, expectedRevision, text: value }),
+        (receipt) => {
+          const turnId = receipt.details?.turnId;
+          if (turnId)
+            setSent((current) => new Map(current).set(sessionId, { turnId, text: value }));
+          setDrafts((previous) => {
+            if (previous.get(sessionId) !== value) return previous;
+            const remaining = new Map(previous);
+            remaining.delete(sessionId);
+            return remaining;
+          });
+        },
+      );
+    });
+  }
+
+  function relay(action: () => Promise<OperationReceipt>) {
+    if (currentId)
+      void withPending(currentId, async () => {
+        await write(currentId, action, () => {});
       });
-  };
-  const failure = errors[key] || readError || state?.error || status?.error;
-  const unavailable = status?.available === false || Boolean(readError);
-  const connecting = status === null || Boolean(currentId && connection !== 'connected');
-  const runtimeState =
-    status === null ? 'connecting' : status.available ? 'connected' : 'unavailable';
-  const label =
-    status?.available === false
-      ? translate('status.runtimeUnavailable')
-      : readError
-        ? translate('status.sessionUnavailable')
-        : connection === 'reconnecting'
-          ? translate('status.reconnecting')
-          : connecting
-            ? translate('status.connecting')
-            : translate('status.connected');
-  const statusClass = unavailable ? 'failed' : connecting ? '' : 'online';
-  const retryable =
-    status?.available === false || Boolean(readError) || connection === 'reconnecting';
+  }
+
+  const readError = view?.error?.message;
+  const failure =
+    notice?.text ||
+    readError ||
+    connection.error?.message ||
+    (turn?.status === 'failed' ? '任务执行失败。' : '');
+  const connecting =
+    connection.status === 'connecting' || (currentId && view?.status === 'loading');
+  const reconnecting = view?.status === 'reconnecting' || connection.status === 'disconnected';
+  const unavailable = connection.status === 'closed' || view?.status === 'error';
+  const runtimeState = connected ? 'connected' : connecting ? 'connecting' : 'unavailable';
+  const label = unavailable
+    ? translate(
+        view?.status === 'error' ? 'status.sessionUnavailable' : 'status.runtimeUnavailable',
+      )
+    : reconnecting
+      ? translate('status.reconnecting')
+      : connecting
+        ? translate('status.connecting')
+        : connected && !can('Turn.start')
+          ? '只读模式'
+          : turn?.status === 'unknown'
+            ? '执行状态未确认'
+            : turn?.status === 'stopping'
+              ? '正在停止'
+              : translate('status.connected');
+  const statusClass = unavailable ? 'failed' : connecting || reconnecting ? '' : 'online';
+  const retryable = unavailable || reconnecting;
 
   return (
-    <div className={`workspace ${open ? '' : 'sidebar-closed'}`}>
+    <div className={open ? 'workspace' : 'workspace sidebar-closed'}>
       <Sidebar
         sessions={list.sessions}
         currentId={currentId}
@@ -253,7 +422,7 @@ function App() {
             <span
               role="status"
               data-runtime-state={runtimeState}
-              className={`status-pill ${statusClass}`}
+              className={['status-pill', statusClass].join(' ')}
             >
               {label}
             </span>
@@ -264,8 +433,8 @@ function App() {
                 title="重试连接"
                 aria-label="重试连接"
                 onClick={() => {
-                  setStatusRefresh((count) => count + 1);
-                  reconnect();
+                  if (view?.status === 'error') retry();
+                  client.connect();
                 }}
               >
                 <RefreshCw size={15} />
@@ -273,7 +442,7 @@ function App() {
             )}
           </div>
         </header>
-        <div className={`body-panel ${empty ? 'empty-body' : ''}`}>
+        <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
           {empty ? (
             <Welcome
               onSuggest={(prompt) => {
@@ -281,7 +450,7 @@ function App() {
                 setFocusVersion((number) => number + 1);
               }}
             />
-          ) : !state ? (
+          ) : !snapshot ? (
             <div className="loading-session" role="status">
               {readError ? '无法打开会话' : '正在读取会话…'}
             </div>
@@ -289,15 +458,27 @@ function App() {
             <Conversation
               key={currentId}
               items={items}
+              earlier={snapshot.timeline.earlier}
               running={running && requests.length === 0}
               requestCount={requests.length}
             >
               {requests.map((prompt) => (
                 <RequestCard
-                  key={prompt.id}
+                  key={prompt.interactionId}
                   request={prompt}
-                  busy={Boolean(pending[key]) || !canMutate}
-                  onRespond={(body) => relay((id) => sessionsApi.respond(id, body))}
+                  busy={pending.has(key) || !mayRespond}
+                  onRespond={(response: InteractionResponse) => {
+                    if (mayRespond && currentId) {
+                      relay(() =>
+                        client.respond({
+                          sessionId: currentId,
+                          turnId: prompt.turnId,
+                          interactionId: prompt.interactionId,
+                          response,
+                        }),
+                      );
+                    }
+                  }}
                 />
               ))}
             </Conversation>
@@ -306,17 +487,52 @@ function App() {
             {failure && (
               <div className="message-error" role="alert">
                 <AlertCircle size={16} />
-                <span>{failure}</span>
+                <div>
+                  <div>{failure}</div>
+                  {recovery && (
+                    <>
+                      <small>操作 ID {recovery.operationId}</small>
+                      <div className="message-error-actions">
+                        <button
+                          type="button"
+                          disabled={!can('Operation.get') || pending.has(key)}
+                          onClick={recover}
+                        >
+                          查询操作
+                        </button>
+                        {mayRelease && (
+                          <button
+                            type="button"
+                            disabled={pending.has(key)}
+                            onClick={() =>
+                              setNotice(key, {
+                                text: '原操作结果仍未确认。草稿已保留，继续操作需要重新提交。',
+                                recovery: { ...recovery, released: true },
+                              })
+                            }
+                          >
+                            已核对，解除界面限制
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             )}
             <Composer
               value={value}
               onChange={changeDraft}
               onSend={send}
-              onStop={() => relay(sessionsApi.stop)}
+              onStop={() => {
+                if (mayStop && currentId && turn) {
+                  relay(() => client.stopTurn({ sessionId: currentId, turnId: turn.turnId }));
+                }
+              }}
               running={running}
-              canSend={canMutate}
-              busy={Boolean(pending[key])}
+              canSend={maySend}
+              canStop={mayStop}
+              busy={pending.has(key)}
               focusVersion={focusVersion}
             />
             <p className="compose-hint">会话由本机 Codex 处理，模型请求使用你的 Codex 配置。</p>

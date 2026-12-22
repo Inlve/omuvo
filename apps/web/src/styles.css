@@ -441,6 +441,26 @@ svg {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.message-error > svg {
+  flex: none;
+}
+.message-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 4px;
+}
+.message-error-actions > button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+  text-decoration: underline;
+}
+.message-error-actions > button:disabled {
+  opacity: 0.65;
+}
 
 .conversation {
   min-height: 0;
@@ -598,6 +618,19 @@ svg {
   max-height: 240px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.timeline-note {
+  display: block;
+  margin: 4px 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.plan-steps {
+  margin: 3px 0 9px;
+  padding-inline-start: 24px;
+}
+.plan-steps small {
+  color: var(--text-muted);
 }
 .thinking {
   color: var(--text-muted);

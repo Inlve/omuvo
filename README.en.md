@@ -11,7 +11,7 @@ omuvo is a local-first agent workbench. Its desktop and browser interfaces conne
 - View messages, public reasoning summaries, plans, tool calls, and output. Markdown supports tables and code highlighting.
 - Reconnect to a session and read its latest state when the browser connection drops.
 
-The project is in early development. The current interfaces still use the local TypeScript service. The [Rust Runtime](crates/runtime/README.en.md) provides a separate v1 session endpoint for local Codex. The Worker remains a diagnostic entry point. The release workflow can produce static Web assets. Desktop installers are pending.
+Desktop and Web use the same [client SDK](packages/client/README.en.md) to connect to the [Rust Runtime](crates/runtime/README.en.md) over a local WebSocket. Both clients can follow the same task. A conflicting send preserves the unsent draft in the current window. The Worker remains a diagnostic entry point. The release workflow can produce static Web assets. Desktop installers are pending.
 
 ## Documentation
 

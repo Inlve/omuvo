@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const workspace = __OMUVO_WORKSPACE__;
+const journal = __OMUVO_TEST_JOURNAL__;
+const threads = [
+  { id: 'native-existing', cwd: workspace, preview: 'Existing history', turns: [] },
+  { id: 'native-other', cwd: workspace, preview: 'Other history', turns: [] },
+];
+let turnCount = 0;
+let active;
+let pendingApproval;
+
+const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const notify = (method, params) => emit({ method, params });
+const record = (action) => appendFileSync(journal, `${action}\n`);
+const input = createInterface({ input: process.stdin });
+
+input.on('line', (line) => {
+  const request = JSON.parse(line);
+  if (request.method) record(request.method);
+  if (request.result) {
+    record('native/approval');
+    record(`native/approval:${request.result.decision}`);
+    if (request.id !== pendingApproval?.id) return;
+    notify('serverRequest/resolved', {
+      threadId: pendingApproval.threadId,
+      requestId: pendingApproval.id,
+    });
+    pendingApproval = undefined;
+    return;
+  }
+
+  const reply = (result) => emit({ id: request.id, result });
+  const thread = threads.find(({ id }) => id === request.params?.threadId);
+  switch (request.method) {
+    case 'initialize':
+      reply({});
+      break;
+    case 'thread/list':
+      reply({ data: threads, nextCursor: null });
+      break;
+    case 'thread/read':
+    case 'thread/resume':
+      if (!thread) throw new Error('unknown fixture thread');
+      reply({ thread });
+      break;
+    case 'turn/start': {
+      if (!thread || active) throw new Error('unexpected native start');
+      turnCount += 1;
+      const threadId = thread.id;
+      const turn = { id: `native-turn-${turnCount}`, status: 'inProgress' };
+      const itemId = `native-item-${turnCount}`;
+      active = { threadId, turn };
+      notify('turn/started', active);
+      notify('item/started', {
+        threadId,
+        turnId: turn.id,
+        item: { id: itemId, type: 'agentMessage', text: '' },
+      });
+      notify('item/agentMessage/delta', {
+        threadId,
+        turnId: turn.id,
+        itemId,
+        delta: `Fixture turn ${turnCount}`,
+      });
+      reply({ turn });
+      if (request.params.input[0].text === 'approval') {
+        const id = 9000 + turnCount;
+        pendingApproval = { id, threadId };
+        emit({
+          id,
+          method: 'item/commandExecution/requestApproval',
+          params: {
+            threadId,
+            turnId: turn.id,
+            itemId: `native-command-${turnCount}`,
+            command: 'printf fixture',
+            availableDecisions: ['accept', 'decline'],
+          },
+        });
+      }
+      break;
+    }
+    case 'turn/interrupt': {
+      if (!active || request.params.turnId !== active.turn.id || thread?.id !== active.threadId) {
+        throw new Error('incorrect native stop');
+      }
+      const { threadId, turn } = active;
+      record(`native/interrupt:${turn.id}`);
+      active = undefined;
+      reply({});
+      notify('turn/completed', { threadId, turn: { ...turn, status: 'interrupted' } });
+      break;
+    }
+    case 'thread/unsubscribe':
+      if (!thread) throw new Error('unknown fixture thread');
+      reply({ status: 'unsubscribed' });
+      notify('thread/closed', { threadId: thread.id });
+      break;
+    default:
+      if (request.id !== undefined)
+        emit({ id: request.id, error: { code: -32601, message: 'unsupported fixture method' } });
+  }
+});

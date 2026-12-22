@@ -1,134 +1,121 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { errorMessage, sessionsApi } from '@omuvo/client';
-import type { SessionSnapshot, SessionSummary } from '@omuvo/protocol';
+import type { RuntimeClient, SubscriptionState } from '@omuvo/client';
+import type { SessionSnapshot, SessionSummary } from '@omuvo/protocol/v1';
 
 type PutSession = (session: SessionSummary) => void;
-type Connection = { id: string; status: 'connecting' | 'connected' | 'reconnecting' };
+export function useRuntime(client: RuntimeClient) {
+  const [connection, setConnection] = useState(client.state);
+  useEffect(() => {
+    const unwatch = client.watchState(setConnection);
+    const connect = () => client.connect();
+    connect();
+    window.addEventListener('online', connect);
+    return () => {
+      window.removeEventListener('online', connect);
+      unwatch();
+      client.close();
+    };
+  }, [client]);
+  return connection;
+}
 
-export function useSessions() {
+export function useSessions(client: RuntimeClient, available: boolean) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [listError, setListError] = useState('');
   const [listing, setListing] = useState(true);
+  const generation = useRef(0);
+  const invalidate = useCallback(() => {
+    generation.current++;
+  }, []);
 
   const putSession = useCallback<PutSession>((session) => {
     setSessions((current) => {
-      const found = current.findIndex((item) => item.id === session.id);
+      const found = current.findIndex((item) => item.sessionId === session.sessionId);
       if (found < 0) return [session, ...current];
-      return current.map((item) => (item.id === session.id ? session : item));
+      return current.map((item) => (item.sessionId === session.sessionId ? session : item));
     });
   }, []);
 
-  const fetchPage = useCallback(async (cursor: string | null, signal?: AbortSignal) => {
-    try {
-      const result = await sessionsApi.list(cursor, signal);
-      setSessions((current) => {
-        const contents = new Map(current.map((session) => [session.id, session]));
-        for (const session of result.sessions)
-          contents.set(session.id, contents.get(session.id) || session);
-        return [...contents.values()];
-      });
-      setCursor(result.nextCursor || null);
-    } catch (error) {
-      if (!signal?.aborted) setListError(errorMessage(error));
-    } finally {
-      if (!signal?.aborted) setListing(false);
-    }
-  }, []);
-
-  async function loadPage(cursor: string | null) {
-    setListing(true);
-    setListError('');
-    await fetchPage(cursor);
-  }
+  const loadPage = useCallback(
+    async (cursor: string | null) => {
+      if (!available) return;
+      const request = ++generation.current;
+      setListing(true);
+      setListError('');
+      try {
+        const result = await client.list({ archived: false, ...(cursor ? { cursor } : {}) });
+        if (request !== generation.current) return;
+        setSessions((current) => {
+          const contents = new Map(current.map((session) => [session.sessionId, session]));
+          for (const session of result.sessions) {
+            contents.set(session.sessionId, session);
+          }
+          return [...contents.values()];
+        });
+        setCursor(result.nextCursor ?? null);
+      } catch (error) {
+        if (request === generation.current) {
+          setListError(error instanceof Error ? error.message : '无法读取会话列表');
+        }
+      } finally {
+        if (request === generation.current) setListing(false);
+      }
+    },
+    [available, client],
+  );
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = available;
     queueMicrotask(() => {
-      if (!controller.signal.aborted) void fetchPage(null, controller.signal);
+      if (active) void loadPage(null);
     });
-    return () => controller.abort();
-  }, [fetchPage]);
+    return () => {
+      active = false;
+      invalidate();
+    };
+  }, [available, invalidate, loadPage]);
 
-  return { sessions, cursor, listError, listing, putSession, loadPage };
+  return { sessions, cursor, listError, listing: available && listing, putSession, loadPage };
 }
 
-export function useSession(id: string | null, putSession: PutSession) {
-  const [state, setState] = useState<SessionSnapshot | null>(null);
-  const [connection, setConnection] = useState<Connection | null>(null);
-  const [readError, setReadError] = useState<{ id: string; message: string } | null>(null);
-  const [selectedId, setSelectedId] = useState(id);
+export function useSession(client: RuntimeClient, id: string | null, putSession: PutSession) {
+  const [current, setCurrent] = useState<{ id: string; view: SubscriptionState } | null>(null);
   const [retry, setRetry] = useState(0);
-  const refresh = useRef<{ id: string; read: () => Promise<void> } | null>(null);
-
-  function resetView() {
-    setState(null);
-    setReadError(null);
-    setConnection(null);
-  }
-
-  if (selectedId !== id) {
-    setSelectedId(id);
-    resetView();
-  }
 
   useEffect(() => {
     if (!id) return;
-    const sessionId = id;
     let active = true;
-    let latestRevision = -Infinity;
-    const controller = new AbortController();
-    const stream = sessionsApi.subscribe(sessionId);
-
-    function accept(snapshot: SessionSnapshot) {
-      if (!active || snapshot.session.id !== sessionId) return;
-      if (snapshot.revision < latestRevision) return;
-      latestRevision = snapshot.revision;
-      setReadError(null);
-      setState(snapshot);
-      putSession(snapshot.session);
-    }
-
-    async function read() {
-      try {
-        accept(await sessionsApi.read(sessionId, controller.signal));
-      } catch (error) {
-        if (active && latestRevision === -Infinity)
-          setReadError({ id: sessionId, message: errorMessage(error) });
-      }
-    }
-    refresh.current = { id, read };
-    void read();
-    stream.onmessage = (event) => {
+    const unsubscribe = client.subscribe(id, (view) => {
       if (!active) return;
-      try {
-        accept(sessionsApi.parseSnapshot(event.data));
-        setConnection({ id, status: 'connected' });
-      } catch {
-        setReadError({ id, message: '无法解析会话更新' });
-      }
-    };
-    stream.onerror = () => {
-      if (active) setConnection({ id, status: 'reconnecting' });
-    };
+      setCurrent({ id, view });
+      if (view.snapshot) putSession(view.snapshot.session);
+    });
     return () => {
       active = false;
-      controller.abort();
-      stream.close();
-      refresh.current = null;
+      unsubscribe();
     };
-  }, [id, putSession, retry]);
+  }, [client, id, putSession, retry]);
 
   return {
-    state: state?.session.id === id ? state : null,
-    connection: connection?.id === id ? connection.status : null,
-    readError: readError?.id === id ? readError.message : '',
-    refresh(id: string) {
-      if (refresh.current?.id === id) return refresh.current.read();
-    },
-    reconnect() {
-      resetView();
-      setRetry((count) => count + 1);
-    },
+    view: current?.id === id ? current.view : undefined,
+    retry: () => setRetry((count) => count + 1),
   };
+}
+
+export async function waitForSnapshot(client: RuntimeClient, id: string): Promise<SessionSnapshot> {
+  let unsubscribe: (() => void) | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<SessionSnapshot>((resolve, reject) => {
+      deadline = setTimeout(() => reject(new Error('等待会话就绪超时')), 10_000);
+      unsubscribe = client.subscribe(id, (view) => {
+        if (view.status === 'ready' && view.snapshot) resolve(view.snapshot);
+        if (view.status === 'error') reject(view.error ?? new Error('无法打开会话'));
+      });
+    });
+  } finally {
+    if (deadline !== undefined) clearTimeout(deadline);
+    unsubscribe?.();
+  }
 }

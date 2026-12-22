@@ -14,7 +14,7 @@ The behavior described here is the target for the Rust Runtime. The first produc
 
 ## Transition from the current interface
 
-The running Node Runtime continues to follow the [local session interface](../conversations.en.md). Use the table below to check semantic parity during implementation. The v1 column lists logical methods. HTTP routes, IPC framing, and subscription delivery are specified in their respective transport contracts.
+The [local session interface](../conversations.en.md) documents the previous Node Runtime. The table maps its endpoints to the v1 logical methods.
 
 | Current endpoint                                        | v1 design                                                            | Migration considerations                                                                                                                                                            |
 | ------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -25,4 +25,4 @@ The running Node Runtime continues to follow the [local session interface](../co
 | `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                          | Identify the expected turn explicitly and distinguish acceptance of the stop request from confirmation that execution stopped                                                       |
 | `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                                | Explicitly bind the session, turn, and interaction IDs. Consume each approval once and omit answers from closure broadcasts                                                         |
 
-The local [Rust Runtime](../../../crates/runtime/README.en.md) exposes v1 session operations over the [loopback transport](transport.en.md). Desktop and Web will share a client SDK for session acceptance. Cross-device use requires separate identity, network, and recovery checks.
+Desktop and Web share the [client SDK](../../client/README.en.md) to access the [Rust Runtime](../../../crates/runtime/README.en.md) over the [loopback transport](transport.en.md). Cross-device use requires separate identity, network, and recovery checks.

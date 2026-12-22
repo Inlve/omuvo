@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
+  "scripts": {
+    "test": "node --test tests/runtime.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
   "dependencies": {
     "@omuvo/protocol": "workspace:*"
   }
