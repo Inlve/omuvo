@@ -4,8 +4,8 @@
 
 - Before starting, use `git rev-parse --show-toplevel` and `git status --short --branch` to verify the Git root, branch or detached HEAD state, and task scope. Inspect existing changes and preserve other work.
 - Make changes only in the assigned worktree. Each phase uses one worktree, one task branch, and one PR. Split the work into logical commits as needed and push follow-up fixes to the same PR branch.
-- Name branches `<type>/<kebab-case>` using the [commit types](CONTRIBUTING.md#commit-format-and-checks). Use lowercase ASCII letters and digits separated by hyphens, as in `docs/community-guidelines`.
-- PRs target `main` by default. A phase that depends on unmerged work may temporarily target its dependency branch. Verify the PR base and diff after the dependency merges and before continuing review.
+- Name feature branches `feature/<kebab-case>`. Use the corresponding [commit type](CONTRIBUTING.md#commit-format-and-checks) as the branch prefix for other work, as in `docs/community-guidelines`. Use lowercase ASCII letters and digits separated by hyphens.
+- PRs target the integration branch `main` directly. A phase that depends on unmerged work may temporarily target its dependency branch. Verify the PR base and diff after the dependency merges and before continuing review.
 - Keep private configuration and credentials on their original host. Never copy them to another worktree or add them to version control. Use placeholders in examples.
 - When changing dependencies, build artifacts, caches, environment variables, or developer commands, review and update `.gitignore`, the Codex environment configuration, setup scripts, and related docs as needed. Validate affected workflows in a clean worktree to ensure that private files are ignored and required files can be checked out.
 - Keep `main` as the integration baseline. Code and documentation changes use separate task branches and worktrees and land through PRs.
@@ -14,7 +14,7 @@
 ## Phase delivery
 
 - Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first.
-- For authorized merges, wait for the development checks on the latest PR head, review the diff, and resolve actionable review comments. If Codex cannot read a verified Git ref in this SHA-256 repository, record the unavailable review and proceed with independent review. Other review failures remain pending. Recheck the head SHA before merging and confirm the PR is closed as merged afterward. Publishing requires separate authorization.
+- For authorized merges, wait for the development checks on the latest PR head, review the diff, and resolve actionable review comments. Review failures remain pending. Recheck the head SHA before merging and confirm the PR is closed as merged afterward. Publishing requires separate authorization.
 - Use Conventional Commits, for example `feat(ui): add message catalogs` or `fix(runtime)!: require a single conversation owner`. Local hooks and CI validate commit messages and quality checks.
 
 ## Responsibility and acceptance
