@@ -7,7 +7,7 @@ omuvo is a local-first agent workbench. Its desktop and browser interfaces bring
 ## Current capabilities
 
 - Choose an available Agent for a new conversation. Existing conversations keep their original Agent. Search covers loaded sessions.
-- [Claude Code](crates/adapters/claude/README.en.md) supports native conversation history within the Runtime workspace and its subdirectories, streaming text, stopping and resuming. This version disables tools, skills and MCP.
+- [Claude Code](crates/adapters/claude/README.en.md) supports native conversation history within the Runtime workspace and its subdirectories, streaming text, stopping and resuming. Text mode is the default. The Runtime host can opt in to workspace file-read approvals.
 - [Codex](crates/adapters/codex/README.en.md) supports chat, stop, approval and input requests, public reasoning summaries, plans and tool output.
 - [Pi](crates/adapters/pi/README.en.md) uses the local Pi model configuration and supports native session history within the Runtime workspace, streaming text, stopping and resuming. This version disables Pi tools, skills, MCP, and extensions.
 - Markdown supports tables and code highlighting in both clients.
