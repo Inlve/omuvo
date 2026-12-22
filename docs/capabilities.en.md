@@ -48,9 +48,20 @@ The logical session keeps its stable identity and Profile. A binding generation 
 | The client disconnects after dispatch, before seeing the write receipt               | Reconnect and query the original operation ID. The client preserves the draft or pending state and does not automatically resubmit. While the result is unknown, reject conflicting writes until authoritative state confirms the outcome or a defined recovery flow resolves it. |
 | An observer attempts a write, or a Profile lacks a requested action                  | Return the applicable denial or unsupported result before native dispatch. Recovery preserves the original session, Profile, target, and permission scope.                                                                                                                        |
 
+### Adapter process reuse
+
+When the native protocol and authorization scope permit it, start the process on demand and keep its bidirectional channel open across turns. The adapter correlates native events with sessions and turns. The shared Runtime owns write exclusion and idle leases. If a Profile requires a process per turn, document the specific constraint, review rationale and alternative test in the adapter guide. Claude Code's single-turn read approval is one example.
+
+Register each new adapter in the shared conformance suite. Verify these behaviors independently.
+
+1. Complete two distinct turns in the same session. Use launch records and liveness checks to prove both used one process. A shared history file alone cannot establish reuse.
+2. Reconnect a subscription after a client reload. Reading history leaves the write lease unchanged. A delayed event or stop for an earlier turn cannot disturb the next one.
+3. Count only safely releasable sessions toward the idle limit. Release the least recently used first, based on effective use. Exclude preparation, active turns, running background work and unresolved writes.
+4. Confirm resource release through child exit for dedicated processes or session unload for shared services. Restore context from the same native session and verify that no prompt was dispatched twice.
+
 ## Acceptance
 
 - Render the same code in basic and enhanced hosts. Removing a provider must prevent a stale button from invoking it.
 - Test cancellation, revoked authority, invalid inputs and repeated execution. Automated checks use simulated selection and temporary files.
 - Preserve the session Profile across clients. Observers cannot write. A display label cannot enable an unsupported action.
-- The Runtime can offer Codex and Claude Code together. Clients request `Agent.profiles` during the handshake, select a Profile for new conversations and rely on the persisted mapping for existing sessions. Probing Claude CLI options cannot confirm model or account availability.
+- The Runtime can offer Codex, Claude Code and Pi together. Clients request `Agent.profiles` during the handshake, select a Profile for new conversations and rely on the persisted mapping for existing sessions. CLI option and version probes cannot confirm model or account availability.

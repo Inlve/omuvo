@@ -1,0 +1,423 @@
+use std::{
+    env, fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use omuvo_protocol::{
+    ErrorReason, Message, OperationReceipt, OperationStatus, Response, ResponseResult,
+    SessionSubscribeResult, SubscriptionView, TimelineItem, TurnStatus, decode_message,
+};
+use serde_json::{Value, json};
+use tokio::{
+    process::Command,
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+
+use crate::{Access, AgentExecutables, Connection, Id, Runtime, new_id};
+
+const ISOLATED_DIRECTORY: &str = "OMUVO_TEST_CONFORMANCE_DIRECTORY";
+const DEADLINE: Duration = Duration::from_secs(8);
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn create() -> Self {
+        let path = env::temp_dir().join(format!("omuvo-adapter-conformance-{}", new_id().as_str()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+}
+
+fn executable(directory: &Path, name: &str, script: &str) -> PathBuf {
+    let path = directory.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Peer {
+    connection: Connection,
+    events: mpsc::Receiver<Message>,
+}
+
+impl Peer {
+    async fn connect(runtime: &Runtime) -> Self {
+        let (connection, events) = runtime.connect("conformance", Access::Control).unwrap();
+        let mut peer = Self { connection, events };
+        peer.call(
+            "Protocol.hello",
+            json!({
+                "supportedVersions": ["1"],
+                "requestedCapabilities": ["Session.create", "Session.subscribe", "Turn.start", "Operation.get"]
+            }),
+            None,
+        )
+        .await;
+        peer
+    }
+
+    async fn request(&mut self, method: &str, params: Value, operation: Option<&Id>) -> Response {
+        let id = new_id();
+        let mut request = json!({
+            "kind": "request", "requestId": id, "method": method, "params": params
+        });
+        if let Some(operation) = operation {
+            request["operationId"] = json!(operation);
+        }
+        let Message::Request(request) = decode_message(request.to_string().as_bytes()).unwrap()
+        else {
+            unreachable!();
+        };
+        assert!(self.connection.request(request).await);
+        timeout(DEADLINE, async {
+            loop {
+                match self
+                    .events
+                    .recv()
+                    .await
+                    .expect("connected conformance peer")
+                {
+                    Message::Response(Response::Success(reply)) if reply.request_id == id => {
+                        return Response::Success(reply);
+                    }
+                    Message::Response(Response::Error(reply)) if reply.request_id == id => {
+                        return Response::Error(reply);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no response to {method}"))
+    }
+
+    async fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        operation: Option<&Id>,
+    ) -> ResponseResult {
+        match self.request(method, params, operation).await {
+            Response::Success(reply) => reply.result,
+            Response::Error(reply) => panic!("{method} failed: {:?}", reply.error),
+        }
+    }
+
+    async fn succeeded(&mut self, operation: &Id) -> OperationReceipt {
+        timeout(DEADLINE, async {
+            loop {
+                let ResponseResult::Receipt(receipt) = self
+                    .call("Operation.get", json!({ "operationId": operation }), None)
+                    .await
+                else {
+                    panic!("expected operation receipt");
+                };
+                match receipt.status {
+                    OperationStatus::Succeeded => return receipt,
+                    OperationStatus::Accepted | OperationStatus::InProgress => {}
+                    status => panic!("unexpected operation status {status:?}: {receipt:?}"),
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("operation confirmation deadline")
+    }
+
+    async fn subscribe(&mut self, params: Value) -> SessionSubscribeResult {
+        let ResponseResult::Subscribe(result) = self.call("Session.subscribe", params, None).await
+        else {
+            panic!("expected subscription result");
+        };
+        result
+    }
+}
+
+async fn until(assertion: impl Fn() -> bool) {
+    timeout(DEADLINE, async {
+        while !assertion() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("conformance state transition deadline");
+}
+
+async fn start(runtime: &Runtime, peer: &mut Peer, session: &Id, text: &str) -> Id {
+    let revision = runtime.state().sessions[session].snapshot.revision.clone();
+    let operation = new_id();
+    peer.call(
+        "Turn.start",
+        json!({ "sessionId": session, "expectedRevision": revision, "text": text }),
+        Some(&operation),
+    )
+    .await;
+    peer.succeeded(&operation)
+        .await
+        .details
+        .unwrap()
+        .turn_id
+        .unwrap()
+}
+
+struct AgentFixture<'a> {
+    profile: &'a str,
+    journal: PathBuf,
+    gate: PathBuf,
+    exits: Option<PathBuf>,
+}
+
+impl AgentFixture<'_> {
+    fn pids(&self) -> Vec<u32> {
+        fs::read_to_string(&self.journal)
+            .unwrap()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
+    async fn check(&self, runtime: &Runtime) {
+        let mut first = Peer::connect(runtime).await;
+        let create = new_id();
+        first
+            .call(
+                "Session.create",
+                json!({ "profileId": self.profile }),
+                Some(&create),
+            )
+            .await;
+        let session = first.succeeded(&create).await.details.unwrap().session_id;
+        let initial = first.subscribe(json!({ "sessionId": session })).await;
+        if self.exits.is_some() {
+            assert!(
+                !self.journal.exists(),
+                "{} started before first turn",
+                self.profile
+            );
+        }
+        let first_turn = start(runtime, &mut first, &session, "conformance wait").await;
+        let before = self.pids();
+        assert_eq!(before.len(), 1, "{} first process", self.profile);
+        let native = {
+            let mut state = runtime.state();
+            let selected = state.sessions.get_mut(&session).unwrap();
+            selected.last_write = Some(Instant::now() - Duration::from_secs(61));
+            assert_eq!(selected.snapshot.session.profile_id.as_str(), self.profile);
+            selected.native.clone()
+        };
+        drop(first);
+        runtime.reap_leases();
+        assert!(!runtime.state().sessions[&session].lease_releasing);
+        let mut second = Peer::connect(runtime).await;
+        let attached = second
+            .subscribe(json!({ "sessionId": session, "cursor": initial.cursor }))
+            .await;
+        assert!(matches!(attached.view, SubscriptionView::Resume {}));
+        let revision = runtime.state().sessions[&session].snapshot.revision.clone();
+        let rejected = second
+            .request(
+                "Turn.start",
+                json!({
+                    "sessionId": session,
+                    "expectedRevision": revision,
+                    "text": "conflicting start"
+                }),
+                Some(&new_id()),
+            )
+            .await;
+        assert!(
+            matches!(rejected, Response::Error(reply) if reply.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::SessionBusy))
+        );
+        fs::write(&self.gate, []).unwrap();
+        expect_completed(runtime, &session, &first_turn).await;
+        let second_turn = start(runtime, &mut second, &session, "conformance second").await;
+        expect_completed(runtime, &session, &second_turn).await;
+        assert_ne!(first_turn, second_turn);
+        assert_eq!(self.pids(), before, "{} second process", self.profile);
+
+        runtime
+            .state()
+            .sessions
+            .get_mut(&session)
+            .unwrap()
+            .last_write = Some(Instant::now() - Duration::from_secs(61));
+        runtime.reap_leases();
+        until(|| !runtime.state().sessions[&session].loaded).await;
+        if let Some(exits) = &self.exits {
+            assert_eq!(
+                fs::read_to_string(exits).unwrap().trim(),
+                before[0].to_string(),
+                "{} release must confirm exit",
+                self.profile
+            );
+        }
+        let third_turn = start(runtime, &mut second, &session, "conformance resumed").await;
+        expect_completed(runtime, &session, &third_turn).await;
+        assert_ne!(second_turn, third_turn);
+        let after = self.pids();
+        if self.exits.is_none() {
+            assert_eq!(
+                after, before,
+                "Codex keeps its app-server across thread unload"
+            );
+        } else {
+            assert_eq!(after.len(), 2);
+            assert_eq!(after[0], before[0]);
+            assert_ne!(after[1], before[0], "{} resumed process", self.profile);
+        }
+        {
+            let state = runtime.state();
+            let selected = &state.sessions[&session];
+            assert_eq!(selected.native, native);
+            assert_eq!(selected.snapshot.session.profile_id.as_str(), self.profile);
+            assert!(selected.loaded);
+        }
+        let history = runtime
+            .agent(self.profile)
+            .unwrap()
+            .backend
+            .read(&native)
+            .await;
+        let Ok(history) = history else {
+            panic!("could not read original {} history", self.profile);
+        };
+        assert_eq!(history.session.id, native);
+        assert_eq!(
+            history
+                .turns
+                .iter()
+                .flat_map(|turn| &turn.items)
+                .filter_map(|item| match &item.projection {
+                    TimelineItem::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                "conformance wait",
+                "conformance second",
+                "conformance resumed"
+            ],
+            "{} original history",
+            self.profile
+        );
+    }
+}
+
+async fn expect_completed(runtime: &Runtime, session: &Id, turn: &Id) {
+    until(|| {
+        let state = runtime.state();
+        state.sessions[session]
+            .snapshot
+            .turn
+            .as_ref()
+            .is_some_and(|current| {
+                current.turn_id == *turn && current.status == TurnStatus::Completed
+            })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn adapter_conformance() {
+    let directory = Directory::create();
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "adapter_conformance::run_isolated",
+            "--ignored",
+            "--nocapture",
+        ])
+        .kill_on_drop(true)
+        .env_clear()
+        .env("PATH", env::var_os("PATH").expect("node on PATH"))
+        .env("HOME", &directory.0)
+        .env("TMPDIR", &directory.0)
+        .env(ISOLATED_DIRECTORY, &directory.0)
+        .env("CLAUDE_CONFIG_DIR", directory.0.join("claude-config"))
+        .env("PI_CODING_AGENT_DIR", directory.0.join("pi-config"))
+        .env(
+            "PI_CODING_AGENT_SESSION_DIR",
+            directory.0.join("pi-sessions"),
+        );
+    let output = timeout(Duration::from_secs(60), command.output())
+        .await
+        .expect("isolated conformance exceeded its deadline")
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+#[ignore = "invoked by adapter_conformance with isolated Agent configuration"]
+async fn run_isolated() {
+    let isolated = env::var_os(ISOLATED_DIRECTORY).expect("isolated Agent configuration");
+    let directory = Path::new(&isolated);
+    for name in ["project", "claude-config", "pi-config", "pi-sessions"] {
+        fs::create_dir(directory.join(name)).unwrap();
+    }
+    let codex = executable(
+        directory,
+        "codex",
+        include_str!("../tests/fixtures/conformance-codex.mjs"),
+    );
+    let claude = executable(
+        directory,
+        "claude",
+        include_str!("../../adapters/claude/fixtures/claude.mjs"),
+    );
+    let pi = executable(
+        directory,
+        "pi",
+        include_str!("../tests/fixtures/conformance-pi.mjs"),
+    );
+    let executables = AgentExecutables {
+        codex: Some(&codex),
+        claude: Some(&claude),
+        pi: Some(&pi),
+    };
+    let runtime = Runtime::open_configured_agents(
+        executables,
+        &directory.join("project"),
+        &directory.join("state"),
+    )
+    .await
+    .unwrap();
+    let cases = [
+        AgentFixture {
+            profile: "codex",
+            journal: directory.join("codex-pids"),
+            gate: directory.join("codex-continue"),
+            exits: None,
+        },
+        AgentFixture {
+            profile: "claude",
+            journal: directory.join("claude-config/fixture-pids"),
+            gate: directory.join("claude-config/conformance-continue"),
+            exits: Some(directory.join("claude-config/fixture-exits")),
+        },
+        AgentFixture {
+            profile: "pi",
+            journal: directory.join("pi-config/fixture-pids"),
+            gate: directory.join("pi-config/conformance-continue"),
+            exits: Some(directory.join("pi-config/fixture-exits")),
+        },
+    ];
+    assert_eq!(runtime.0.agents.len(), cases.len());
+    for case in cases {
+        case.check(&runtime).await;
+    }
+}

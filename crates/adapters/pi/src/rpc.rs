@@ -114,7 +114,7 @@ pub(crate) fn launch(
     sessions: Option<&Path>,
     session: Uuid,
     path: Option<&Path>,
-) -> Result<Child, Error> {
+) -> Result<Connection, Error> {
     let mut command = command(executable, cwd);
     command
         .stdin(Stdio::piped())
@@ -130,7 +130,34 @@ pub(crate) fn launch(
     } else {
         command.arg("--session-id").arg(session.to_string());
     }
-    command.spawn().map_err(|_| Error::Unavailable)
+    let mut child = command.spawn().map_err(|_| Error::Unavailable)?;
+    let rpc = Rpc::open(&mut child).ok_or(Error::Unavailable)?;
+    Ok(Connection { child, rpc })
+}
+
+pub(crate) struct Connection {
+    child: Child,
+    rpc: Rpc,
+}
+
+impl Connection {
+    pub async fn wait_for_disconnect(&mut self) {
+        while self.rpc.receive().await.is_ok() {}
+    }
+
+    pub async fn close(self) -> bool {
+        let Self { mut child, rpc } = self;
+        drop(rpc.input);
+        let exited = timeout(STOP_TIMEOUT, async {
+            let mut output = rpc.output.take(FRAME_LIMIT as u64);
+            let mut sink = tokio::io::sink();
+            let (result, _) = tokio::join!(child.wait(), tokio::io::copy(&mut output, &mut sink));
+            result
+        })
+        .await;
+        matches!(exited, Ok(Ok(_)))
+            || matches!(timeout(STOP_TIMEOUT, child.kill()).await, Ok(Ok(())))
+    }
 }
 
 struct Rpc {
@@ -183,25 +210,31 @@ impl Rpc {
         }
     }
 
-    async fn request(&mut self, command: &str, args: Value) -> Result<Value, Error> {
+    async fn request(&mut self, command: &str, args: Value, id: &str) -> Result<Value, Error> {
         self.send(args).await?;
-        let frame = self.receive().await?;
-        if !response(&frame, command) || frame["success"] != true {
-            return Err(Error::Unavailable);
+        loop {
+            let frame = self.receive().await?;
+            if response(&frame, command, id) {
+                return if frame["success"] == true {
+                    Ok(frame)
+                } else {
+                    Err(Error::Unavailable)
+                };
+            }
         }
-        Ok(frame)
     }
 }
 
-fn response(frame: &Value, command: &str) -> bool {
-    frame["type"] == "response" && frame["id"] == command && frame["command"] == command
+fn response(frame: &Value, command: &str, id: &str) -> bool {
+    frame["type"] == "response" && frame["id"] == id && frame["command"] == command
 }
 
 pub(crate) struct Turn<'a> {
     session: Uuid,
-    pub public_id: Id,
+    public_id: Id,
     events: &'a mpsc::Sender<Event>,
     adapter: Weak<Inner>,
+    request_id: Uuid,
     native: Option<TurnIdentity>,
     streamed: usize,
     projected: bool,
@@ -221,6 +254,7 @@ impl<'a> Turn<'a> {
             public_id,
             events,
             adapter,
+            request_id: Uuid::new_v4(),
             native: None,
             streamed: 0,
             projected: false,
@@ -231,38 +265,31 @@ impl<'a> Turn<'a> {
 
     pub async fn drive(
         &mut self,
-        mut child: Child,
+        connection: &mut Connection,
         cwd: &Path,
-        path: Option<&Path>,
-        previous: Option<&Id>,
-        text: &str,
-        cancelled: oneshot::Receiver<()>,
-    ) -> (Option<TurnIdentity>, TurnStatus) {
-        let Some(mut rpc) = Rpc::open(&mut child) else {
-            return (None, TurnStatus::Failed);
-        };
-        let ready = timeout(START_TIMEOUT, self.preflight(&mut rpc, cwd, path)).await;
-        let mut result = if let Ok(Ok(())) = ready {
-            self.run(&mut rpc, previous, text, cancelled)
-                .await
-                .unwrap_or(TurnStatus::Unknown)
+        command: super::Prompt,
+        reused: bool,
+    ) -> TurnStatus {
+        if reused && command.previous.is_none() {
+            return TurnStatus::Failed;
+        }
+        let rpc = &mut connection.rpc;
+        let ready = timeout(START_TIMEOUT, self.preflight(rpc, cwd, &command)).await;
+        if let Ok(Ok(())) = ready {
+            self.run(
+                rpc,
+                command.previous.as_ref(),
+                &command.text,
+                command.cancelled,
+            )
+            .await
+            .unwrap_or(TurnStatus::Unknown)
         } else {
             TurnStatus::Failed
-        };
-        drop(rpc.input);
-        let exited = timeout(STOP_TIMEOUT, async {
-            let mut output = rpc.output.take(FRAME_LIMIT as u64);
-            let mut sink = tokio::io::sink();
-            let (result, _) = tokio::join!(child.wait(), tokio::io::copy(&mut output, &mut sink));
-            result
-        })
-        .await;
-        if !matches!(exited, Ok(Ok(status)) if status.success()) {
-            let _ = child.kill().await;
-            if self.native.is_some() || result != TurnStatus::Failed {
-                result = TurnStatus::Unknown;
-            }
         }
+    }
+
+    pub async fn finish(mut self, result: TurnStatus) -> Event {
         if let Some(native) = &self.native
             && let Some(item) = self.final_item.take()
         {
@@ -279,12 +306,33 @@ impl<'a> Turn<'a> {
                 })
                 .await;
         }
-        (self.native.take(), result)
+        let session_id = self.session.to_string();
+        match self.native {
+            Some(turn) => Event::Finished {
+                session_id,
+                turn,
+                status: result,
+            },
+            None => Event::Unconfirmed {
+                session_id,
+                turn: TurnIdentity {
+                    native_id: String::new(),
+                    public_hint: Some(self.public_id),
+                },
+                status: result,
+            },
+        }
     }
 
-    async fn preflight(&self, rpc: &mut Rpc, cwd: &Path, path: Option<&Path>) -> Result<(), Error> {
+    async fn preflight(
+        &self,
+        rpc: &mut Rpc,
+        cwd: &Path,
+        command: &super::Prompt,
+    ) -> Result<(), Error> {
+        let id = format!("{}:state", self.request_id);
         let state = rpc
-            .request("get_state", json!({"id":"get_state","type":"get_state"}))
+            .request("get_state", json!({"id":id,"type":"get_state"}), &id)
             .await?;
         let state = &state["data"];
         let session = self.session.to_string();
@@ -312,9 +360,30 @@ impl<'a> Turn<'a> {
         if state["sessionId"].as_str() != Some(&session)
             || state["isStreaming"] != false
             || state["isCompacting"] != false
-            || !path.map_or(exact_new_file, |path| path == file)
+            || state["pendingMessageCount"].as_u64() != Some(0)
+            || !command
+                .path
+                .as_deref()
+                .map_or(exact_new_file, |path| path == file)
         {
             return Err(Error::Unavailable);
+        }
+        if let Some(previous) = &command.previous {
+            let id = format!("{}:cursor", self.request_id);
+            let entries = rpc
+                .request(
+                    "get_entries",
+                    json!({"id":id,"type":"get_entries","since":previous.as_str()}),
+                    &id,
+                )
+                .await?;
+            if entries["data"]["leafId"].as_str() != Some(previous.as_str())
+                || !entries["data"]["entries"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            {
+                return Err(Error::Unavailable);
+            }
         }
         Ok(())
     }
@@ -326,9 +395,12 @@ impl<'a> Turn<'a> {
         text: &str,
         mut cancelled: oneshot::Receiver<()>,
     ) -> Result<TurnStatus, Error> {
+        let prompt_id = format!("{}:prompt", self.request_id);
+        let entries_id = format!("{}:entries", self.request_id);
+        let abort_id = format!("{}:abort", self.request_id);
         timeout(
             START_TIMEOUT,
-            rpc.send(json!({"id":"prompt","type":"prompt","message":text})),
+            rpc.send(json!({"id":prompt_id,"type":"prompt","message":text})),
         )
         .await
         .map_err(|_| Error::OutcomeUnknown)??;
@@ -348,12 +420,12 @@ impl<'a> Turn<'a> {
                     }
                     stopping = true;
                     deadline = Instant::now() + STOP_TIMEOUT;
-                    timeout_at(deadline, rpc.send(json!({"id":"abort","type":"abort"})))
+                    timeout_at(deadline, rpc.send(json!({"id":abort_id,"type":"abort"})))
                         .await.map_err(|_| Error::OutcomeUnknown)??;
                     continue;
                 }
             };
-            if response(&frame, "prompt") {
+            if response(&frame, "prompt", &prompt_id) {
                 if frame["success"] == false && !started {
                     return Ok(TurnStatus::Failed);
                 }
@@ -365,13 +437,19 @@ impl<'a> Turn<'a> {
                 continue;
             }
             if !started {
-                return Err(Error::OutcomeUnknown);
+                continue;
+            }
+            if frame["type"] == "response" && !response(&frame, "get_entries", &entries_id) {
+                continue;
             }
             if frame["type"] == "message_end" && frame["message"]["role"] == "user" {
-                if locating || self.native.is_some() {
+                if locating
+                    || self.native.is_some()
+                    || public_text(&frame["message"]["content"]).as_deref() != Some(text)
+                {
                     return Err(Error::OutcomeUnknown);
                 }
-                let mut query = json!({"id":"get_entries","type":"get_entries"});
+                let mut query = json!({"id":entries_id,"type":"get_entries"});
                 if let Some(previous) = previous {
                     query["since"] = json!(previous.as_str());
                 }
@@ -381,7 +459,10 @@ impl<'a> Turn<'a> {
                 locating = true;
                 continue;
             }
-            if locating && response(&frame, "get_entries") {
+            if !locating && self.native.is_none() {
+                continue;
+            }
+            if locating && response(&frame, "get_entries", &entries_id) {
                 let data = &frame["data"];
                 let users = data["entries"]
                     .as_array()
@@ -436,8 +517,9 @@ impl<'a> Turn<'a> {
             .sessions
             .lock()
             .map_err(|_| Error::OutcomeUnknown)?
-            .active
+            .processes
             .get_mut(&self.session)
+            .and_then(|process| process.active.as_mut())
             .ok_or(Error::OutcomeUnknown)?
             .turn = Some(native.as_str().to_owned());
         self.native = Some(turn.clone());

@@ -53,6 +53,14 @@ impl Fixture {
             .collect()
     }
 
+    fn processes(&self) -> Vec<u32> {
+        fs::read_to_string(self.root.join("rpc-processes"))
+            .unwrap()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
     fn write(&self, id: Uuid, cwd: &std::path::Path, messages: &[serde_json::Value]) -> PathBuf {
         let path = self
             .sessions
@@ -74,15 +82,140 @@ async fn event(events: &mut mpsc::Receiver<Event>) -> Event {
         .unwrap()
 }
 
+async fn complete_turn(
+    adapter: &PiAdapter,
+    events: &mut mpsc::Receiver<Event>,
+    session: &omuvo_agent_core::NativeSession,
+    suffix: &str,
+) -> String {
+    let text = format!("complete {suffix}");
+    adapter
+        .start_turn(
+            &session.id,
+            &Id::new(suffix).unwrap(),
+            &text,
+            session.directory.as_ref().unwrap(),
+        )
+        .await
+        .unwrap();
+    let Event::Started { turn, .. } = event(events).await else {
+        panic!("expected a confirmed turn");
+    };
+    let Event::Item {
+        item,
+        turn: observed,
+        ..
+    } = event(events).await
+    else {
+        panic!("expected the final assistant item");
+    };
+    assert_eq!(observed, turn);
+    assert!(
+        matches!(item.projection, TimelineItem::Assistant { text: answer, .. } if answer == text)
+    );
+    assert!(matches!(
+        event(events).await,
+        Event::Finished { turn: observed, status: TurnStatus::Completed, .. } if observed == turn
+    ));
+    turn.native_id
+}
+
+#[tokio::test]
+async fn reuses_the_session_process_and_ignores_late_frames_then_reopens_native_history() {
+    let fixture = Fixture::new();
+    let (adapter, mut events) = fixture.open().await;
+    let session = adapter.create(&fixture.cwd).await.unwrap().unwrap();
+    let first = complete_turn(&adapter, &mut events, &session, "first").await;
+    let process = fixture.processes();
+    assert_eq!(process.len(), 1);
+    assert!(adapter.is_loaded(&session.id).await.unwrap());
+    let second = complete_turn(&adapter, &mut events, &session, "second").await;
+    assert_ne!(first, second);
+    assert_eq!(fixture.processes(), process);
+    assert!(adapter.release(&session.id).await.unwrap());
+    assert!(!adapter.is_loaded(&session.id).await.unwrap());
+    let third = complete_turn(&adapter, &mut events, &session, "third").await;
+    let processes = fixture.processes();
+    assert_eq!(processes.len(), 2);
+    assert_ne!(processes[0], processes[1]);
+    let history = adapter.read(&session.id).await.unwrap();
+    assert_eq!(history.session.id, session.id);
+    let native_ids = history
+        .turns
+        .iter()
+        .map(|turn| turn.identity.native_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(native_ids, [first, second, third]);
+    assert!(adapter.release(&session.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn closes_a_stale_connection_without_sending_the_prompt() {
+    assert_rejects_changed_history(false).await;
+    assert_rejects_changed_history(true).await;
+}
+
+async fn assert_rejects_changed_history(truncate: bool) {
+    let fixture = Fixture::new();
+    let (adapter, mut events) = fixture.open().await;
+    let session = adapter.create(&fixture.cwd).await.unwrap().unwrap();
+    complete_turn(&adapter, &mut events, &session, "first").await;
+    let path = fixture
+        .directory()
+        .locate(super::parse_id(&session.id).unwrap())
+        .unwrap()
+        .path;
+    if truncate {
+        let header = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{}\n", header.lines().next().unwrap())).unwrap();
+    } else {
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"custom","id":"f0000000","parentId":"10000001","data":"other writer"})
+        )
+        .unwrap();
+    }
+    adapter
+        .start_turn(
+            &session.id,
+            &Id::new("stale").unwrap(),
+            "must not be sent",
+            session.directory.as_ref().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        event(&mut events).await,
+        Event::Unconfirmed {
+            status: TurnStatus::Failed,
+            ..
+        }
+    ));
+    assert!(!adapter.is_loaded(&session.id).await.unwrap());
+    assert_eq!(
+        fixture
+            .commands()
+            .iter()
+            .filter(|command| *command == "prompt")
+            .count(),
+        1
+    );
+    complete_turn(&adapter, &mut events, &session, "reopened").await;
+    assert!(adapter.release(&session.id).await.unwrap());
+}
+
 #[tokio::test]
 async fn stop_waits_for_settled_and_releases_the_exact_turn() {
     let fixture = Fixture::new();
     let (adapter, mut events) = fixture.open().await;
     let session = adapter.create(&fixture.cwd).await.unwrap().unwrap();
-    let cwd = session.directory.unwrap();
+    let cwd = session.directory.as_ref().unwrap();
     let public_id = Id::new("public-turn").unwrap();
     let start = adapter
-        .start_turn(&session.id, &public_id, "wait for stop", &cwd)
+        .start_turn(&session.id, &public_id, "wait for stop", cwd)
         .await
         .unwrap();
     assert!(matches!(start, StartOutcome::Reported));
@@ -108,6 +241,11 @@ async fn stop_waits_for_settled_and_releases_the_exact_turn() {
         fixture.commands(),
         ["get_state", "prompt", "get_entries", "abort"]
     );
+    complete_turn(&adapter, &mut events, &session, "after-stop").await;
+    let processes = fixture.processes();
+    assert_eq!(processes.len(), 2);
+    assert_ne!(processes[0], processes[1]);
+    assert!(adapter.release(&session.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -172,7 +310,13 @@ async fn resumes_using_the_tail_cursor_even_when_history_exceeds_the_rpc_frame_l
     ));
     assert_eq!(
         fixture.commands(),
-        ["get_state", "prompt", "get_entries:00000009", "abort"]
+        [
+            "get_state",
+            "get_entries:00000009",
+            "prompt",
+            "get_entries:00000009",
+            "abort"
+        ]
     );
 }
 

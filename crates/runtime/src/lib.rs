@@ -509,6 +509,8 @@ fn failure(request_id: Id, error: WireError) -> Message {
 }
 
 #[cfg(all(test, unix))]
+mod adapter_conformance;
+#[cfg(all(test, unix))]
 mod lifecycle_tests;
 
 #[cfg(all(test, unix))]

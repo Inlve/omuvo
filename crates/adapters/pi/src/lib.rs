@@ -5,10 +5,11 @@ mod rpc;
 mod tests;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use omuvo_agent_core::{
@@ -16,11 +17,14 @@ use omuvo_agent_core::{
     StartOutcome, TurnIdentity,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 const MAX_ACTIVE: usize = 8;
+const MAX_PROCESSES: usize = 16;
+const MAX_PROCESS_TURNS: usize = 32;
 const MAX_RESERVED: usize = 128;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub fn default_profile() -> Profile {
     Profile {
@@ -51,7 +55,24 @@ struct Inner {
 #[derive(Default)]
 struct Sessions {
     reserved: HashMap<Uuid, PathBuf>,
-    active: HashMap<Uuid, Active>,
+    processes: HashMap<Uuid, Process>,
+}
+
+struct Process {
+    cwd: PathBuf,
+    turns: mpsc::Sender<Prompt>,
+    shutdown: Option<oneshot::Sender<()>>,
+    closed: watch::Receiver<bool>,
+    active: Option<Active>,
+    dispatched: HashSet<Id>,
+}
+
+struct Prompt {
+    turn: Id,
+    path: Option<PathBuf>,
+    previous: Option<Id>,
+    text: String,
+    cancelled: oneshot::Receiver<()>,
 }
 
 struct Active {
@@ -190,7 +211,13 @@ impl PiAdapter {
         .await
         .map_err(|_| Error::Unavailable)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.active.contains_key(&session) || state.active.len() >= MAX_ACTIVE {
+        if state
+            .processes
+            .values()
+            .filter(|process| process.active.is_some())
+            .count()
+            >= MAX_ACTIVE
+        {
             return Err(Error::Busy);
         }
         let (cwd, path, previous) = match existing {
@@ -214,71 +241,163 @@ impl PiAdapter {
         if cwd != expected_cwd {
             return Err(Error::InvalidRequest);
         }
-        let child = rpc::launch(
+        if !state.processes.contains_key(&session) {
+            if state.processes.len() >= MAX_PROCESSES {
+                return Err(Error::Busy);
+            }
+            let process = self.launch_process(session, cwd.clone(), path.as_deref())?;
+            state.processes.insert(session, process);
+        }
+        let process = state
+            .processes
+            .get_mut(&session)
+            .ok_or(Error::Unavailable)?;
+        if process.cwd != cwd || process.dispatched.contains(&turn) {
+            return Err(Error::InvalidRequest);
+        }
+        if process.active.is_some() || process.shutdown.is_none() {
+            return Err(Error::Busy);
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        process
+            .turns
+            .try_send(Prompt {
+                turn: turn.clone(),
+                path,
+                previous,
+                text: text.to_owned(),
+                cancelled,
+            })
+            .map_err(|_| Error::Unavailable)?;
+        process.dispatched.insert(turn);
+        process.active = Some(Active {
+            turn: None,
+            cancel: Some(cancel),
+        });
+        Ok(StartOutcome::Reported)
+    }
+
+    fn launch_process(
+        &self,
+        session: Uuid,
+        cwd: PathBuf,
+        path: Option<&Path>,
+    ) -> Result<Process, Error> {
+        let mut connection = rpc::launch(
             &self.0.executable,
             &cwd,
             &self.0.history.config,
             self.0.history.sessions.as_deref(),
             session,
-            path.as_deref(),
+            path,
         )?;
-        let (cancel, cancelled) = oneshot::channel();
-        state.active.insert(
-            session,
-            Active {
-                turn: None,
-                cancel: Some(cancel),
-            },
-        );
+        let (turns, mut queue) = mpsc::channel::<Prompt>(1);
+        let (shutdown, mut stopped) = oneshot::channel();
+        let (closed, observed) = watch::channel(false);
         let events = self.0.events.clone();
         let adapter = Arc::downgrade(&self.0);
-        let text = text.to_owned();
+        let directory = cwd.clone();
         tokio::spawn(async move {
-            let mut run = rpc::Turn::new(session, turn, &events, adapter.clone());
-            let (native, status) = run
-                .drive(
-                    child,
-                    &cwd,
-                    path.as_deref(),
-                    previous.as_ref(),
-                    &text,
-                    cancelled,
-                )
-                .await;
+            let mut terminal = None;
+            for index in 0..MAX_PROCESS_TURNS {
+                let prompt = tokio::select! {
+                    prompt = queue.recv() => prompt,
+                    () = connection.wait_for_disconnect() => None,
+                    _ = &mut stopped => None,
+                    () = tokio::time::sleep(IDLE_TIMEOUT) => None,
+                    () = events.closed() => None,
+                };
+                let Some(prompt) = prompt else { break };
+                let mut turn =
+                    rpc::Turn::new(session, prompt.turn.clone(), &events, adapter.clone());
+                let status = turn
+                    .drive(&mut connection, &directory, prompt, index != 0)
+                    .await;
+                if status != TurnStatus::Completed || index + 1 == MAX_PROCESS_TURNS {
+                    terminal = Some((turn, status));
+                    break;
+                }
+                let event = turn.finish(status).await;
+                if let Some(adapter) = adapter.upgrade()
+                    && let Ok(mut state) = adapter.sessions.lock()
+                {
+                    state.reserved.remove(&session);
+                    if let Some(process) = state.processes.get_mut(&session) {
+                        process.active = None;
+                    }
+                }
+                if events.send(event).await.is_err() {
+                    break;
+                }
+            }
+            queue.close();
             if let Some(adapter) = adapter.upgrade()
                 && let Ok(mut state) = adapter.sessions.lock()
+                && let Some(process) = state.processes.get_mut(&session)
             {
-                if native.is_some() || status == TurnStatus::Unknown {
-                    state.reserved.remove(&session);
-                }
-                state.active.remove(&session);
+                process.shutdown.take();
             }
-            let event = match native {
-                Some(turn) => Event::Finished {
-                    session_id: session.to_string(),
-                    turn,
-                    status,
-                },
-                None => Event::Unconfirmed {
+            let reaped = connection.close().await;
+            let terminal = match terminal {
+                Some((turn, status)) => Some(
+                    turn.finish(if !reaped && status != TurnStatus::Failed {
+                        TurnStatus::Unknown
+                    } else {
+                        status
+                    })
+                    .await,
+                ),
+                None => queue.try_recv().ok().map(|prompt| Event::Unconfirmed {
                     session_id: session.to_string(),
                     turn: TurnIdentity {
                         native_id: String::new(),
-                        public_hint: Some(run.public_id),
+                        public_hint: Some(prompt.turn),
                     },
-                    status,
-                },
+                    status: TurnStatus::Failed,
+                }),
             };
-            let _ = events.send(event).await;
+            if let Some(adapter) = adapter.upgrade()
+                && let Ok(mut state) = adapter.sessions.lock()
+            {
+                if matches!(
+                    terminal,
+                    Some(
+                        Event::Finished { .. }
+                            | Event::Unconfirmed {
+                                status: TurnStatus::Unknown,
+                                ..
+                            }
+                    )
+                ) {
+                    state.reserved.remove(&session);
+                }
+                if reaped {
+                    state.processes.remove(&session);
+                }
+            }
+            closed.send_replace(reaped);
+            drop(closed);
+            if let Some(event) = terminal {
+                let _ = events.send(event).await;
+            }
         });
-        Ok(StartOutcome::Reported)
+        Ok(Process {
+            cwd,
+            turns,
+            shutdown: Some(shutdown),
+            closed: observed,
+            active: None,
+            dispatched: HashSet::new(),
+        })
     }
 
     pub async fn interrupt(&self, id: &str, turn_id: &str) -> Result<(), Error> {
         let session = parse_id(id)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
         let active = state
-            .active
+            .processes
             .get_mut(&session)
+            .and_then(|process| process.active.as_mut())
             .filter(|active| active.turn.as_deref() == Some(turn_id))
             .ok_or(Error::Missing)?;
         if let Some(cancel) = active.cancel.take() {
@@ -289,12 +408,21 @@ impl PiAdapter {
 
     pub async fn release(&self, id: &str) -> Result<bool, Error> {
         let session = parse_id(id)?;
-        let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.active.contains_key(&session) {
-            return Ok(false);
-        }
-        state.reserved.remove(&session);
-        Ok(true)
+        let mut closed = {
+            let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
+            let Some(process) = state.processes.get_mut(&session) else {
+                state.reserved.remove(&session);
+                return Ok(true);
+            };
+            if process.active.is_some() {
+                return Ok(false);
+            }
+            if let Some(shutdown) = process.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            process.closed.clone()
+        };
+        Ok(closed.wait_for(|reaped| *reaped).await.is_ok())
     }
 
     pub async fn is_loaded(&self, id: &str) -> Result<bool, Error> {
@@ -304,7 +432,7 @@ impl PiAdapter {
             .sessions
             .lock()
             .map_err(|_| Error::Unavailable)?
-            .active
+            .processes
             .contains_key(&session))
     }
 }

@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
-import { installClaudeFixture, installClaudePidWrapper } from './claude-model.ts';
+import { installClaudeFixture } from './claude-model.ts';
+import { installPidWrapper } from './native-process.ts';
 import { installPiFixture } from './pi-model.ts';
 
 const proxy = 'http://127.0.0.1:1';
@@ -179,6 +180,7 @@ export async function bootstrap(
   const savedCode = join(root, 'saved-code.txt');
   const piAgent = join(home, 'pi-agent');
   const piSessions = join(piAgent, 'sessions');
+  const piPids = join(root, 'pi-pids');
   await Promise.all([
     mkdir(codexHome, { recursive: true }),
     mkdir(workingDirectory),
@@ -230,7 +232,12 @@ export async function bootstrap(
   if (mode === 'claude') {
     await mkdir(claudeHome);
     const wrapper = join(root, 'tracked-claude');
-    await installClaudePidWrapper(wrapper);
+    await installPidWrapper(
+      wrapper,
+      process.env.OMUVO_TEST_CLAUDE ?? 'claude',
+      claudePids,
+      '--print|-p',
+    );
     const prepared = await setupClaude?.({
       root,
       workspace: workingDirectory,
@@ -247,7 +254,9 @@ export async function bootstrap(
   let piRequests: Awaited<ReturnType<typeof installPiFixture>> = [];
   if (mode === 'pi') {
     piRequests = await installPiFixture(piAgent, cleanup);
-    args.push('--pi', process.env.OMUVO_TEST_PI ?? 'pi');
+    const wrapper = join(root, 'tracked-pi');
+    await installPidWrapper(wrapper, process.env.OMUVO_TEST_PI ?? 'pi', piPids, '--mode');
+    args.push('--pi', wrapper);
   }
   async function boot() {
     const started = await startRustRuntime({
@@ -260,8 +269,6 @@ export async function bootstrap(
               DISABLE_NONESSENTIAL_TRAFFIC: '1',
               MAX_THINKING_TOKENS: '0',
               CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1024',
-              OMUVO_TEST_CLAUDE_REAL: process.env.OMUVO_TEST_CLAUDE ?? 'claude',
-              OMUVO_TEST_CLAUDE_PIDS: claudePids,
               ...(controlsFile ? { OMUVO_CLAUDE_CONTROLS: controlsFile } : {}),
               ...claudeEnvironment,
             }
@@ -330,6 +337,7 @@ export async function bootstrap(
     claudeHome,
     claudePids,
     piAgent,
+    piPids,
     piSessions,
     piRequests,
     restart: async () => {
