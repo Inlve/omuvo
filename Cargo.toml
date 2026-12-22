@@ -2,6 +2,7 @@
 members = [
   "crates/adapters/claude",
   "crates/adapters/codex",
+  "crates/adapters/pi",
   "crates/agent-core",
   "crates/protocol",
   "crates/runtime",
@@ -19,6 +20,7 @@ publish = false
 omuvo-agent-core = { path = "crates/agent-core" }
 omuvo-claude-adapter = { path = "crates/adapters/claude" }
 omuvo-codex-adapter = { path = "crates/adapters/codex" }
+omuvo-pi-adapter = { path = "crates/adapters/pi" }
 omuvo-protocol = { path = "crates/protocol" }
 
 [workspace.lints.rust]

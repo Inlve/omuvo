@@ -12,6 +12,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
 import { installClaudeFixture, installClaudePidWrapper } from './claude-model.ts';
+import { installPiFixture } from './pi-model.ts';
 
 const proxy = 'http://127.0.0.1:1';
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -149,7 +150,10 @@ export async function installScriptedCodex(executable: string, directory: string
   );
 }
 
-export async function bootstrap(context: TestContext, mode: 'native' | 'scripted' | 'claude') {
+export async function bootstrap(
+  context: TestContext,
+  mode: 'native' | 'scripted' | 'claude' | 'pi',
+) {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
   const cleanup: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
   context.after(async () => {
@@ -161,6 +165,8 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   const profile = join(root, 'electron');
   const journal = join(root, 'journal');
   const savedCode = join(root, 'saved-code.txt');
+  const piAgent = join(home, 'pi-agent');
+  const piSessions = join(piAgent, 'sessions');
   await Promise.all([
     mkdir(codexHome, { recursive: true }),
     mkdir(workingDirectory),
@@ -215,6 +221,11 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     context.after(() => context.diagnostic('Local Claude fixture requests: ' + countRequests()));
     args.push('--claude', wrapper);
   }
+  let piRequests: Awaited<ReturnType<typeof installPiFixture>> = [];
+  if (mode === 'pi') {
+    piRequests = await installPiFixture(piAgent, cleanup);
+    args.push('--pi', process.env.OMUVO_TEST_PI ?? 'pi');
+  }
   async function boot() {
     const started = await startRustRuntime({
       binary: process.env.OMUVO_TEST_RUNTIME,
@@ -229,7 +240,9 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
               OMUVO_TEST_CLAUDE_REAL: process.env.OMUVO_TEST_CLAUDE ?? 'claude',
               OMUVO_TEST_CLAUDE_PIDS: claudePids,
             }
-          : env,
+          : mode === 'pi'
+            ? { ...env, PI_CODING_AGENT_DIR: piAgent }
+            : env,
       args,
       quiet: true,
     });
@@ -291,6 +304,9 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     runtime,
     claudeHome,
     claudePids,
+    piAgent,
+    piSessions,
+    piRequests,
     restart: async () => {
       await desktop.stop();
       await runtime.stop();

@@ -1,0 +1,503 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+use chrono::{DateTime, SecondsFormat};
+use omuvo_agent_core::{ItemKey, NativeHistoryTurn, NativeItem};
+use omuvo_protocol::{TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
+use serde_json::Value;
+
+use super::{
+    Earlier, Error, Id, NativeHistory, NativeSession, NativeSessionPage, SessionCursor,
+    TurnIdentity, Uuid, parse_id,
+};
+
+const MAX_SCAN: usize = 24_000;
+const HISTORY_BYTES: u64 = 8 * 1024 * 1024;
+const HISTORY_TURNS: usize = 64;
+pub(crate) const TEXT_BYTES: usize = 4096;
+
+#[derive(Clone)]
+pub(crate) struct Directory {
+    pub config: PathBuf,
+    pub sessions: Option<PathBuf>,
+    pub workspace: PathBuf,
+}
+
+pub(crate) struct Record {
+    pub session: NativeSession,
+    pub path: PathBuf,
+    file: File,
+}
+
+impl Record {
+    pub fn last_entry(&mut self) -> Result<Option<Id>, Error> {
+        let size = self.file.metadata().map_err(|_| Error::Unavailable)?.len();
+        let offset = size.saturating_sub(HISTORY_BYTES);
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|_| Error::Unavailable)?;
+        let mut tail = Vec::new();
+        (&mut self.file)
+            .take(size - offset)
+            .read_to_end(&mut tail)
+            .map_err(|_| Error::Unavailable)?;
+        if tail.len() as u64 != size - offset
+            || tail.last() != Some(&b'\n')
+            || self.file.metadata().map_err(|_| Error::Unavailable)?.len() != size
+        {
+            return Err(Error::Unavailable);
+        }
+        tail.pop();
+        let line_start = match tail.iter().rposition(|byte| *byte == b'\n') {
+            Some(index) => index + 1,
+            None if offset == 0 => 0,
+            None => return Err(Error::Capacity),
+        };
+        let entry: Value =
+            serde_json::from_slice(&tail[line_start..]).map_err(|_| Error::Unavailable)?;
+        if entry["type"] == "session" {
+            return if offset == 0 && line_start == 0 {
+                Ok(None)
+            } else {
+                Err(Error::Unavailable)
+            };
+        }
+        entry_id(&entry).map(Some).ok_or(Error::Unavailable)
+    }
+}
+
+impl Directory {
+    pub fn new(config: &Path, sessions: Option<PathBuf>, workspace: &Path) -> Result<Self, Error> {
+        let workspace = workspace
+            .canonicalize()
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or(Error::InvalidRequest)?;
+        if sessions.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(Self {
+            config: config.to_path_buf(),
+            sessions,
+            workspace,
+        })
+    }
+
+    pub fn workspace_path(&self, path: &Path) -> Result<PathBuf, Error> {
+        path.canonicalize()
+            .ok()
+            .filter(|canonical| canonical.starts_with(&self.workspace) && canonical.is_dir())
+            .ok_or(Error::InvalidRequest)
+    }
+
+    pub fn list(
+        &self,
+        archived: bool,
+        cursor: Option<SessionCursor>,
+        limit: u32,
+    ) -> Result<NativeSessionPage, Error> {
+        if !(1..=128).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let mut sessions = Vec::new();
+        let mut next_cursor = None;
+        if !archived {
+            let mut candidates = self.candidates(None)?;
+            candidates.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+            let mut seen = HashSet::new();
+            let mut previous = None;
+            for (key, path) in candidates {
+                if cursor.is_some_and(|cursor| key >= cursor) || seen.contains(&key.id) {
+                    continue;
+                }
+                let Ok(record) = self.record(path, key) else {
+                    continue;
+                };
+                if sessions.len() == limit as usize {
+                    next_cursor = previous.map(SessionCursor::encode);
+                    break;
+                }
+                seen.insert(key.id);
+                sessions.push(record.session);
+                previous = Some(key);
+            }
+        }
+        Ok(NativeSessionPage {
+            sessions,
+            next_cursor,
+        })
+    }
+
+    pub fn locate(&self, id: Uuid) -> Result<Record, Error> {
+        let mut matching = None;
+        for (key, path) in self.candidates(Some(id))? {
+            match self.record(path, key) {
+                Ok(_) if matching.is_some() => return Err(Error::Unavailable),
+                Ok(record) => matching = Some(record),
+                Err(Error::Missing) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        matching.ok_or(Error::Missing)
+    }
+
+    pub fn read(&self, id: Uuid) -> Result<NativeHistory, Error> {
+        let Record { session, file, .. } = self.locate(id)?;
+        let (turns, earlier) = transcript(file)?;
+        Ok(NativeHistory {
+            session,
+            turns,
+            earlier,
+        })
+    }
+
+    fn candidates(&self, session: Option<Uuid>) -> Result<Vec<(SessionCursor, PathBuf)>, Error> {
+        let root = self
+            .sessions
+            .clone()
+            .unwrap_or_else(|| self.config.join("sessions"));
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            _ => return Err(Error::Unavailable),
+        }
+        let mut entries_seen = 0;
+        let mut candidates = Vec::new();
+        if self.sessions.is_some() {
+            scan_project(&root, session, &mut entries_seen, &mut candidates)?;
+            return Ok(candidates);
+        }
+        let prefix = project_key(&self.workspace);
+        let projects = fs::read_dir(&root).map_err(|_| Error::Unavailable)?;
+        for project in projects {
+            entries_seen += 1;
+            if entries_seen > MAX_SCAN {
+                return Err(Error::Capacity);
+            }
+            let project = project.map_err(|_| Error::Unavailable)?;
+            let name = project.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(tail) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !tail.starts_with('-') || !project.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            scan_project(&project.path(), session, &mut entries_seen, &mut candidates)?;
+        }
+        Ok(candidates)
+    }
+
+    fn record(&self, path: PathBuf, key: SessionCursor) -> Result<Record, Error> {
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err(Error::Unavailable);
+        }
+        let mut file = File::open(&path).map_err(|_| Error::Unavailable)?;
+        let mut reader = BufReader::new((&mut file).take(64 * 1024));
+        let mut line = Vec::new();
+        if reader
+            .read_until(b'\n', &mut line)
+            .map_err(|_| Error::Unavailable)?
+            == 0
+        {
+            return Err(Error::Unavailable);
+        }
+        let header: Value = serde_json::from_slice(&line).map_err(|_| Error::Unavailable)?;
+        if header["type"] != "session"
+            || header["version"] != 3
+            || header["id"].as_str().and_then(|id| parse_id(id).ok()) != Some(key.id)
+        {
+            return Err(Error::Unavailable);
+        }
+        let cwd = header["cwd"]
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .ok_or(Error::Unavailable)?;
+        let directory = self.workspace_path(cwd).map_err(|_| Error::Missing)?;
+        if self.sessions.is_none()
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                != Some(format!("{}--", project_key(&directory)).as_str())
+        {
+            return Err(Error::Unavailable);
+        }
+        let updated_at = i64::try_from(key.modified)
+            .ok()
+            .and_then(DateTime::from_timestamp_millis)
+            .and_then(|date| {
+                UtcTimestamp::new(date.to_rfc3339_opts(SecondsFormat::Millis, true)).ok()
+            });
+        Ok(Record {
+            session: NativeSession {
+                id: key.id.to_string(),
+                directory: Some(directory),
+                title: title(&mut reader)?,
+                created_at: header["timestamp"].as_str().and_then(timestamp),
+                updated_at,
+            },
+            path,
+            file,
+        })
+    }
+}
+
+fn scan_project(
+    directory: &Path,
+    session: Option<Uuid>,
+    entries_seen: &mut usize,
+    candidates: &mut Vec<(SessionCursor, PathBuf)>,
+) -> Result<(), Error> {
+    for entry in fs::read_dir(directory).map_err(|_| Error::Unavailable)? {
+        *entries_seen += 1;
+        if *entries_seen > MAX_SCAN {
+            return Err(Error::Capacity);
+        }
+        let entry = entry.map_err(|_| Error::Unavailable)?;
+        let path = entry.path();
+        let Some(id) = transcript_id(&path) else {
+            continue;
+        };
+        if session.is_some_and(|session| id != session) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            if session.is_some() {
+                return Err(Error::Unavailable);
+            }
+            continue;
+        }
+        let metadata = entry.metadata().map_err(|_| Error::Unavailable)?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+            .unwrap_or_default();
+        candidates.push((SessionCursor { modified, id }, path));
+    }
+    Ok(())
+}
+
+fn title(reader: &mut impl BufRead) -> Result<Option<String>, Error> {
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(|_| Error::Unavailable)?
+        > 0
+    {
+        let entry = serde_json::from_slice::<Value>(&line);
+        line.clear();
+        if let Ok(entry) = entry
+            && entry["type"] == "message"
+            && entry["message"]["role"] == "user"
+            && let Some(text) = public_text(&entry["message"]["content"])
+        {
+            return Ok(Some(
+                text[..text.floor_char_boundary(256.min(text.len()))].to_owned(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error> {
+    let size = file.metadata().map_err(|_| Error::Unavailable)?.len();
+    let offset = size.saturating_sub(HISTORY_BYTES);
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| Error::Unavailable)?;
+    let mut reader = BufReader::new(file.take(HISTORY_BYTES));
+    if offset > 0 {
+        reader.skip_until(b'\n').map_err(|_| Error::Unavailable)?;
+    }
+    let mut entries = HashMap::new();
+    let mut leaf = None;
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(|_| Error::Unavailable)?
+        > 0
+    {
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let entry: Value = serde_json::from_slice(&line).map_err(|_| Error::Unavailable)?;
+        line.clear();
+        if entry["type"] == "session" {
+            continue;
+        }
+        let id = entry_id(&entry).ok_or(Error::Unavailable)?;
+        if entries.insert(id.clone(), entry).is_some() {
+            return Err(Error::Unavailable);
+        }
+        leaf = Some(id);
+    }
+    let mut branch = Vec::new();
+    let mut earlier = offset > 0;
+    while let Some(id) = leaf {
+        let Some(entry) = entries.remove(&id) else {
+            if offset == 0 {
+                return Err(Error::Unavailable);
+            }
+            earlier = true;
+            break;
+        };
+        leaf = entry["parentId"].as_str().and_then(|id| Id::new(id).ok());
+        branch.push((id, entry));
+    }
+    let mut turns: VecDeque<NativeHistoryTurn> = VecDeque::new();
+    for (id, entry) in branch.into_iter().rev() {
+        if entry["type"] != "message" {
+            continue;
+        }
+        let message = &entry["message"];
+        match message["role"].as_str() {
+            Some("user") => {
+                let Some(text) = public_text(&message["content"]) else {
+                    continue;
+                };
+                if turns.len() == HISTORY_TURNS {
+                    earlier = true;
+                    turns.pop_front();
+                }
+                turns.push_back(NativeHistoryTurn {
+                    identity: TurnIdentity {
+                        native_id: id.as_str().to_owned(),
+                        public_hint: None,
+                    },
+                    status: TurnStatus::Unknown,
+                    items: vec![item(&id, &id, &text, None)],
+                });
+            }
+            Some("assistant") => {
+                let Some(turn) = turns.back_mut() else {
+                    continue;
+                };
+                let user = Id::new(&turn.identity.native_id).map_err(|_| Error::Unavailable)?;
+                turn.status = assistant_outcome(message);
+                let status = match turn.status {
+                    TurnStatus::Completed => TextStatus::Completed,
+                    TurnStatus::Stopped => TextStatus::Cancelled,
+                    TurnStatus::Failed => TextStatus::Failed,
+                    _ => TextStatus::Unknown,
+                };
+                turn.items.retain(|old| old.key.domain != "pi-assistant");
+                if let Some(text) = public_text(&message["content"]) {
+                    turn.items.push(item(&user, &user, &text, Some(status)));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((
+        turns.into(),
+        if earlier {
+            Earlier::Omitted
+        } else {
+            Earlier::None
+        },
+    ))
+}
+
+pub(crate) fn item(
+    native_id: &Id,
+    public_id: &Id,
+    text: &str,
+    assistant: Option<TextStatus>,
+) -> NativeItem {
+    let truncated = text.len() > TEXT_BYTES;
+    let text = text[..text.floor_char_boundary(TEXT_BYTES.min(text.len()))].into();
+    let (domain, projection) = match assistant {
+        Some(status) => (
+            "pi-assistant",
+            TimelineItem::Assistant {
+                item_id: public_id.clone(),
+                turn_id: public_id.clone(),
+                text,
+                status,
+                truncated,
+            },
+        ),
+        None => (
+            "pi-user",
+            TimelineItem::User {
+                item_id: public_id.clone(),
+                turn_id: public_id.clone(),
+                text,
+                status: TextStatus::Completed,
+                truncated,
+            },
+        ),
+    };
+    NativeItem {
+        key: ItemKey {
+            domain,
+            value: native_id.as_str().to_owned(),
+        },
+        projection,
+    }
+}
+
+pub(crate) fn assistant_outcome(message: &Value) -> TurnStatus {
+    match message["stopReason"].as_str() {
+        Some("stop" | "length") => TurnStatus::Completed,
+        Some("aborted") => TurnStatus::Stopped,
+        Some("error") => TurnStatus::Failed,
+        _ => TurnStatus::Unknown,
+    }
+}
+
+pub(crate) fn entry_id(value: &Value) -> Option<Id> {
+    let id = value["id"].as_str()?;
+    if (id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit())) || parse_id(id).is_ok() {
+        Id::new(id).ok()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn public_text(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    let mut text = String::new();
+    for block in content.as_array()? {
+        if block["type"] == "text"
+            && let Some(value) = block["text"].as_str()
+        {
+            text.push_str(value);
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+fn transcript_id(path: &Path) -> Option<Uuid> {
+    if path.extension()?.to_str()? != "jsonl" {
+        return None;
+    }
+    parse_id(path.file_stem()?.to_str()?.rsplit_once('_')?.1).ok()
+}
+
+fn timestamp(value: &str) -> Option<UtcTimestamp> {
+    let date = DateTime::parse_from_rfc3339(value).ok()?.to_utc();
+    UtcTimestamp::new(date.to_rfc3339_opts(SecondsFormat::Millis, true)).ok()
+}
+
+pub(crate) fn project_key(path: &Path) -> String {
+    format!(
+        "--{}",
+        path.to_string_lossy()
+            .trim_start_matches(['/', '\\'])
+            .replace(['/', '\\', ':'], "-")
+    )
+}

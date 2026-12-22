@@ -9,6 +9,7 @@ const agentLabels = new Map([
   ['gemini', 'Gemini'],
   ['gemini-cli', 'Gemini'],
   ['ollama', 'Ollama'],
+  ['pi', 'Pi'],
 ]);
 
 export function describeAgent(agent: AgentIdentity | undefined, localModelFixture: boolean) {

@@ -34,6 +34,7 @@
     "test:workbench": "pnpm build && node --test --test-concurrency=1 --test-skip-pattern='^Chrome sends through genuine Codex' scripts/acceptance/desktop-web.test.ts scripts/acceptance/lifecycle.test.ts scripts/acceptance/workbench.test.ts",
     "test:web:ollama": "pnpm build:runtime && node --test scripts/acceptance/ollama-web.test.ts",
     "test:claude": "pnpm build && node --test scripts/acceptance/claude.test.ts",
+    "test:pi": "pnpm build && node --test scripts/acceptance/pi.test.ts",
     "test:runtime": "cargo build --locked -p omuvo-runtime && node --test crates/runtime/tests/loopback.test.ts",
     "test:tooling": "node --test tooling/commit.test.ts tooling/version.test.ts",
     "verify": "pnpm check:full && pnpm test && pnpm build",

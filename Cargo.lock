@@ -532,6 +532,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "omuvo-pi-adapter"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "omuvo-agent-core",
+ "omuvo-protocol",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "omuvo-protocol"
 version = "0.1.0"
 dependencies = [
@@ -551,6 +563,7 @@ dependencies = [
  "omuvo-agent-core",
  "omuvo-claude-adapter",
  "omuvo-codex-adapter",
+ "omuvo-pi-adapter",
  "omuvo-protocol",
  "rusqlite",
  "serde_json",
