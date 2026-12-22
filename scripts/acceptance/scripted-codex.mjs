@@ -12,6 +12,7 @@ let turnCount = 0;
 let active;
 let pendingApproval;
 let rejectedFirstMemoryTurn = false;
+let deferredStop;
 
 const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const notify = (method, params) => emit({ method, params });
@@ -73,8 +74,28 @@ input.on('line', (line) => {
       const threadId = thread.id;
       const turn = { id: `native-turn-${turnCount}`, status: 'inProgress' };
       const itemId = `native-item-${turnCount}`;
-      active = { threadId, turn };
-      notify('turn/started', active);
+      active = { threadId, turn, completesDuringStop: text === 'Complete during stop' };
+      if (text === 'Lose confirmation after dispatch') {
+        record(`native/unconfirmed-start:${turn.id}`);
+        reply({});
+        break;
+      }
+      notify('turn/started', { threadId, turn });
+      if (deferredStop) {
+        const previous = deferredStop;
+        deferredStop = undefined;
+        emit({ id: previous.requestId, result: {} });
+        notify('turn/completed', {
+          threadId: previous.threadId,
+          turn: { ...previous.turn, status: 'interrupted' },
+        });
+        notify('item/agentMessage/delta', {
+          threadId: previous.threadId,
+          turnId: previous.turn.id,
+          itemId: previous.itemId,
+          delta: 'Stale fixture output',
+        });
+      }
       notify('item/started', {
         threadId,
         turnId: turn.id,
@@ -112,6 +133,17 @@ input.on('line', (line) => {
       }
       const { threadId, turn } = active;
       record(`native/interrupt:${turn.id}`);
+      if (active.completesDuringStop) {
+        deferredStop = {
+          requestId: request.id,
+          threadId,
+          turn,
+          itemId: `native-item-${turnCount}`,
+        };
+        active = undefined;
+        notify('turn/completed', { threadId, turn: { ...turn, status: 'completed' } });
+        break;
+      }
       active = undefined;
       reply({});
       notify('turn/completed', { threadId, turn: { ...turn, status: 'interrupted' } });

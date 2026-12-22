@@ -76,8 +76,18 @@ pub(crate) struct ActiveTurn {
     pub start: Operation,
     pub stop: Option<Operation>,
     pub dispatched: bool,
-    pub launched: bool,
-    pub prompt: Option<String>,
+    pub interrupt_target: Option<String>,
+    pub persist_outcome: bool,
+}
+
+impl ActiveTurn {
+    pub fn matches(&self, turn: &omuvo_agent_core::TurnIdentity) -> bool {
+        self.native.as_deref() == Some(turn.native_id.as_str())
+            && turn
+                .public_hint
+                .as_ref()
+                .is_none_or(|hint| hint == &self.id)
+    }
 }
 
 #[derive(Clone)]
@@ -86,9 +96,17 @@ pub(crate) struct Operation {
     pub receipt: OperationReceipt,
 }
 
+impl Operation {
+    pub fn same_dispatch(&self, other: &Self) -> bool {
+        self.principal == other.principal
+            && self.receipt.operation_id == other.receipt.operation_id
+            && self.receipt.details == other.receipt.details
+    }
+}
+
 pub(crate) struct Pending {
     pub projection: Interaction,
-    pub native: omuvo_codex_adapter::RequestId,
+    pub native: omuvo_agent_core::InteractionHandle,
     pub dispatching: Option<Operation>,
 }
 

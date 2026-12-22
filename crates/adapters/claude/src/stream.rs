@@ -1,6 +1,7 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
-use omuvo_protocol::TurnStatus;
+use omuvo_agent_core::{NativeItem, TurnIdentity};
+use omuvo_protocol::{TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -10,7 +11,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{Error, Event, history::public_text};
+use crate::{
+    Error, Event,
+    history::{assistant_item, public_text, user_item},
+    turn_identity,
+};
 
 const MAX_HELP_BYTES: u64 = 256 * 1024;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -131,9 +136,16 @@ pub(crate) async fn drive(
     events: &mpsc::Sender<Event>,
     mut cancelled: oneshot::Receiver<()>,
 ) -> (TurnStatus, bool) {
+    let identity = turn_identity(turn);
+    let public = identity
+        .public_hint
+        .as_ref()
+        .expect("UUID turn has a public hint");
     let mut projection = Projection {
         session: session.to_string(),
-        turn: turn.to_string(),
+        user: Some(user_item(public, text)),
+        assistant: assistant_item(public, "", TextStatus::Streaming),
+        turn: identity,
         sent_bytes: 0,
         fallback: String::new(),
         result: None,
@@ -168,7 +180,7 @@ async fn exchange(
     let mut input = serde_json::to_vec(&json!({
         "type": "user",
         "session_id": projection.session,
-        "uuid": projection.turn,
+        "uuid": projection.turn.native_id,
         "parent_tool_use_id": null,
         "message": {
             "role": "user",
@@ -216,7 +228,9 @@ async fn next_frame(
 
 struct Projection {
     session: String,
-    turn: String,
+    turn: TurnIdentity,
+    user: Option<NativeItem>,
+    assistant: NativeItem,
     sent_bytes: usize,
     fallback: String,
     result: Option<TurnStatus>,
@@ -239,7 +253,7 @@ impl Projection {
             }
             Some("user")
                 if frame["session_id"].as_str() == Some(&self.session)
-                    && frame["uuid"].as_str() == Some(&self.turn)
+                    && frame["uuid"].as_str() == Some(&self.turn.native_id)
                     && frame["parent_tool_use_id"].is_null() =>
             {
                 return self.confirm(events).await;
@@ -300,7 +314,8 @@ impl Projection {
             events
                 .send(Event::Started {
                     session_id: self.session.clone(),
-                    turn_id: self.turn.clone(),
+                    turn: self.turn.clone(),
+                    user: self.user.take(),
                 })
                 .await
                 .map_err(|_| Error::Unavailable)?;
@@ -314,10 +329,21 @@ impl Projection {
         let text = &text[..text.floor_char_boundary(budget.min(text.len()))];
         if !text.is_empty() {
             self.confirm(events).await?;
+            if self.sent_bytes == 0 {
+                events
+                    .send(Event::Item {
+                        session_id: self.session.clone(),
+                        turn: self.turn.clone(),
+                        item: self.assistant.clone(),
+                    })
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+            }
             events
                 .send(Event::Text {
                     session_id: self.session.clone(),
-                    turn_id: self.turn.clone(),
+                    turn: self.turn.clone(),
+                    item: self.assistant.key.clone(),
                     text: text.to_owned(),
                 })
                 .await

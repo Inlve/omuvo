@@ -1,6 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
+    future::pending,
     process::Stdio,
     sync::{
         Arc,
@@ -9,25 +10,31 @@ use std::{
     time::Duration,
 };
 
-use omuvo_protocol::{ApprovalDecision, Interaction};
+use omuvo_agent_core::{Event, InteractionHandle, TimelineUpdate, TurnIdentity};
+use omuvo_protocol::{ApprovalDecision, Id, Interaction, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, oneshot},
-    time::{Instant, timeout_at},
+    time::{Instant, sleep_until, timeout_at},
 };
 
-use crate::{InteractionResponse, project_interaction, projection::valid_answers};
+use crate::{
+    InteractionResponse, events, native_id, project_interaction, projection::valid_answers,
+    turn_status,
+};
 
 #[cfg(test)]
 mod tests;
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 64;
+const EARLY_EVENT_BYTES: usize = 128 * 1024;
+const MAX_SERVER_REQUEST_IDS: usize = 4096;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum RequestId {
+pub(crate) enum RequestId {
     Number(i64),
     Text(String),
 }
@@ -37,7 +44,10 @@ impl RequestId {
         if let Some(number) = value.as_i64() {
             return Some(Self::Number(number));
         }
-        value.as_str().map(|text| Self::Text(text.to_owned()))
+        value
+            .as_str()
+            .filter(|text| text.len() <= 1024)
+            .map(|text| Self::Text(text.to_owned()))
     }
 
     fn to_value(&self) -> Value {
@@ -49,7 +59,7 @@ impl RequestId {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Error {
+pub(crate) enum Error {
     SpawnFailed,
     Unavailable,
     Busy,
@@ -75,23 +85,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-pub enum Event {
-    Notification {
-        method: String,
-        params: Value,
-    },
-    Request {
-        id: RequestId,
-        method: String,
-        params: Value,
-    },
-    InteractionResolved {
-        id: RequestId,
-        thread_id: String,
-        response_written: bool,
-    },
-}
-
 type Reply = oneshot::Sender<Result<Value, Error>>;
 
 struct Frame {
@@ -106,9 +99,10 @@ enum Action {
         id: u64,
         method: &'static str,
         params: Value,
+        start: Option<PendingStart>,
     },
     Respond {
-        id: RequestId,
+        handle: InteractionHandle,
         response: InteractionResponse,
     },
 }
@@ -168,17 +162,52 @@ impl Transport {
         method: &'static str,
         params: Value,
     ) -> Result<Value, Error> {
+        self.request_with_start(method, params, None).await
+    }
+
+    pub(crate) async fn request_start(
+        &self,
+        method: &'static str,
+        params: Value,
+        session_id: &str,
+        public_turn: &Id,
+    ) -> Result<Value, Error> {
+        self.request_with_start(
+            method,
+            params,
+            Some(PendingStart {
+                session_id: session_id.into(),
+                public_turn: public_turn.clone(),
+                early_events: Vec::new(),
+                early_bytes: 0,
+            }),
+        )
+        .await
+    }
+
+    async fn request_with_start(
+        &self,
+        method: &'static str,
+        params: Value,
+        start: Option<PendingStart>,
+    ) -> Result<Value, Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.dispatch(Action::Request { id, method, params }).await
+        self.dispatch(Action::Request {
+            id,
+            method,
+            params,
+            start,
+        })
+        .await
     }
 
     pub(crate) async fn respond(
         &self,
-        id: &RequestId,
+        handle: &InteractionHandle,
         response: InteractionResponse,
     ) -> Result<(), Error> {
         self.dispatch(Action::Respond {
-            id: id.clone(),
+            handle: handle.clone(),
             response,
         })
         .await
@@ -206,16 +235,36 @@ impl Transport {
 }
 
 struct PendingInteraction {
+    handle: InteractionHandle,
     intent: Interaction,
     thread_id: String,
     dispatched: bool,
     decision_written: bool,
 }
 
+struct PendingStart {
+    session_id: String,
+    public_turn: Id,
+    early_events: Vec<Event>,
+    early_bytes: usize,
+}
+
 #[derive(Default)]
 struct State {
     replies: HashMap<u64, Reply>,
     interactions: HashMap<RequestId, PendingInteraction>,
+    seen_server_requests: HashSet<RequestId>,
+    starts: HashMap<u64, (Instant, PendingStart)>,
+    uncertain_starts: HashMap<String, Instant>,
+    next_interaction: u64,
+}
+
+impl State {
+    fn interaction(&self, handle: &InteractionHandle) -> Option<(&RequestId, &PendingInteraction)> {
+        self.interactions
+            .iter()
+            .find(|(_, request)| &request.handle == handle)
+    }
 }
 
 async fn supervise(
@@ -228,6 +277,7 @@ async fn supervise(
     let mut state = State::default();
     let mut line = Vec::new();
     loop {
+        let next_expiration = state.starts.values().map(|(deadline, _)| *deadline).min();
         let result = tokio::select! {
             frame = frames.recv() => {
                 let Some(frame) = frame else { break };
@@ -237,12 +287,46 @@ async fn supervise(
                 let Ok(message) = message else { break };
                 receive(&mut output, &events, &mut state, message, timeout).await
             }
+            _ = wait_for_expiration(next_expiration) => {
+                expire_starts(&mut output, &events, &mut state, timeout).await
+            }
             _ = events.closed() => break,
         };
         if result.is_err() {
             break;
         }
     }
+}
+
+async fn wait_for_expiration(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => pending().await,
+    }
+}
+
+async fn expire_starts(
+    output: &mut (impl AsyncWrite + Unpin),
+    events: &mpsc::Sender<Event>,
+    state: &mut State,
+    timeout: Duration,
+) -> Result<(), ()> {
+    let now = Instant::now();
+    let expired: Vec<_> = state
+        .starts
+        .iter()
+        .filter(|(_, (deadline, _))| *deadline <= now)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(reply) = state.replies.remove(&id) {
+            let _ = reply.send(Err(Error::OutcomeUnknown));
+        }
+        if let Some((_, start)) = state.starts.remove(&id) {
+            finish_start(output, events, state, start, None, timeout).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn read_frame(
@@ -282,28 +366,49 @@ async fn write_frame(
     if reply.is_closed() || Instant::now() >= deadline {
         return Ok(());
     }
+    let mut pending_start = None;
     let (message, request_id, interaction_dispatch) = match action {
         Action::Send(message) => (message, None, None),
-        Action::Request { id, method, params } => {
+        Action::Request {
+            id,
+            method,
+            params,
+            start,
+        } => {
             state.replies.retain(|_, waiting| !waiting.is_closed());
-            if state.replies.len() >= QUEUE_CAPACITY {
+            if state.replies.len() >= QUEUE_CAPACITY
+                || start.as_ref().is_some_and(|request| {
+                    state.starts.len() >= QUEUE_CAPACITY
+                        || state
+                            .starts
+                            .values()
+                            .any(|(_, active)| active.session_id == request.session_id)
+                })
+            {
                 let _ = reply.send(Err(Error::Busy));
                 return Ok(());
             }
+            if let Some(request) = start.as_ref() {
+                state.uncertain_starts.remove(&request.session_id);
+            }
+            pending_start = start;
             (
                 json!({ "id": id, "method": method, "params": params }),
                 Some(id),
                 None,
             )
         }
-        Action::Respond { id, response } => {
+        Action::Respond { handle, response } => {
             let decision = !matches!(&response, InteractionResponse::Reject);
-            let Some(message) = interaction_reply(&id, state.interactions.get(&id), response)
-            else {
+            let Some((id, pending)) = state.interaction(&handle) else {
                 let _ = reply.send(Err(Error::InvalidRequest));
                 return Ok(());
             };
-            (message, None, Some((id, decision)))
+            let Some(message) = interaction_reply(id, Some(pending), response) else {
+                let _ = reply.send(Err(Error::InvalidRequest));
+                return Ok(());
+            };
+            (message, None, Some((id.clone(), decision)))
         }
     };
 
@@ -313,6 +418,9 @@ async fn write_frame(
     }
     if let Some(id) = request_id {
         state.replies.insert(id, reply);
+        if let Some(start) = pending_start {
+            state.starts.insert(id, (deadline, start));
+        }
     } else {
         if let Some((id, decision)) = interaction_dispatch
             && let Some(interaction) = state.interactions.get_mut(&id)
@@ -413,8 +521,10 @@ async fn receive(
 
     match (id, method) {
         (Some(id), None) => {
-            if let Some(reply) = id.as_u64().and_then(|id| state.replies.remove(&id)) {
-                let result = match (message.remove("result"), message.remove("error")) {
+            if let Some(id) = id.as_u64()
+                && let Some(reply) = state.replies.remove(&id)
+            {
+                let mut result = match (message.remove("result"), message.remove("error")) {
                     (Some(result), None) => Ok(result),
                     (None, Some(error)) => error
                         .get("code")
@@ -424,36 +534,83 @@ async fn receive(
                         }),
                     _ => Err(Error::OutcomeUnknown),
                 };
+                if let Some((deadline, start)) = state.starts.remove(&id) {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        result = Err(Error::OutcomeUnknown);
+                    } else if result == Err(Error::OutcomeUnknown)
+                        || result
+                            .as_ref()
+                            .is_ok_and(|value| native_id(&value["turn"], "id").is_none())
+                    {
+                        state.uncertain_starts.retain(|_, expires| *expires > now);
+                        if state.uncertain_starts.len() < QUEUE_CAPACITY {
+                            state
+                                .uncertain_starts
+                                .insert(start.session_id.clone(), deadline);
+                        }
+                        result = Err(Error::OutcomeUnknown);
+                    }
+                    finish_start(output, events, state, start, result.as_ref().ok(), timeout)
+                        .await?;
+                }
                 let _ = reply.send(result);
+            } else if let Some((_, start)) = id.as_u64().and_then(|id| state.starts.remove(&id)) {
+                finish_start(output, events, state, start, None, timeout).await?;
             }
         }
         (Some(id), Some(Value::String(method))) => {
             let request_id = RequestId::parse(&id).ok_or(())?;
-            if let (Some(intent), Some(thread_id)) = (
+            if state.interactions.contains_key(&request_id) {
+                return Err(());
+            }
+            let rejection = if state.seen_server_requests.contains(&request_id) {
+                Some((-32600, "Codex server request ID was already used"))
+            } else if state.seen_server_requests.len() >= MAX_SERVER_REQUEST_IDS {
+                Some((-32603, "Codex server request ID limit reached"))
+            } else {
+                None
+            };
+            if let Some((code, message)) = rejection {
+                write_message(
+                    output,
+                    &json!({ "id": id, "error": { "code": code, "message": message } }),
+                    Instant::now() + timeout,
+                )
+                .await?;
+                return Ok(());
+            }
+            state.seen_server_requests.insert(request_id.clone());
+            if let (Some(intent), Some(thread_id), Some(turn_id)) = (
                 project_interaction(&method, &params, "pending"),
-                params.get("threadId").and_then(Value::as_str),
+                native_id(&params, "threadId"),
+                native_id(&params, "turnId"),
             ) {
-                if state.interactions.len() >= QUEUE_CAPACITY
-                    || state.interactions.contains_key(&request_id)
-                {
+                if state.interactions.len() >= QUEUE_CAPACITY {
                     return Err(());
                 }
+                state.next_interaction = state.next_interaction.checked_add(1).ok_or(())?;
+                let handle = InteractionHandle::new(state.next_interaction.to_string());
                 state.interactions.insert(
-                    request_id.clone(),
+                    request_id,
                     PendingInteraction {
-                        intent,
+                        handle: handle.clone(),
+                        intent: intent.clone(),
                         thread_id: thread_id.to_owned(),
                         dispatched: false,
                         decision_written: false,
                     },
                 );
-                events
-                    .try_send(Event::Request {
-                        id: request_id,
-                        method,
-                        params,
-                    })
-                    .map_err(|_| ())?;
+                publish(
+                    events,
+                    state,
+                    Event::InteractionRequested {
+                        session_id: thread_id.into(),
+                        turn: events::identity(turn_id),
+                        handle,
+                        projection: intent,
+                    },
+                )?;
             } else {
                 write_message(
                     output,
@@ -468,31 +625,189 @@ async fn receive(
                 .and_then(RequestId::parse)
                 .ok_or(())?;
             let thread_id = params.get("threadId").and_then(Value::as_str).ok_or(())?;
-            if let Some(pending) = state.interactions.get(&id) {
+            if let Some(pending) = state.interactions.remove(&id) {
                 if pending.thread_id != thread_id {
                     return Err(());
                 }
                 let response_written = pending.decision_written;
-                state.interactions.remove(&id);
                 events
                     .try_send(Event::InteractionResolved {
-                        id,
-                        thread_id: thread_id.to_owned(),
+                        handle: pending.handle,
+                        session_id: thread_id.to_owned(),
                         response_written,
                     })
                     .map_err(|_| ())?;
             }
         }
         (None, Some(Value::String(method))) => {
-            if params.get("threadId").and_then(Value::as_str).is_some()
-                || method == "thread/started"
-            {
-                events
-                    .try_send(Event::Notification { method, params })
-                    .map_err(|_| ())?;
+            if let Some(event) = events::notification(&method, &params) {
+                publish(events, state, event)?;
             }
         }
         _ => return Err(()),
     }
     Ok(())
+}
+
+fn event_turn(event: &mut Event) -> Option<(&str, &mut TurnIdentity)> {
+    match event {
+        Event::Started {
+            session_id, turn, ..
+        }
+        | Event::Finished {
+            session_id, turn, ..
+        }
+        | Event::Item {
+            session_id, turn, ..
+        }
+        | Event::Text {
+            session_id, turn, ..
+        }
+        | Event::InteractionRequested {
+            session_id, turn, ..
+        } => Some((session_id, turn)),
+        _ => None,
+    }
+}
+
+fn publish(events: &mpsc::Sender<Event>, state: &mut State, mut event: Event) -> Result<(), ()> {
+    if let Some((session_id, _)) = event_turn(&mut event)
+        && let Some((_, start)) = state
+            .starts
+            .values_mut()
+            .find(|(_, start)| start.session_id == session_id)
+    {
+        let payload = match &event {
+            Event::Item { item, .. } => {
+                item.key.value.len() + serde_json::to_vec(&item.projection).map_err(|_| ())?.len()
+            }
+            Event::Text { item, text, .. } => item.value.len() + text.len(),
+            Event::InteractionRequested {
+                handle, projection, ..
+            } => handle.as_str().len() + serde_json::to_vec(projection).map_err(|_| ())?.len(),
+            _ => 0,
+        };
+        let overhead = 2 * 1024;
+        start.early_bytes += payload + overhead;
+        if start.early_events.len() >= QUEUE_CAPACITY / 2 || start.early_bytes > EARLY_EVENT_BYTES {
+            return Err(());
+        }
+        start.early_events.push(event);
+        return Ok(());
+    }
+    if let Event::Started { session_id, .. } = &event
+        && state
+            .uncertain_starts
+            .get(session_id)
+            .is_none_or(|deadline| *deadline <= Instant::now())
+    {
+        return Ok(());
+    }
+    events.try_send(event).map_err(|_| ())
+}
+
+async fn finish_start(
+    output: &mut (impl AsyncWrite + Unpin),
+    events: &mpsc::Sender<Event>,
+    state: &mut State,
+    start: PendingStart,
+    result: Option<&Value>,
+    timeout: Duration,
+) -> Result<(), ()> {
+    let native_turn = result.map(|value| &value["turn"]);
+    let native_id = native_turn.and_then(|value| native_id(value, "id"));
+    let terminal = native_turn
+        .and_then(turn_status)
+        .filter(is_terminal)
+        .or_else(|| {
+            start.early_events.iter().find_map(|event| match event {
+                Event::Finished { turn, status, .. }
+                    if Some(turn.native_id.as_str()) == native_id && is_terminal(status) =>
+                {
+                    Some(*status)
+                }
+                _ => None,
+            })
+        });
+    let acknowledged = native_id.map(|id| TurnIdentity {
+        native_id: id.into(),
+        public_hint: Some(start.public_turn.clone()),
+    });
+    if terminal.is_none()
+        && let Some(turn) = acknowledged.as_ref()
+    {
+        events
+            .try_send(Event::Started {
+                session_id: start.session_id.clone(),
+                turn: turn.clone(),
+                user: None,
+            })
+            .map_err(|_| ())?;
+    }
+    let mut updates = Vec::new();
+    let mut timeline_open = true;
+    for mut event in start.early_events {
+        let matches = event_turn(&mut event).is_some_and(|(_, turn)| {
+            if Some(turn.native_id.as_str()) == native_id {
+                turn.public_hint = Some(start.public_turn.clone());
+                true
+            } else {
+                false
+            }
+        });
+        if let Event::InteractionRequested { handle, .. } = &event {
+            let Some((id, _)) = state.interaction(handle) else {
+                continue;
+            };
+            if !matches || terminal.is_some() {
+                let id = id.clone();
+                let pending = state.interactions.remove(&id);
+                if let Some(message) =
+                    interaction_reply(&id, pending.as_ref(), InteractionResponse::Reject)
+                {
+                    write_message(output, &message, Instant::now() + timeout).await?;
+                }
+                continue;
+            }
+        }
+        if !matches {
+            continue;
+        }
+        if terminal.is_some() && timeline_open {
+            match event {
+                Event::Item { item, .. } => updates.push(TimelineUpdate::Item(item)),
+                Event::Text { item, text, .. } => updates.push(TimelineUpdate::Text { item, text }),
+                Event::Finished { status, .. } if is_terminal(&status) => timeline_open = false,
+                _ => {}
+            }
+        } else if terminal.is_none() && !matches!(event, Event::Started { .. }) {
+            events.try_send(event).map_err(|_| ())?;
+        }
+    }
+    if let (Some(status), Some(turn)) = (terminal, acknowledged) {
+        let session_id = start.session_id;
+        let event = if updates.is_empty() {
+            Event::Finished {
+                session_id,
+                turn,
+                status,
+            }
+        } else {
+            Event::FinishedWithTimeline {
+                session_id,
+                turn,
+                status,
+                updates,
+            }
+        };
+        events.try_send(event).map_err(|_| ())?;
+    }
+    Ok(())
+}
+
+fn is_terminal(status: &TurnStatus) -> bool {
+    matches!(
+        status,
+        TurnStatus::Completed | TurnStatus::Failed | TurnStatus::Stopped
+    )
 }

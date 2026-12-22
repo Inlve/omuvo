@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
-use omuvo_protocol::{Id, TurnStatus, UtcTimestamp};
+use omuvo_protocol::{Earlier, Id, Interaction, TimelineItem, TurnStatus, UtcTimestamp};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -43,7 +43,132 @@ pub struct NativeSessionPage {
     pub next_cursor: Option<String>,
 }
 
-pub struct NativeTurn {
-    pub id: String,
-    pub status: Option<TurnStatus>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TurnIdentity {
+    pub native_id: String,
+    pub public_hint: Option<Id>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ItemKey {
+    pub domain: &'static str,
+    pub value: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeItem {
+    pub key: ItemKey,
+    pub projection: TimelineItem,
+}
+
+pub struct NativeHistory {
+    pub session: NativeSession,
+    pub turns: Vec<NativeHistoryTurn>,
+    pub earlier: Earlier,
+}
+
+pub struct NativeHistoryTurn {
+    pub identity: TurnIdentity,
+    pub status: TurnStatus,
+    pub items: Vec<NativeItem>,
+}
+
+#[derive(Debug)]
+pub enum StartOutcome {
+    Reported,
+    Confirmed {
+        turn: TurnIdentity,
+        status: Option<TurnStatus>,
+    },
+    Dispatched {
+        turn: TurnIdentity,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeError {
+    Unavailable,
+    Unsupported,
+    Capacity,
+    Busy,
+    Missing,
+    InvalidRequest,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct InteractionHandle(String);
+
+impl InteractionHandle {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+pub enum InteractionResponse {
+    Approve,
+    Deny,
+    Cancel,
+    Reject,
+    Answers(BTreeMap<String, Vec<String>>),
+}
+
+#[derive(Debug)]
+pub enum TimelineUpdate {
+    Item(NativeItem),
+    Text { item: ItemKey, text: String },
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Started {
+        session_id: String,
+        turn: TurnIdentity,
+        user: Option<NativeItem>,
+    },
+    Finished {
+        session_id: String,
+        turn: TurnIdentity,
+        status: TurnStatus,
+    },
+    FinishedWithTimeline {
+        session_id: String,
+        turn: TurnIdentity,
+        status: TurnStatus,
+        updates: Vec<TimelineUpdate>,
+    },
+    Unconfirmed {
+        session_id: String,
+        turn: TurnIdentity,
+        status: TurnStatus,
+    },
+    Item {
+        session_id: String,
+        turn: TurnIdentity,
+        item: NativeItem,
+    },
+    Text {
+        session_id: String,
+        turn: TurnIdentity,
+        item: ItemKey,
+        text: String,
+    },
+    Released {
+        session_id: String,
+    },
+    InteractionRequested {
+        session_id: String,
+        turn: TurnIdentity,
+        handle: InteractionHandle,
+        projection: Interaction,
+    },
+    InteractionResolved {
+        session_id: String,
+        handle: InteractionHandle,
+        response_written: bool,
+    },
 }

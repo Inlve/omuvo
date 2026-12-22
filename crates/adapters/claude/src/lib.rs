@@ -11,12 +11,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use omuvo_agent_core::{Action, NativeSession, NativeSessionPage, NativeTurn, Profile};
-use omuvo_protocol::{Id, TurnStatus};
+use omuvo_agent_core::{
+    Action, Event, NativeError as Error, NativeHistory, NativeSession, NativeSessionPage, Profile,
+    StartOutcome, TurnIdentity,
+};
+use omuvo_protocol::{Earlier, Id, TurnStatus};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
-
-pub use history::{History, HistoryTurn};
 
 const MAX_ACTIVE: usize = 8;
 const MAX_RESERVED: usize = 128;
@@ -35,39 +36,6 @@ pub fn default_profile() -> Profile {
             Action::StopTurn,
         ],
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Error {
-    Unavailable,
-    Missing,
-    Busy,
-    InvalidRequest,
-    OutcomeUnknown,
-    NativeRejected,
-}
-
-#[derive(Debug)]
-pub enum Event {
-    Started {
-        session_id: String,
-        turn_id: String,
-    },
-    Text {
-        session_id: String,
-        turn_id: String,
-        text: String,
-    },
-    Finished {
-        session_id: String,
-        turn_id: String,
-        status: TurnStatus,
-    },
-    Unconfirmed {
-        session_id: String,
-        turn_id: String,
-        status: TurnStatus,
-    },
 }
 
 #[derive(Clone)]
@@ -142,7 +110,7 @@ impl ClaudeAdapter {
             .map_err(|_| Error::Unavailable)?
     }
 
-    pub async fn read(&self, id: &str) -> Result<History, Error> {
+    pub async fn read(&self, id: &str) -> Result<NativeHistory, Error> {
         let session = parse_id(id)?;
         let reserved = self
             .0
@@ -154,10 +122,10 @@ impl ClaudeAdapter {
             .cloned();
         let directory = self.0.history.clone();
         tokio::task::spawn_blocking(move || match directory.read(session) {
-            Err(Error::Missing) if reserved.is_some() => Ok(History {
+            Err(Error::Missing) if reserved.is_some() => Ok(NativeHistory {
                 session: fresh(session, reserved.ok_or(Error::Missing)?),
                 turns: Vec::new(),
-                earlier: false,
+                earlier: Earlier::None,
             }),
             result => result,
         })
@@ -165,7 +133,7 @@ impl ClaudeAdapter {
         .map_err(|_| Error::Unavailable)?
     }
 
-    pub async fn create(&self, cwd: &Path) -> Result<NativeSession, Error> {
+    pub async fn create(&self, cwd: &Path) -> Result<Option<NativeSession>, Error> {
         let cwd = self.0.history.workspace_path(cwd)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
         if state.reserved.len() >= MAX_RESERVED {
@@ -173,10 +141,10 @@ impl ClaudeAdapter {
         }
         let id = Uuid::new_v4();
         state.reserved.insert(id, cwd.clone());
-        Ok(fresh(id, cwd))
+        Ok(Some(fresh(id, cwd)))
     }
 
-    pub async fn resume(&self, id: &str, cwd: &Path) -> Result<NativeSession, Error> {
+    pub async fn resume(&self, id: &str, cwd: &Path) -> Result<Option<NativeSession>, Error> {
         let session = parse_id(id)?;
         let cwd = self.0.history.workspace_path(cwd)?;
         let directory = self.0.history.clone();
@@ -185,7 +153,7 @@ impl ClaudeAdapter {
             .map_err(|_| Error::Unavailable)?;
         if let Ok(record) = existing {
             return (record.session.directory.as_deref() == Some(&cwd))
-                .then_some(record.session)
+                .then_some(Some(record.session))
                 .ok_or(Error::InvalidRequest);
         }
         if !matches!(existing, Err(Error::Missing)) {
@@ -193,19 +161,19 @@ impl ClaudeAdapter {
         }
         let state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
         (state.reserved.get(&session) == Some(&cwd))
-            .then(|| fresh(session, cwd))
+            .then(|| Some(fresh(session, cwd)))
             .ok_or(Error::Missing)
     }
 
     pub async fn start_turn(
         &self,
         id: &str,
-        turn_id: &str,
+        turn_id: &Id,
         text: &str,
         expected_cwd: &Path,
-    ) -> Result<NativeTurn, Error> {
+    ) -> Result<StartOutcome, Error> {
         let session = parse_id(id)?;
-        let turn = parse_id(turn_id)?;
+        let turn = parse_id(turn_id.as_str())?;
         if text.trim().is_empty() || text.len() > 256 * 1024 {
             return Err(Error::InvalidRequest);
         }
@@ -251,6 +219,8 @@ impl ClaudeAdapter {
         let events = self.0.events.clone();
         let adapter = Arc::downgrade(&self.0);
         let text = text.to_owned();
+        let identity = turn_identity(turn);
+        let dispatched = identity.clone();
         tokio::spawn(async move {
             let (status, confirmed) =
                 stream::drive(child, &text, session, turn, &events, cancelled).await;
@@ -265,22 +235,19 @@ impl ClaudeAdapter {
             let event = if confirmed {
                 Event::Finished {
                     session_id: session.to_string(),
-                    turn_id: turn.to_string(),
+                    turn: identity,
                     status,
                 }
             } else {
                 Event::Unconfirmed {
                     session_id: session.to_string(),
-                    turn_id: turn.to_string(),
+                    turn: identity,
                     status,
                 }
             };
             let _ = events.send(event).await;
         });
-        Ok(NativeTurn {
-            id: turn.to_string(),
-            status: Some(TurnStatus::Starting),
-        })
+        Ok(StartOutcome::Dispatched { turn: dispatched })
     }
 
     pub async fn interrupt(&self, id: &str, turn_id: &str) -> Result<(), Error> {
@@ -317,6 +284,15 @@ impl ClaudeAdapter {
             .map_err(|_| Error::Unavailable)?
             .active
             .contains_key(&session))
+    }
+}
+
+fn turn_identity(turn: Uuid) -> TurnIdentity {
+    let native_id = turn.to_string();
+    let public_hint = Id::new(native_id.as_str()).expect("UUID is a valid ID");
+    TurnIdentity {
+        native_id,
+        public_hint: Some(public_hint),
     }
 }
 
