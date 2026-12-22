@@ -9,12 +9,12 @@
 - Keep private configuration and credentials on their original host. Never copy them to another worktree or add them to version control. Use placeholders in examples.
 - When changing dependencies, build artifacts, caches, environment variables, or developer commands, review and update `.gitignore`, the Codex environment configuration, setup scripts, and related docs as needed. Validate affected workflows in a clean worktree to ensure that private files are ignored and required files can be checked out.
 - Keep `main` as the integration baseline. Code and documentation changes use separate task branches and worktrees and land through PRs.
-- In a new worktree, run `sh scripts/check-worktree.sh` and `pnpm install --frozen-lockfile`. Run `pnpm check` before committing and `pnpm verify` before delivery. Follow the [release workflow](docs/releases.md) for version changes. Tagging and publishing require authorization.
+- In a new worktree, run `sh scripts/check-worktree.sh` and `pnpm install --frozen-lockfile`. Run `pnpm check` before committing and handing off development changes. Use `pnpm verify` for full local verification. Follow the [release workflow](docs/releases.md) for version changes. Tagging and publishing require authorization.
 
 ## Phase delivery
 
 - Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first.
-- For authorized merges, wait for CI on the latest PR head, review the diff, and check that agent reviews have completed with no actionable findings left open. A failed review leaves verification pending. Recheck the head SHA before merging and confirm the PR is closed as merged afterward. Publishing requires separate authorization.
+- For authorized merges, wait for the development checks on the latest PR head, review the diff, and resolve actionable review comments. If Codex cannot read a verified Git ref in this SHA-256 repository, record the unavailable review and proceed with independent review. Other review failures remain pending. Recheck the head SHA before merging and confirm the PR is closed as merged afterward. Publishing requires separate authorization.
 - Use Conventional Commits, for example `feat(ui): add message catalogs` or `fix(runtime)!: require a single conversation owner`. Local hooks and CI validate commit messages and quality checks.
 
 ## Responsibility and acceptance

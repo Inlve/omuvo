@@ -18,33 +18,36 @@ pnpm dev
 
 ## Commands
 
-Run `pnpm test:runtime` with Codex on PATH to exercise the Rust server with two controllers and a read-only observer, then restart the Runtime and read native history. This uses a temporary home and a loopback Responses fixture. Run `OMUVO_TEST_IDLE=1 pnpm test:runtime` to also check a second turn after 65 seconds of inactivity. Unix CI runs the shorter test as part of `pnpm test`. The Windows job exercises the Rust suites but does not run the CLI integration.
+Run `pnpm test:runtime` with Codex on PATH to exercise the Rust server with two controllers and a read-only observer, then restart the Runtime and read native history. This uses a temporary home and a loopback Responses fixture. Run `OMUVO_TEST_IDLE=1 pnpm test:runtime` to also check a second turn after 65 seconds of inactivity. The manual release workflow runs the shorter test on Linux and macOS. The Windows job exercises the Rust suites without the CLI integration.
 
 The [local transport](../packages/contracts/v1/transport.en.md) issues short-lived access links. Keep them out of logs and review comments. Use a dedicated browser profile for Web access. Loopback cookies are shared across ports on the same host. Use a separate private state directory for each test environment.
 
 Run `pnpm test:desktop-web` on a graphical Unix workstation with Chrome, Electron and Codex installed. The suite builds the workspace and opens isolated Electron and Chrome profiles with temporary state. It uses the installed Chrome or `OMUVO_TEST_CHROME`. The native CLI uses a loopback model fixture. A scripted adapter provides deterministic approval and stop races. This GUI suite runs separately from headless `pnpm verify`.
 
-| Command                                                                                               | Purpose                                                                                                       |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev:web`                                                                                        | Build Web, start the local Runtime, and print a single-use local access link                                  |
-| `pnpm dev:desktop`                                                                                    | Launch Electron and the local Runtime                                                                         |
-| `pnpm dev:runtime`                                                                                    | Build Web and start the local Rust Runtime with a single-use access link                                      |
-| `pnpm dev:runtime:rust`                                                                               | Alias for `pnpm dev:runtime`                                                                                  |
-| `pnpm dev:worker`                                                                                     | Print Worker capability status and exit                                                                       |
-| `cargo run --locked -p omuvo-runtime -- --version`, `cargo run --locked -p omuvo-worker -- --version` | Print the Rust binaries' product version                                                                      |
-| `cargo test --locked -p omuvo-protocol`                                                               | Run Rust protocol unit and shared fixture tests                                                               |
-| `pnpm --filter @omuvo/protocol test`                                                                  | Run TypeScript-side protocol fixture validation                                                               |
-| `pnpm --filter @omuvo/client test`                                                                    | Exercise the SDK against deterministic transport faults                                                       |
-| `pnpm protocol:generate`                                                                              | Regenerate the checked-in v1 TypeScript types and JSON Schema from Rust                                       |
-| `pnpm protocol:check`                                                                                 | Fail if the checked-in protocol artifacts differ from the generator output                                    |
-| `pnpm --filter @omuvo/web build`, `pnpm --filter @omuvo/web typecheck`                                | Build Web or type-check the UI and shared packages in isolation                                               |
-| `pnpm format`                                                                                         | Format the project and Rust source                                                                            |
-| `pnpm check`                                                                                          | Check versions, protocol generation drift, formatting, static analysis, types, and Rust compilation readiness |
-| `pnpm test`                                                                                           | Run tooling, protocol, language fallback, Codex loopback integration, and Cargo tests                         |
-| `pnpm build`                                                                                          | Build Web, the Electron main process, and the Rust workspace                                                  |
-| `pnpm verify`                                                                                         | Run checks, tests, and builds in sequence                                                                     |
+| Command                                                                                               | Purpose                                                                               |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `pnpm dev:web`                                                                                        | Build Web, start the local Runtime, and print a single-use local access link          |
+| `pnpm dev:desktop`                                                                                    | Launch Electron and the local Runtime                                                 |
+| `pnpm dev:runtime`                                                                                    | Build Web and start the local Rust Runtime with a single-use access link              |
+| `pnpm dev:runtime:rust`                                                                               | Alias for `pnpm dev:runtime`                                                          |
+| `pnpm dev:worker`                                                                                     | Print Worker capability status and exit                                               |
+| `cargo run --locked -p omuvo-runtime -- --version`, `cargo run --locked -p omuvo-worker -- --version` | Print the Rust binaries' product version                                              |
+| `cargo test --locked -p omuvo-protocol`                                                               | Run Rust protocol unit and shared fixture tests                                       |
+| `pnpm --filter @omuvo/protocol test`                                                                  | Run TypeScript-side protocol fixture validation                                       |
+| `pnpm --filter @omuvo/client test`                                                                    | Exercise the SDK against deterministic transport faults                               |
+| `pnpm protocol:generate`                                                                              | Regenerate the checked-in v1 TypeScript types and JSON Schema from Rust               |
+| `pnpm protocol:check`                                                                                 | Fail if the checked-in protocol artifacts differ from the generator output            |
+| `pnpm --filter @omuvo/web build`, `pnpm --filter @omuvo/web typecheck`                                | Build Web or type-check the UI and shared packages in isolation                       |
+| `pnpm format`                                                                                         | Format the project and Rust source                                                    |
+| `pnpm check`                                                                                          | Run the daily formatting, lint, and type checks for TypeScript and Rust               |
+| `pnpm check:full`                                                                                     | Check versions and generated protocol artifacts, then run the daily checks            |
+| `pnpm test`                                                                                           | Run tooling, protocol, language fallback, Codex loopback integration, and Cargo tests |
+| `pnpm build`                                                                                          | Build Web, the Electron main process, and the Rust workspace                          |
+| `pnpm verify`                                                                                         | Run `pnpm check:full`, tests, and builds in sequence                                  |
 
-Both lockfiles are tracked. The first Rust build downloads the dependencies pinned in `Cargo.lock`. Before working offline, run `cargo fetch --locked` to populate the local Cargo cache. CI checks protocol generation drift and both language test suites on Linux, macOS, and Windows. It also runs the real Codex CLI against a loopback model fixture in isolated directories on Linux and macOS, with no account or live model calls.
+PRs and pushes to `main` run `pnpm check` on Ubuntu. PRs also validate the branch and commit conventions. The [manual release workflow](releases.md) checks version alignment, protocol generation drift, builds, and test suites on Linux, macOS, and Windows.
+
+Both lockfiles are tracked. The first Rust build downloads the dependencies pinned in `Cargo.lock`. Before working offline, run `cargo fetch --locked` to populate the local Cargo cache.
 
 ## Workspaces and boundaries
 
