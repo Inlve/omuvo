@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Discover local Pi alongside Codex and Claude Code, stream text through native RPC, and resume the same Pi conversation across clients and Runtime restarts.
 - Discover local Claude Code alongside Codex, choose an Agent when starting a conversation and resume native text sessions using their original Profile.
 - Route Codex and Claude Code through a shared Runtime lifecycle that keeps native turn identity and write receipts aligned, rejects late events from previous turns, and preserves unknown outcomes after an unconfirmed dispatch.
 - Document shared Agent lifecycle acceptance cases for adapter integration, event ordering, unknown outcomes, and authorization.

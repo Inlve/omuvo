@@ -6,6 +6,7 @@ use omuvo_agent_core::{
 };
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
+use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{ErrorCode, ErrorReason, Id, WireError};
 
 use crate::{public_error, reason};
@@ -20,6 +21,7 @@ pub(crate) struct Agent {
 pub(crate) enum Backend {
     Codex(CodexAdapter),
     Claude(ClaudeAdapter),
+    Pi(PiAdapter),
 }
 
 pub(crate) enum Error {
@@ -60,6 +62,7 @@ impl Backend {
         Ok(match self {
             Self::Codex(adapter) => adapter.list(archived, cursor, limit).await?,
             Self::Claude(adapter) => adapter.list(archived, cursor, limit).await?,
+            Self::Pi(adapter) => adapter.list(archived, cursor, limit).await?,
         })
     }
 
@@ -67,6 +70,7 @@ impl Backend {
         Ok(match self {
             Self::Codex(adapter) => adapter.read(id).await?,
             Self::Claude(adapter) => adapter.read(id).await?,
+            Self::Pi(adapter) => adapter.read(id).await?,
         })
     }
 
@@ -74,6 +78,7 @@ impl Backend {
         Ok(match self {
             Self::Codex(adapter) => adapter.create(path).await?,
             Self::Claude(adapter) => adapter.create(path).await?,
+            Self::Pi(adapter) => adapter.create(path).await?,
         })
     }
 
@@ -81,6 +86,7 @@ impl Backend {
         Ok(match self {
             Self::Codex(adapter) => adapter.resume(id, path).await?,
             Self::Claude(adapter) => adapter.resume(id, path).await?,
+            Self::Pi(adapter) => adapter.resume(id, path).await?,
         })
     }
 
@@ -94,6 +100,7 @@ impl Backend {
         Ok(match self {
             Self::Codex(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
             Self::Claude(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
+            Self::Pi(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
         })
     }
 
@@ -101,6 +108,7 @@ impl Backend {
         match self {
             Self::Codex(adapter) => adapter.interrupt(id, turn).await.map_err(Into::into),
             Self::Claude(adapter) => adapter.interrupt(id, turn).await.map_err(Into::into),
+            Self::Pi(adapter) => adapter.interrupt(id, turn).await.map_err(Into::into),
         }
     }
 
@@ -111,7 +119,7 @@ impl Backend {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(adapter) => adapter.respond(handle, response).await.map_err(Into::into),
-            Self::Claude(_) => Err(NativeError::Unsupported.into()),
+            Self::Claude(_) | Self::Pi(_) => Err(NativeError::Unsupported.into()),
         }
     }
 
@@ -122,6 +130,10 @@ impl Backend {
                     || adapter.is_loaded(id).await == Ok(false)
             }
             Self::Claude(adapter) => {
+                (unsubscribe && adapter.release(id).await == Ok(true))
+                    || adapter.is_loaded(id).await == Ok(false)
+            }
+            Self::Pi(adapter) => {
                 (unsubscribe && adapter.release(id).await == Ok(true))
                     || adapter.is_loaded(id).await == Ok(false)
             }

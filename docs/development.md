@@ -4,7 +4,7 @@ See the [contributing guide](../CONTRIBUTING.md) for branch, PR, and commit conv
 
 ## Setup and first run
 
-Install Git, Node.js 24.22.2, standalone pnpm 12.30.1, rustup, and at least one local CLI, Codex or Claude Code. The Node version is pinned in `.node-version` and the pnpm version in the root `package.json` under `packageManager`. Install pnpm directly. rustup selects Rust 1.92.0, Clippy, and rustfmt from `rust-toolchain.toml`.
+Install Git, Node.js 24.22.2, standalone pnpm 12.30.1, rustup, and at least one local CLI, Codex, Claude Code, or Pi. The Node version is pinned in `.node-version` and the pnpm version in the root `package.json` under `packageManager`. Install pnpm directly. rustup selects Rust 1.92.0, Clippy, and rustfmt from `rust-toolchain.toml`.
 
 Run these commands from the root of the task worktree.
 
@@ -18,9 +18,9 @@ pnpm dev
 
 ### Local Agent profiles
 
-The Runtime checks for `codex` and `claude` on its own PATH by default. Set `OMUVO_CODEX_EXECUTABLE` and `OMUVO_CLAUDE_EXECUTABLE` in the Runtime environment to specify both executables. Set just one to enable only that Agent. Configure the model and credentials in the native Agent on the Runtime host. Do not put credentials in launcher arguments, client settings or tracked files.
+The Runtime checks for `codex`, `claude` and `pi` on its own PATH by default. Set `OMUVO_CODEX_EXECUTABLE`, `OMUVO_CLAUDE_EXECUTABLE` or `OMUVO_PI_EXECUTABLE` in the Runtime environment to choose which adapters to load. Configure the model and credentials in the native Agent on the Runtime host. Do not put credentials in launcher arguments, client settings or tracked files.
 
-When both profiles are available, select an Agent in the new conversation composer. Existing sessions keep their original Profile. Claude Code uses a restricted text interface. Its CLI option check runs before discovery and does not authenticate or contact a model. Check the [Claude adapter](../crates/adapters/claude/README.en.md) for history limits and authentication requirements.
+When multiple profiles are available, select an Agent in the new conversation composer. Existing sessions keep their original Profile. Claude Code uses a restricted text interface. Its CLI option check runs before discovery and does not authenticate or contact a model. Pi uses native RPC with a restricted text interface and the local Pi model configuration. Check the [Claude adapter](../crates/adapters/claude/README.en.md) and [Pi adapter](../crates/adapters/pi/README.en.md) for history limits and setup requirements.
 
 Some local models may take a long time to produce visible text with Claude Code thinking enabled. On macOS or Linux, try `MAX_THINKING_TOKENS=0 pnpm dev` to disable thinking for that launch. Support varies by Claude Code version and model. This leaves native settings untouched, and omuvo keeps the native thinking behavior by default.
 
@@ -35,6 +35,8 @@ The development adapter translates the existing local conversation path into bou
 ## Commands
 
 Run `pnpm test:claude` on a Unix desktop with Chrome, Electron and Claude Code installed. This opt-in test runs the native CLI with a temporary home, a loopback model fixture and a scripted Codex peer. It creates a conversation in Electron, checks a reload and a switch to Codex, then restarts the Runtime and continues the original Claude conversation in Chrome. The test reports how many model requests reached the fixture. Set `OMUVO_TEST_CLAUDE` to select a trusted local Claude executable. The normal fixture needs no personal login or live model.
+
+Run `pnpm test:pi` on a Unix desktop with Chrome, Electron and Pi installed. The test uses a temporary Pi configuration and session directory, a loopback model fixture, and a scripted Codex peer. It selects Pi in Electron, checks streaming before completion, reloads the conversation, then resumes the same Pi Profile and native transcript from Chrome after a Runtime restart. Set `OMUVO_TEST_PI` to select a trusted local Pi executable. The fixture requires no personal login or live model.
 
 Run `pnpm test:runtime` with Codex on PATH to exercise the Rust server with two controllers and a read-only observer, then restart the Runtime and read native history. This uses a temporary home and a loopback Responses fixture. Run `OMUVO_TEST_IDLE=1 pnpm test:runtime` to also check a second turn after 65 seconds of inactivity. The manual release workflow runs the shorter test on Linux and macOS. The Windows job exercises the Rust suites without the CLI integration.
 

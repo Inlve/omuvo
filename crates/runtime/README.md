@@ -16,4 +16,4 @@ Rust Runtime 复用一个本机 Codex `app-server` 进程。Claude Code 每轮�
 
 私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。
 
-默认尝试发现 PATH 中的 `codex` 和 `claude`。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code。显式配置可执行文件时，只加载已指定的适配器。仅加载 Claude 的 Runtime 要求客户端请求 Profile 发现才能新建会话。Claude 适配支持文本流、停止和项目目录内的历史，无工具执行和审批。启动和验证命令见[开发指南](../../docs/development.md)。
+默认尝试发现 PATH 中的 `codex`、`claude` 和 `pi`。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code，通过 `--pi PATH` 或 `OMUVO_PI_EXECUTABLE` 指定 Pi。显式配置可执行文件时，只加载已指定的适配器。未加载默认 Codex Profile 时，客户端须请求 Profile 发现才能新建会话。Claude 和 Pi 适配器提供工作区内的历史、流式文本和停止，当前文本模式关闭原生工具和审批。Pi 使用原生 RPC 与会话文件，并沿用本机的模型配置。启动和验证命令见[开发指南](../../docs/development.md)。
