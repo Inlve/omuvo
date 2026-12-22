@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/adapters/claude",
   "crates/adapters/codex",
   "crates/agent-core",
   "crates/protocol",
@@ -16,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 omuvo-agent-core = { path = "crates/agent-core" }
+omuvo-claude-adapter = { path = "crates/adapters/claude" }
 omuvo-codex-adapter = { path = "crates/adapters/codex" }
 omuvo-protocol = { path = "crates/protocol" }
 

@@ -1,4 +1,5 @@
 import {
+  type AgentProfile,
   decodeControlMessage,
   MAX_CONTROL_MESSAGE_BYTES,
   type Capability,
@@ -43,6 +44,7 @@ const capabilities: Capability[] = [
   'Turn.stop',
   'Interaction.respond',
 ];
+const requestedCapabilities = [...capabilities, 'Agent.profiles'];
 const encoder = new TextEncoder();
 const pendingLimit = 12;
 const subscriptionLimit = 8;
@@ -68,6 +70,7 @@ export function errorMessage(error: unknown): string {
 export type ConnectionState = Readonly<{
   status: 'connecting' | 'ready' | 'disconnected' | 'closed';
   capabilities: readonly Capability[];
+  profiles?: readonly Readonly<AgentProfile>[];
   error?: RequestError;
 }>;
 
@@ -383,7 +386,7 @@ export class RuntimeClient {
     try {
       const result = await this.request(connection, {
         method: 'Protocol.hello',
-        params: { supportedVersions: ['1'], requestedCapabilities: capabilities },
+        params: { supportedVersions: ['1'], requestedCapabilities },
       });
       const hello = ensureResult(result, (value): value is HelloResult => 'capabilities' in value);
       if (
@@ -395,7 +398,12 @@ export class RuntimeClient {
       if (this.connection !== connection) return;
       connection.hello = hello;
       connection.readyAt = Date.now();
-      this.publishState({ status: 'ready', capabilities: Object.freeze([...hello.capabilities]) });
+      this.publishState({
+        status: 'ready',
+        capabilities: Object.freeze([...hello.capabilities]),
+        profiles:
+          hello.profiles && Object.freeze(hello.profiles.map((profile) => Object.freeze(profile))),
+      });
       for (const entry of this.subscribers.values()) void this.attach(connection, entry);
     } catch (error) {
       const failure = asRequestError(error);

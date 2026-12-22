@@ -349,7 +349,18 @@ pub enum Version {
 object!(Limits {
     max_control_message_bytes: PositiveSafeInteger,
 });
-object!(HelloResult { version: Version, capabilities: Vec<Capability>, limits: Limits, });
+pub const AGENT_PROFILES_CAPABILITY: &str = "Agent.profiles";
+
+object!(AgentProfile {
+    profile_id: Id,
+    agent_kind: String,
+    label: String,
+});
+object!(HelloResult {
+    version: Version, capabilities: Vec<Capability>, limits: Limits,
+} optional {
+    profiles: Vec<AgentProfile>,
+});
 object!(SessionListResult { sessions: Vec<SessionSummary>, } optional { next_cursor: Id, });
 object!(SessionSummary {
     session_id: Id, profile_id: Id, agent_kind: String, title: String, archived: bool,
@@ -726,6 +737,13 @@ impl Message {
             Self::Response(Response::Success(response)) => match &response.result {
                 ResponseResult::Hello(hello) => {
                     unique(hello.capabilities.iter())
+                        && hello.profiles.as_ref().is_none_or(|profiles| {
+                            !profiles.is_empty()
+                                && unique(profiles.iter().map(|profile| &profile.profile_id))
+                                && profiles.iter().all(|profile| {
+                                    !profile.agent_kind.is_empty() && !profile.label.is_empty()
+                                })
+                        })
                         && (hello.capabilities.contains(&Capability::OperationGet)
                             || !hello.capabilities.iter().any(|capability| {
                                 matches!(

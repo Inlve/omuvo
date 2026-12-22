@@ -162,6 +162,18 @@
     "code": "invalid_request"
   },
   {
+    "name": "duplicate-agent-profile-id",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"profile-hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profiles\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\"},{\"profileId\":\"codex\",\"agentKind\":\"claude\",\"label\":\"Claude Code\"}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "empty-agent-profile-list",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"profile-hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profiles\":[]}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "advertised-write-without-operation-get",
     "valid": false,
     "wire": "{\"kind\":\"response\",\"requestId\":\"hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.stop\"],\"limits\":{\"maxControlMessageBytes\":65536}}}",

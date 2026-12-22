@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
+import { installClaudeFixture } from './claude-model.ts';
 
 const proxy = 'http://127.0.0.1:1';
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -137,7 +138,7 @@ function streamModelReply(response: ServerResponse) {
   };
 }
 
-export async function bootstrap(context: TestContext, mode: 'native' | 'scripted') {
+export async function bootstrap(context: TestContext, mode: 'native' | 'scripted' | 'claude') {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
   const cleanup: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
   context.after(async () => {
@@ -192,20 +193,41 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
       { mode: 0o700 },
     );
   }
-  const runtime = await startRustRuntime({
-    binary: process.env.OMUVO_TEST_RUNTIME,
-    env,
-    args: [
-      '--workspace',
-      workingDirectory,
-      '--state-dir',
-      join(root, 'runtime'),
-      '--codex',
-      executable,
-    ],
-    quiet: true,
-  });
-  cleanup.push(runtime.stop);
+  const claudeHome = join(home, '.claude');
+  const args = [
+    '--workspace',
+    workingDirectory,
+    '--state-dir',
+    join(root, 'runtime'),
+    '--codex',
+    executable,
+  ];
+  if (mode === 'claude') {
+    await mkdir(claudeHome);
+    const countRequests = await installClaudeFixture(claudeHome, cleanup);
+    context.after(() => context.diagnostic('Local Claude fixture requests: ' + countRequests()));
+    args.push('--claude', process.env.OMUVO_TEST_CLAUDE ?? 'claude');
+  }
+  async function boot() {
+    const started = await startRustRuntime({
+      binary: process.env.OMUVO_TEST_RUNTIME,
+      env:
+        mode === 'claude'
+          ? {
+              ...env,
+              CLAUDE_CONFIG_DIR: claudeHome,
+              MAX_THINKING_TOKENS: '0',
+              CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1024',
+            }
+          : env,
+      args,
+      quiet: true,
+    });
+    cleanup.push(started.stop);
+    return started;
+  }
+  const runtime = await boot();
+  let allowedOrigin = runtime.ready.origin;
 
   const desktop = manageChild(
     spawn(electronPath(), [fileURLToPath(new URL('electron.mjs', import.meta.url))], {
@@ -251,14 +273,20 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     [chromeController, chromeObserver].map((scope) =>
       scope.route('**/*', (route) => {
         const url = new URL(route.request().url());
-        return url.origin === runtime.ready.origin
-          ? route.continue()
-          : route.abort('blockedbyclient');
+        return url.origin === allowedOrigin ? route.continue() : route.abort('blockedbyclient');
       }),
     ),
   );
   return {
     runtime,
+    claudeHome,
+    restart: async () => {
+      await desktop.stop();
+      await runtime.stop();
+      const next = await boot();
+      allowedOrigin = next.ready.origin;
+      return next;
+    },
     desktopPage,
     chromePage: await chromeController.newPage(),
     observerPage: await chromeObserver.newPage(),

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover local Claude Code alongside Codex, choose an Agent when starting a conversation and resume native text sessions using their original Profile.
+
 - Move the desktop app, Web app, session service, and shared packages into a TypeScript workspace with common check and build commands.
 - Add buildable Rust entry points for protocol negotiation, the Runtime, and the Worker, along with version checks and the release workflow.
 - Add Simplified Chinese and English project documentation and English-language contribution and security review guidance.

@@ -10,6 +10,16 @@
     "wire": "{\"kind\":\"response\",\"requestId\":\"req-1\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.stop\",\"Operation.get\"],\"limits\":{\"maxControlMessageBytes\":65536}}}"
   },
   {
+    "name": "hello-request-agent-profiles",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"profile-hello\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Session.list\",\"Agent.profiles\"]}}"
+  },
+  {
+    "name": "hello-result-agent-profiles",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"profile-hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profiles\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\"},{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\"}]}}"
+  },
+  {
     "name": "core-2-1",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"req-no-query\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Turn.stop\"]}}"

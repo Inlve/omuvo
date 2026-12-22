@@ -5,8 +5,9 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
-use omuvo_agent_core::Profile;
-use omuvo_protocol::{Id, OperationDetails, OperationReceipt, OperationStatus, UtcTimestamp};
+use omuvo_protocol::{
+    Id, OperationDetails, OperationReceipt, OperationStatus, TurnStatus, UtcTimestamp,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -61,6 +62,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS active_turns (session TEXT PRIMARY KEY, turn TEXT NOT NULL, native TEXT);
              CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, native TEXT NOT NULL, public TEXT NOT NULL,
                 PRIMARY KEY (session, native));
+             CREATE TABLE IF NOT EXISTS claude_turn_outcomes (session TEXT NOT NULL, native TEXT NOT NULL,
+                status TEXT NOT NULL, PRIMARY KEY (session, native));
              CREATE TABLE IF NOT EXISTS workspaces (session TEXT PRIMARY KEY, identity TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS operations (
                 principal TEXT NOT NULL, id TEXT NOT NULL, intent BLOB NOT NULL,
@@ -69,6 +72,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS operations_live_deadline ON operations (deadline)
                 WHERE receipt IS NOT NULL;",
         ).map_err(|_| StartupError::State)?;
+        migrate_sessions(&db).map_err(|_| StartupError::State)?;
 
         let operation_count = db
             .query_row(
@@ -102,53 +106,42 @@ impl Store {
         )
     }
 
-    pub fn bind_profile(&self, profile: &Profile) -> rusqlite::Result<()> {
-        let identity = serde_json::to_string(&(profile.id.as_str(), profile.agent_kind))
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let legacy_identity = r#"["codex","codex"]"#;
-        self.db.execute(
-            "INSERT OR IGNORE INTO metadata
-             SELECT 'agent-profile', ?1
-             WHERE EXISTS (SELECT 1 FROM sessions) OR EXISTS (SELECT 1 FROM operations)",
-            [legacy_identity],
-        )?;
-        self.db.execute(
-            "INSERT OR IGNORE INTO metadata VALUES ('agent-profile', ?1)",
-            [&identity],
-        )?;
-        let current: String = self.db.query_row(
-            "SELECT value FROM metadata WHERE name='agent-profile'",
-            [],
-            |row| row.get(0),
-        )?;
-        if current == identity {
-            Ok(())
-        } else {
-            Err(rusqlite::Error::InvalidQuery)
-        }
-    }
-
-    pub fn session(&self, native: &str, assigned: Option<&Id>) -> rusqlite::Result<Id> {
+    pub fn session(
+        &self,
+        profile: &Id,
+        native: &str,
+        assigned: Option<&Id>,
+    ) -> rusqlite::Result<Id> {
         let id = assigned.cloned().unwrap_or_else(new_id);
         self.db.execute(
-            "INSERT OR IGNORE INTO sessions VALUES (?1, ?2)",
-            params![id.as_str(), native],
+            "INSERT OR IGNORE INTO sessions (id, profile, native) VALUES (?1, ?2, ?3)",
+            params![id.as_str(), profile.as_str(), native],
         )?;
         self.db
-            .query_row("SELECT id FROM sessions WHERE native=?1", [native], |row| {
-                row.get::<_, String>(0)
-            })
+            .query_row(
+                "SELECT id FROM sessions WHERE profile=?1 AND native=?2",
+                params![profile.as_str(), native],
+                |row| row.get::<_, String>(0),
+            )
             .and_then(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
     }
 
-    pub fn native(&self, session: &Id) -> rusqlite::Result<Option<String>> {
+    pub fn native(&self, session: &Id) -> rusqlite::Result<Option<(Id, String)>> {
         self.db
             .query_row(
-                "SELECT native FROM sessions WHERE id=?1",
+                "SELECT profile, native FROM sessions WHERE id=?1",
                 [session.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get(1)?)),
             )
             .optional()
+            .and_then(|row| {
+                row.map(|(profile, native)| {
+                    Id::new(profile)
+                        .map(|profile| (profile, native))
+                        .map_err(|_| rusqlite::Error::InvalidQuery)
+                })
+                .transpose()
+            })
     }
 
     pub fn reserve_turn(&self, session: &Id, turn: &Id) -> rusqlite::Result<()> {
@@ -203,6 +196,41 @@ impl Store {
             [session.as_str()],
         )?;
         Ok(())
+    }
+
+    pub fn finalize_claude_turn(
+        &self,
+        session: &Id,
+        native: &str,
+        status: TurnStatus,
+    ) -> rusqlite::Result<()> {
+        let status = serde_json::to_string(&status).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let transaction = self.db.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO claude_turn_outcomes VALUES (?1, ?2, ?3)",
+            params![session.as_str(), native, status],
+        )?;
+        transaction.execute(
+            "DELETE FROM active_turns WHERE session=?1",
+            [session.as_str()],
+        )?;
+        transaction.commit()
+    }
+
+    pub fn claude_turn_status(
+        &self,
+        session: &Id,
+        native: &str,
+    ) -> rusqlite::Result<Option<TurnStatus>> {
+        self.db
+            .query_row(
+                "SELECT status FROM claude_turn_outcomes WHERE session=?1 AND native=?2",
+                params![session.as_str(), native],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|value| serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()
     }
 
     pub fn active_turn(&self, session: &Id) -> rusqlite::Result<Option<(String, Option<String>)>> {
@@ -348,6 +376,32 @@ impl Store {
     }
 }
 
+fn migrate_sessions(db: &Connection) -> rusqlite::Result<()> {
+    let transaction = db.unchecked_transaction()?;
+    let schema: Option<String> = transaction
+        .query_row(
+            "SELECT value FROM metadata WHERE name='agent-profile'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match schema.as_deref() {
+        Some("profile-scoped-v1") => return Ok(()),
+        None | Some(r#"["codex","codex"]"#) => {}
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    }
+    transaction.execute_batch(
+        "ALTER TABLE sessions RENAME TO legacy_sessions;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, profile TEXT NOT NULL, native TEXT NOT NULL,
+             UNIQUE (profile, native));
+         INSERT INTO sessions (id, profile, native)
+             SELECT id, 'codex', native FROM legacy_sessions;
+         DROP TABLE legacy_sessions;
+         INSERT OR REPLACE INTO metadata VALUES ('agent-profile', 'profile-scoped-v1');",
+    )?;
+    transaction.commit()
+}
+
 pub(crate) fn intent(value: &serde_json::Value) -> Vec<u8> {
     Sha256::digest(value.to_string().as_bytes()).to_vec()
 }
@@ -398,35 +452,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unbound_history_retains_its_codex_identity() {
+    fn legacy_history_retains_identity_and_native_ids_are_scoped_to_profiles() {
         let path = std::env::temp_dir().join(format!("omuvo-profile-{}", Uuid::new_v4()));
-        let store = Store::open(&path).unwrap();
-        let session = store.session("prior-thread", None).unwrap();
-        drop(store);
+        fs::create_dir(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let legacy = Connection::open(path.join("runtime.sqlite3")).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE);
+             INSERT INTO sessions VALUES ('prior-session', 'shared-thread');",
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO metadata VALUES ('agent-profile', ?1)",
+                [r#"["codex","codex"]"#],
+            )
+            .unwrap();
+        drop(legacy);
 
         let store = Store::open(&path).unwrap();
-        let codex = omuvo_codex_adapter::default_profile();
-        let other_profile = Profile {
-            id: new_id(),
-            ..codex
-        };
-        assert!(store.bind_profile(&other_profile).is_err());
-        let codex = omuvo_codex_adapter::default_profile();
-        store.bind_profile(&codex).unwrap();
-        assert_eq!(store.session("prior-thread", None).unwrap(), session);
+        let codex = Id::new("codex").unwrap();
+        let claude = Id::new("claude").unwrap();
+        let legacy_session = Id::new("prior-session").unwrap();
         assert_eq!(
-            store.native(&session).unwrap().as_deref(),
-            Some("prior-thread")
+            store.session(&codex, "shared-thread", None).unwrap(),
+            legacy_session
+        );
+        let new_session = store.session(&claude, "shared-thread", None).unwrap();
+        assert_ne!(new_session, legacy_session);
+        assert_eq!(
+            store.native(&legacy_session).unwrap(),
+            Some((codex, "shared-thread".into()))
         );
         drop(store);
 
         let store = Store::open(&path).unwrap();
-        assert!(store.bind_profile(&other_profile).is_err());
-        let other_kind = Profile {
-            agent_kind: "other",
-            ..codex
-        };
-        assert!(store.bind_profile(&other_kind).is_err());
+        assert_eq!(
+            store.native(&new_session).unwrap(),
+            Some((claude, "shared-thread".into()))
+        );
         drop(store);
         fs::remove_dir_all(path).unwrap();
     }

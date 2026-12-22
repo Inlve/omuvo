@@ -2,13 +2,14 @@
 
 [简体中文](README.md) · English
 
-omuvo is a local-first agent workbench. Its desktop and browser interfaces connect to Codex sessions on your machine.
+omuvo is a local-first agent workbench. Its desktop and browser interfaces bring local Codex and Claude Code sessions together.
 
 ## Current capabilities
 
-- Browse and search loaded local sessions, open conversation history, or start a session.
-- Send messages, stop execution, handle approvals, and answer requests.
-- View messages, public reasoning summaries, plans, tool calls, and output. Markdown supports tables and code highlighting.
+- Choose an available Agent for a new conversation. Existing conversations keep their original Agent. Search covers loaded sessions.
+- [Claude Code](crates/adapters/claude/README.en.md) supports native conversation history within the Runtime workspace and its subdirectories, streaming text, stopping and resuming. This version disables tools, skills and MCP.
+- [Codex](crates/adapters/codex/README.en.md) supports chat, stop, approval and input requests, public reasoning summaries, plans and tool output.
+- Markdown supports tables and code highlighting in both clients.
 - Reconnect to a session and read its latest state when the browser connection drops.
 
 Desktop and Web use the same [client SDK](packages/client/README.en.md) to connect to the [Rust Runtime](crates/runtime/README.en.md) over a local WebSocket. Both clients can follow the same task. A conflicting send preserves the unsent draft in the current window. The Worker remains a diagnostic entry point. The release workflow can produce static Web assets. Desktop installers are pending.

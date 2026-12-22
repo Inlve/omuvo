@@ -3,6 +3,12 @@
 export const MAX_CONTROL_MESSAGE_BYTES = 65536;
 export const MAX_CONTROL_DEPTH = 32;
 
+export type AgentProfile = {
+  agentKind: string;
+  label: string;
+  profileId: Id;
+};
+
 export type Answer = {
   questionId: Id;
   values: Array<Id>;
@@ -95,6 +101,7 @@ export type HelloParams = {
 export type HelloResult = {
   capabilities: Array<Capability>;
   limits: Limits;
+  profiles?: Array<AgentProfile>;
   version: Version;
 };
 

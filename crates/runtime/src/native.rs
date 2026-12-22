@@ -3,7 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use omuvo_agent_core::{Action, NativeSession};
+use omuvo_agent_core::{Action, NativeSession, Profile};
+use omuvo_claude_adapter::{Event as ClaudeEvent, History as ClaudeHistory};
 use omuvo_codex_adapter::{
     Error as NativeError, Event as NativeEvent, InteractionResponse as NativeResponse, field,
     native_session, turn_status,
@@ -17,7 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Runtime, Workspace, new_id, public_error, reason,
+    Runtime, Workspace,
+    agents::{CLAUDE, CODEX, Error as AgentError, History},
+    new_id, public_error, reason,
     state::{Page, Pending, Result, Session, item_id},
     storage_error,
 };
@@ -42,7 +45,7 @@ impl Runtime {
         if limit > MAX_PAGE_SIZE {
             return Err(public_error(ErrorCode::InvalidRequest));
         }
-        let (cursor, mut fresh) = if let Some(cursor) = params.cursor {
+        let (mut sources, mut fresh) = if let Some(cursor) = params.cursor {
             let state = self.state();
             let page = state
                 .pages
@@ -53,7 +56,7 @@ impl Runtime {
                         && page.archived == archived
                 })
                 .ok_or_else(|| reason(ErrorReason::InvalidCursor))?;
-            (page.native.clone(), page.fresh.clone())
+            (page.sources.clone(), page.fresh.clone())
         } else {
             let state = self.state();
             let mut fresh: Vec<_> = state
@@ -63,7 +66,14 @@ impl Runtime {
                 .map(|(id, _)| id.clone())
                 .collect();
             fresh.sort_unstable_by(|left, right| right.as_str().cmp(left.as_str()));
-            (None, fresh)
+            let sources = self
+                .0
+                .agents
+                .iter()
+                .filter(|agent| agent.profile.supports(Action::ListHistory))
+                .map(|agent| (agent.profile.id.clone(), None))
+                .collect::<std::collections::VecDeque<_>>();
+            (sources, fresh)
         };
         let mut sessions = Vec::new();
         {
@@ -74,24 +84,35 @@ impl Runtime {
                 }
             }
         }
-        let remaining = limit as usize - sessions.len();
-        let result = if remaining > 0 {
-            Some(
-                self.0
-                    .adapter
-                    .list(archived, cursor.as_deref(), remaining as u32)
-                    .await
-                    .map_err(native_error)?,
-            )
-        } else {
-            None
-        };
-        let mut state = self.state();
-        if let Some(result) = &result {
-            for native in &result.sessions {
+        let mut failure = None;
+        let mut fetched = false;
+        for remaining_sources in (1..=sources.len()).rev() {
+            let remaining = limit as usize - sessions.len();
+            if remaining == 0 {
+                break;
+            }
+            let Some((profile, cursor)) = sources.pop_front() else {
+                break;
+            };
+            let agent = self.require_action(Some(&profile), Action::ListHistory)?;
+            let budget = remaining.div_ceil(remaining_sources);
+            let result = match agent
+                .backend
+                .list(archived, cursor.as_deref(), budget as u32)
+                .await
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    failure = Some(error);
+                    continue;
+                }
+            };
+            fetched = true;
+            let state = self.state();
+            for native in result.sessions.iter().take(budget) {
                 let id = state
                     .store
-                    .session(&native.id, None)
+                    .session(&profile, &native.id, None)
                     .map_err(storage_error)?;
                 if sessions
                     .iter()
@@ -99,12 +120,23 @@ impl Runtime {
                 {
                     continue;
                 }
-                sessions.push(self.summary(id, native, archived));
+                sessions.push(self.summary(&agent.profile, id, native, archived));
+            }
+            if let Some(next) = result
+                .next_cursor
+                .filter(|next| Some(next) != cursor.as_ref())
+            {
+                sources.push_back((profile, Some(next)));
             }
         }
-        let fetched = result.is_some();
-        let native = result.and_then(|result| result.next_cursor);
-        let next_cursor = (!fetched || native.is_some()).then(|| {
+        if !fetched
+            && sessions.is_empty()
+            && let Some(error) = failure
+        {
+            return Err(error.wire());
+        }
+        let mut state = self.state();
+        let next_cursor = (!sources.is_empty() || !fresh.is_empty()).then(|| {
             let cursor = new_id();
             if state.pages.len() == MAX_PAGES {
                 state.pages.pop_front();
@@ -113,7 +145,7 @@ impl Runtime {
                 cursor: cursor.clone(),
                 principal: principal.to_owned(),
                 archived,
-                native,
+                sources,
                 fresh,
             });
             cursor
@@ -125,38 +157,43 @@ impl Runtime {
     }
 
     pub(crate) async fn load(&self, id: &Id) -> Result<()> {
-        let native = {
+        let (profile, native) = {
             let mut state = self.state();
             if let Some(session) = state.sessions.get_mut(id) {
                 session.last_access = Instant::now();
                 return Ok(());
             }
-            self.require_action(None, Action::ReadHistory)?;
             state
                 .store
                 .native(id)
                 .map_err(storage_error)?
                 .ok_or_else(|| reason(ErrorReason::SessionMissing))?
         };
-        let result = match self.0.adapter.read(&native, true).await {
-            Ok(result) => result,
-            Err(NativeError::NativeRejected { .. }) => self
-                .0
-                .adapter
-                .read(&native, false)
-                .await
-                .map_err(native_error)?,
-            Err(error) => return Err(native_error(error)),
-        };
-        let thread = &result["thread"];
-        let record = native_session(thread)
-            .filter(|record| record.id == native)
-            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
+        let history = agent
+            .backend
+            .read(&native)
+            .await
+            .map_err(AgentError::wire)?;
+        let codex_record;
+        let record = match &history {
+            History::Codex(result) => {
+                codex_record = native_session(&result["thread"]);
+                codex_record.as_ref()
+            }
+            History::Claude(history) => Some(&history.session),
+        }
+        .filter(|record| record.id == native)
+        .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         let workspace = record
             .directory
             .as_deref()
             .and_then(|path| self.bind_workspace(path));
-        let mut session = Session::new(native, self.summary(id.clone(), &record, false), workspace);
+        let mut session = Session::new(
+            native,
+            self.summary(&agent.profile, id.clone(), record, false),
+            workspace,
+        );
         let mut state = self.state();
         if state.sessions.contains_key(id) {
             return Ok(());
@@ -172,14 +209,39 @@ impl Runtime {
             session.workspace_changed = true;
         }
         let active = state.store.active_turn(id).map_err(storage_error)?;
-        populate_history(&state.store, id, &mut session, thread)?;
+        match &history {
+            History::Codex(result) => {
+                populate_history(&state.store, id, &mut session, &result["thread"])?
+            }
+            History::Claude(history) => populate_claude_history(
+                &state.store,
+                id,
+                &mut session,
+                history,
+                active.as_ref().map(|(public, _)| public.as_str()),
+            )?,
+        }
+        session.trim();
         if let Some((public_turn, native_turn)) = active {
+            let identity_matches = if matches!(history, History::Claude(_)) {
+                native_turn
+                    .as_deref()
+                    .is_none_or(|native| native == public_turn)
+            } else {
+                native_turn.is_some()
+            };
             let verified = session.snapshot.turn.as_ref().is_some_and(|turn| {
-                turn.turn_id.as_str() == public_turn
-                    && is_terminal(turn.status)
-                    && native_turn.is_some()
+                turn.turn_id.as_str() == public_turn && is_terminal(turn.status) && identity_matches
             });
             if verified {
+                if native_turn.is_none() {
+                    let public_id = Id::new(public_turn.clone())
+                        .map_err(|_| public_error(ErrorCode::InternalError))?;
+                    state
+                        .store
+                        .bind_turn(id, &public_id, &public_turn)
+                        .map_err(storage_error)?;
+                }
                 state.store.release_turn(id).map_err(storage_error)?;
             } else {
                 session.snapshot.turn = Some(Turn {
@@ -203,8 +265,13 @@ impl Runtime {
             .then_some(candidate)
     }
 
-    pub(crate) fn summary(&self, id: Id, native: &NativeSession, archived: bool) -> SessionSummary {
-        let profile = &self.0.profile;
+    pub(crate) fn summary(
+        &self,
+        profile: &Profile,
+        id: Id,
+        native: &NativeSession,
+        archived: bool,
+    ) -> SessionSummary {
         let title = native.title.as_deref().unwrap_or(profile.label);
         SessionSummary {
             session_id: id,
@@ -223,8 +290,10 @@ impl Runtime {
         match event {
             NativeEvent::Notification { method, params } => self.notification(&method, &params),
             NativeEvent::Request { id, method, params } => {
-                if !self.open_interaction(id.clone(), &method, &params) {
-                    let _ = self.0.adapter.respond(&id, NativeResponse::Reject).await;
+                if !self.open_interaction(id.clone(), &method, &params)
+                    && let Some(adapter) = self.codex()
+                {
+                    let _ = adapter.respond(&id, NativeResponse::Reject).await;
                 }
             }
             NativeEvent::InteractionResolved {
@@ -235,11 +304,130 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn claude_event(&self, event: ClaudeEvent) {
+        let (native_session, native_turn) = match &event {
+            ClaudeEvent::Started {
+                session_id,
+                turn_id,
+            }
+            | ClaudeEvent::Text {
+                session_id,
+                turn_id,
+                ..
+            }
+            | ClaudeEvent::Finished {
+                session_id,
+                turn_id,
+                ..
+            }
+            | ClaudeEvent::Unconfirmed {
+                session_id,
+                turn_id,
+                ..
+            } => (session_id, turn_id),
+        };
+        let Some(session_id) = self.session_id(CLAUDE, native_session) else {
+            return;
+        };
+        let Ok(public_turn) = Id::new(native_turn.as_str()) else {
+            return;
+        };
+        match event {
+            ClaudeEvent::Started { turn_id, .. } => {
+                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
+            }
+            ClaudeEvent::Text { turn_id, text, .. } => {
+                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
+                let mut state = self.state();
+                let Some(session) = state.sessions.get_mut(&session_id) else {
+                    return;
+                };
+                if !session.active.as_ref().is_some_and(|turn| {
+                    turn.id == public_turn && turn.native.as_deref() == Some(turn_id.as_str())
+                }) {
+                    return;
+                }
+                let item = derived_id(&session_id, "claude-assistant", &turn_id);
+                let mut changes = Vec::new();
+                if !session
+                    .snapshot
+                    .timeline
+                    .items
+                    .iter()
+                    .any(|entry| item_id(entry) == &item)
+                {
+                    changes.push(session.upsert(TimelineItem::Assistant {
+                        item_id: item.clone(),
+                        turn_id: public_turn,
+                        text: String::new(),
+                        status: TextStatus::Streaming,
+                        truncated: false,
+                    }));
+                }
+                if let Some(change) = append_item_delta(session, item, &text) {
+                    changes.push(change);
+                }
+                if !changes.is_empty() {
+                    state.commit(&session_id, changes, None);
+                }
+            }
+            ClaudeEvent::Finished {
+                turn_id, status, ..
+            } => {
+                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
+                self.complete_turn(&session_id, &turn_id, status);
+            }
+            ClaudeEvent::Unconfirmed { status, .. } => {
+                self.unconfirmed_turn(&session_id, &public_turn, status);
+            }
+        }
+    }
+
+    pub(crate) fn claude_user_item(
+        &self,
+        session_id: &Id,
+        turn_id: &Id,
+        text: &str,
+    ) -> TimelineItem {
+        TimelineItem::User {
+            item_id: derived_id(session_id, "claude-user", turn_id.as_str()),
+            turn_id: turn_id.clone(),
+            text: cut(text, 4096).to_owned(),
+            status: TextStatus::Completed,
+            truncated: text.len() > 4096,
+        }
+    }
+
+    pub(crate) fn settle_claude_text(
+        session: &mut Session,
+        session_id: &Id,
+        turn_id: &Id,
+        status: TurnStatus,
+    ) -> Option<Change> {
+        let item = derived_id(session_id, "claude-assistant", turn_id.as_str());
+        let entry = session
+            .snapshot
+            .timeline
+            .items
+            .iter_mut()
+            .find(|entry| item_id(entry) == &item)?;
+        if let TimelineItem::Assistant {
+            status: item_status,
+            ..
+        } = entry
+        {
+            *item_status = claude_text_status(status);
+        }
+        Some(Change::ItemUpserted {
+            item: entry.clone(),
+        })
+    }
+
     fn notification(&self, method: &str, params: &Value) {
         let Some(native) = field(params, "threadId") else {
             return;
         };
-        let Some(session_id) = self.session_id(native) else {
+        let Some(session_id) = self.session_id(CODEX, native) else {
             return;
         };
         match method {
@@ -377,7 +565,7 @@ impl Runtime {
         let Some(thread) = field(params, "threadId") else {
             return false;
         };
-        let Some(session_id) = self.session_id(thread) else {
+        let Some(session_id) = self.session_id(CODEX, thread) else {
             return false;
         };
         let mut state = self.state();
@@ -434,7 +622,7 @@ impl Runtime {
         native: &omuvo_codex_adapter::RequestId,
         response_written: bool,
     ) {
-        let Some(session_id) = self.session_id(thread) else {
+        let Some(session_id) = self.session_id(CODEX, thread) else {
             return;
         };
         let mut state = self.state();
@@ -485,18 +673,26 @@ impl Runtime {
         );
     }
 
-    pub(crate) fn native_disconnected(&self) {
-        let ids: Vec<Id> = self.state().sessions.keys().cloned().collect();
+    pub(crate) fn native_disconnected(&self, profile: &str) {
+        let ids: Vec<Id> = self
+            .state()
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.snapshot.session.profile_id.as_str() == profile)
+            .map(|(id, _)| id.clone())
+            .collect();
         for session in ids {
             self.lose_turn(&session);
         }
     }
 
-    fn session_id(&self, native: &str) -> Option<Id> {
+    fn session_id(&self, profile: &str, native: &str) -> Option<Id> {
         self.state()
             .sessions
             .iter()
-            .find(|(_, session)| session.native == native)
+            .find(|(_, session)| {
+                session.snapshot.session.profile_id.as_str() == profile && session.native == native
+            })
             .map(|(id, _)| id.clone())
     }
 
@@ -536,7 +732,13 @@ impl Runtime {
                     session.lease_release_id = Some(release.clone());
                     session.lease_checking = true;
                     session.lease_checks = 1;
-                    Some((id, session.native.clone(), release, true))
+                    Some((
+                        id,
+                        session.snapshot.session.profile_id.clone(),
+                        session.native.clone(),
+                        release,
+                        true,
+                    ))
                 })
                 .collect::<Vec<_>>();
             releases.extend(state.sessions.iter_mut().filter_map(|(id, session)| {
@@ -552,17 +754,23 @@ impl Runtime {
                 let release = session.lease_release_id.clone()?;
                 session.lease_checking = true;
                 session.lease_checks += 1;
-                Some((id.clone(), session.native.clone(), release, false))
+                Some((
+                    id.clone(),
+                    session.snapshot.session.profile_id.clone(),
+                    session.native.clone(),
+                    release,
+                    false,
+                ))
             }));
             releases
         };
-        for (id, native, release, unsubscribe) in releases {
+        for (id, profile, native, release, unsubscribe) in releases {
             let runtime = self.clone();
             tokio::spawn(async move {
-                let already_unloaded =
-                    unsubscribe && runtime.0.adapter.release(&native).await == Ok(true);
-                let released =
-                    already_unloaded || runtime.0.adapter.is_loaded(&native).await == Ok(false);
+                let Some(agent) = runtime.agent(profile.as_str()) else {
+                    return;
+                };
+                let released = agent.backend.released(&native, unsubscribe).await;
                 let mut state = runtime.state();
                 if let Some(session) = state
                     .sessions
@@ -578,6 +786,94 @@ impl Runtime {
             });
         }
     }
+}
+
+fn append_item_delta(session: &mut Session, id: Id, delta: &str) -> Option<Change> {
+    let item = session
+        .snapshot
+        .timeline
+        .items
+        .iter_mut()
+        .find(|item| item_id(item) == &id)?;
+    let TimelineItem::Assistant {
+        text, truncated, ..
+    } = item
+    else {
+        return None;
+    };
+    let additional = cut(delta, 4096usize.saturating_sub(text.len()));
+    let became_truncated = !*truncated && additional.len() < delta.len();
+    *truncated |= became_truncated;
+    if additional.is_empty() && !became_truncated {
+        return None;
+    }
+    text.push_str(additional);
+    Some(Change::ItemTextAppended {
+        item_id: id,
+        text: additional.into(),
+        truncated: *truncated,
+    })
+}
+
+fn claude_text_status(status: TurnStatus) -> TextStatus {
+    match status {
+        TurnStatus::Completed => TextStatus::Completed,
+        TurnStatus::Stopped => TextStatus::Cancelled,
+        TurnStatus::Failed => TextStatus::Failed,
+        _ => TextStatus::Unknown,
+    }
+}
+
+fn populate_claude_history(
+    store: &crate::store::Store,
+    session_id: &Id,
+    session: &mut Session,
+    history: &ClaudeHistory,
+    active_public_turn: Option<&str>,
+) -> Result<()> {
+    session.snapshot.timeline.earlier = if history.earlier {
+        Earlier::Omitted
+    } else {
+        Earlier::None
+    };
+    for turn in &history.turns {
+        let status = store
+            .claude_turn_status(session_id, &turn.id)
+            .map_err(storage_error)?
+            .unwrap_or(turn.status);
+        let public = if active_public_turn == Some(turn.id.as_str()) {
+            Id::new(turn.id.clone()).map_err(|_| public_error(ErrorCode::InternalError))?
+        } else {
+            store
+                .turn_id(session_id, &turn.id)
+                .map_err(storage_error)?
+                .unwrap_or_else(|| derived_id(session_id, "turn", &turn.id))
+        };
+        if let Some(text) = &turn.user {
+            session.upsert(TimelineItem::User {
+                item_id: derived_id(session_id, "claude-user", &turn.id),
+                turn_id: public.clone(),
+                text: cut(text, 4096).into(),
+                status: TextStatus::Completed,
+                truncated: text.len() > 4096,
+            });
+        }
+        if let Some(text) = &turn.assistant {
+            session.upsert(TimelineItem::Assistant {
+                item_id: derived_id(session_id, "claude-assistant", &turn.id),
+                turn_id: public.clone(),
+                text: cut(text, 4096).into(),
+                status: claude_text_status(status),
+                truncated: text.len() > 4096,
+            });
+        }
+        session.snapshot.turn = Some(Turn {
+            turn_id: public,
+            status,
+            failure_code: failure_code(status),
+        });
+    }
+    Ok(())
 }
 
 fn finish_release(session: &mut Session) {

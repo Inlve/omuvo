@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import type { Request, ResponseResult, SessionSnapshot, TimelineItem } from '@omuvo/protocol/v1';
+import type {
+  AgentProfile,
+  Capability,
+  Request,
+  ResponseResult,
+  SessionSnapshot,
+  TimelineItem,
+} from '@omuvo/protocol/v1';
 
 import { RequestError, RuntimeClient, type SubscriptionState } from '../src/index.ts';
 
@@ -65,15 +72,54 @@ function makeClient() {
 
 async function handshake(
   socket: FakeSocket,
-  capabilities: (
-    'Operation.get' | 'Session.list' | 'Session.subscribe' | 'Session.unsubscribe' | 'Turn.start'
-  )[],
+  capabilities: Capability[],
+  profiles?: AgentProfile[],
 ) {
   socket.open();
   const hello = await waitFor(() => socket.writes.shift());
-  assert.equal(hello.method, 'Protocol.hello');
-  socket.result(hello, { version: '1', capabilities, limits: { maxControlMessageBytes: 65_536 } });
+  if (hello.method !== 'Protocol.hello') assert.fail('expected Protocol.hello');
+  assert.ok(hello.params.requestedCapabilities.includes('Agent.profiles'));
+  socket.result(hello, {
+    version: '1',
+    capabilities,
+    limits: { maxControlMessageBytes: 65_536 },
+    profiles,
+  });
 }
+
+test('discovers native profiles and sends the selected profile ID on create', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  const profiles = [
+    { profileId: 'codex', agentKind: 'codex', label: 'Codex' },
+    { profileId: 'claude', agentKind: 'claude', label: 'Claude Code' },
+  ];
+  client.connect();
+  await handshake(sockets[0], ['Operation.get', 'Session.create'], profiles);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  assert.deepEqual(client.state.profiles, profiles);
+
+  const operation = client.create({ profileId: 'claude' });
+  const create = await waitFor(() => sockets[0].writes.shift());
+  if (create.method !== 'Session.create') assert.fail('expected Session.create');
+  assert.deepEqual(create.params, { profileId: 'claude' });
+  sockets[0].result(create, {
+    operationId: create.operationId,
+    status: 'succeeded',
+    queryUntil: '2030-01-01T00:00:00.000Z',
+    details: { sessionId: 'claude-session' },
+  });
+  assert.equal((await operation).details?.sessionId, 'claude-session');
+
+  sockets[0].close();
+  await waitFor(() => sockets[1]);
+  assert.equal(client.state.profiles, undefined);
+  await handshake(sockets[1], ['Operation.get', 'Session.create'], profiles.slice(0, 1));
+  const reconnected = await waitFor(() =>
+    client.state.status === 'ready' ? client.state : undefined,
+  );
+  assert.deepEqual(reconnected.profiles, profiles.slice(0, 1));
+});
 
 const conversation = {
   sessionId: 'session',

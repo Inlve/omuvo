@@ -8,6 +8,8 @@ Web 界面和 Electron 渲染进程共用此 SDK 连接 Rust Runtime。SDK 通�
 
 视图关闭时如果订阅请求仍在等待响应，SDK 会按迟到回执里的订阅 ID 退订。SDK 为该回执最多额外等待一个请求超时窗口。若仍无响应，SDK 会重连，释放该连接的订阅资源并恢复剩余视图。
 
+SDK 在握手中请求 `Agent.profiles` 元数据。服务端支持时，就绪连接状态提供 `profiles` 列表，重连后以新握手为准。创建会话时可传 `profileId`，已有会话的后续操作始终使用会话 ID。
+
 创建会话、提交或停止轮次、答复交互经运行层接受后会返回操作回执。resource_exhausted 等明确拒绝会直接返回。遇到 unavailable、internal_error 等结果不确定的情况，SDK 用原操作 ID 查询回执，不自动重发写操作。查询无法确认结果时返回带原操作 ID 的 outcome_unknown。提交轮次的回执确认成功后，再清除草稿。订阅、历史投影和待处理请求均存放在内存中。
 
 运行 pnpm --filter @omuvo/client test 验证传输故障场景，运行 pnpm --filter @omuvo/client typecheck 检查浏览器 SDK 的 TypeScript 类型。
