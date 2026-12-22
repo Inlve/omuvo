@@ -24,6 +24,15 @@
 - When changing a module, extension, or plugin, review related documentation, interface contracts, behavior specifications, and tests. Report the checks run, their results, and coverage gaps at delivery. The lead agent verifies against the acceptance criteria.
 - Maintain Simplified Chinese and English versions of the product README, module, extension, and plugin documentation, and contracts and their acceptance documents. Keep the `*.md` and `*.en.md` counterparts in the same directory with links between them. Keep development and release guides, the changelog, community documents, and templates in one English version.
 
+## Capability boundaries
+
+- Keep platform APIs and native Agent protocols in adapters. Shared components consume typed operations and subscribe to changes. Keep platform detection in the composition layer and use Agent names only for presentation or adapter selection.
+- Give equivalent implementations the same operation. Register optional actions at the feature that uses them. A new provider should not require OS checks throughout the UI. A new operation may need a label, presentation and typed handler. Avoid a catch-all IPC or command interface.
+- Separate client capabilities, negotiated Runtime methods, Agent Profile support, session state and Worker authority. An existing session stays with its original Profile. A display label, available button or protocol handshake grants no permission.
+- Discover capabilities without prompting or performing the operation. Refresh on relevant changes. Recheck authorization, target and limits at execution. Fail closed for unknown or stale authority. Allow fallback only when it preserves intent, scope, privacy and side effects.
+- Keep plugins behind the same scoped interfaces. Never expose arbitrary file paths, raw IPC, credentials or native handles as generic plugin capabilities.
+- Test the same feature with a basic provider, an enhanced provider and a missing or withdrawn capability. Cover denial and cancellation without prompting the developer, and verify an unavailable action cannot silently change the target, Agent or destination. See [capability design](docs/capabilities.en.md).
+
 ## Review guidelines
 
 These guidelines apply to GitHub code review agents and human reviewers.

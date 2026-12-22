@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "module": "NodeNext",
-    "lib": ["ES2023"],
+    "lib": ["ES2023", "DOM"],
     "types": ["node"],
     "rootDir": ".",
     "outDir": "dist",
@@ -10,5 +10,5 @@
     "noEmitOnError": true,
     "rewriteRelativeImportExtensions": true
   },
-  "include": ["main.ts"]
+  "include": ["main.ts", "preload.cts", "save-code.ts"]
 }

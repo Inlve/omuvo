@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+The adapter declares the default `codex` [Agent profile](../../agent-core/README.en.md) and converts session directories, native IDs, timestamps, and create and turn results to typed values. After dispatch, a missing native ID leaves the Runtime reporting an unknown outcome.
+
 This crate connects the Rust Runtime to a native Codex app-server over newline-delimited JSON on stdio. The Runtime owns session permissions, operation receipts, event projection, and client subscriptions defined by the [v1 session contract](../../../packages/contracts/v1/sessions.en.md).
 
 The adapter initializes a process and reuses it for history listing and reading, thread creation, resumption, release, turn submission, and interruption. Reading history does not call `thread/resume`. Creating and resuming a thread requests a read-only sandbox with on-request approval. The Runtime checks the thread's workspace and controls write ownership.

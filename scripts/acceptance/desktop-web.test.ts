@@ -280,7 +280,7 @@ test(
   'Desktop and Web arbitrate opposing approvals, fence old stops and isolate drafts on session switches',
   { timeout: 85_000, skip: workstationRequired },
   async (context) => {
-    const { runtime, desktopPage, chromePage, observerPage, journal } = await bootstrap(
+    const { runtime, desktopPage, chromePage, observerPage, journal, savedCode } = await bootstrap(
       context,
       'scripted',
     );
@@ -320,6 +320,22 @@ test(
     assert.equal(await composer(desktopPage).inputValue(), draft);
     beta.deliverEvents();
     await approve(desktopPage).waitFor();
+
+    const codeBlock = (page: Page) =>
+      page.locator('.code-block').filter({ hasText: 'const fixtureValue = 42;' });
+    const copyCode = (page: Page) =>
+      codeBlock(page).getByRole('button', { name: '复制', exact: true });
+    const saveCode = (page: Page) =>
+      codeBlock(page).getByRole('button', { name: '保存代码…', exact: true });
+    await Promise.all([
+      copyCode(chromePage).waitFor(),
+      copyCode(desktopPage).waitFor(),
+      saveCode(desktopPage).waitFor(),
+    ]);
+    assert.equal(await saveCode(chromePage).count(), 0);
+    await saveCode(desktopPage).click();
+    await codeBlock(desktopPage).getByRole('button', { name: '已保存', exact: true }).waitFor();
+    assert.equal(await readFile(savedCode, 'utf8'), 'const fixtureValue = 42;\n');
 
     await waitFor(
       async () =>

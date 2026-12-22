@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { ArrowUp, BookOpen, Folder, Square, Terminal } from 'lucide-react';
-import { agentName } from './agent';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 interface ComposerProps {
+  agentName: string;
   value: string;
   onChange: (text: string) => void;
   onSend: () => void;
@@ -19,6 +19,7 @@ interface ComposerProps {
 }
 
 export function Composer({
+  agentName,
   value,
   onChange,
   onSend,

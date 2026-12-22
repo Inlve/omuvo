@@ -425,6 +425,15 @@ svg {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.session-entry .session-agent {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
 .session-entry.active {
   background: var(--accent-soft);
   color: var(--accent-dark);
@@ -897,6 +906,12 @@ svg {
   background: transparent;
   border-radius: 5px;
   font-size: 12px;
+}
+.code-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .code-tools button:hover {
   background: var(--accent-soft);

@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import type { SessionSummary } from '@omuvo/protocol/v1';
 import { BrandMark } from '@omuvo/ui';
+import { describeAgent } from './agent';
 import { translate } from './i18n';
 import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
 import type { Destination, Organization } from './organization';
 import './sidebar.css';
 
 interface SidebarProps {
+  localModelFixture: boolean;
   sessions: SessionSummary[];
   currentId: string | null;
   open: boolean;
@@ -38,6 +40,7 @@ function activityDate({ updatedAt, createdAt }: SessionSummary) {
 }
 
 export function Sidebar({
+  localModelFixture,
   sessions,
   currentId,
   open,
@@ -101,6 +104,7 @@ export function Sidebar({
 
   function row(session: SessionSummary) {
     const active = currentId === session.sessionId;
+    const agent = describeAgent(session, localModelFixture);
     const date = showDates ? activityDate(session) : undefined;
     return (
       <div className={`organization-row ${active ? 'current' : ''}`} key={session.sessionId}>
@@ -112,10 +116,14 @@ export function Sidebar({
             onSelect(session.sessionId);
           }}
           aria-current={active ? 'page' : undefined}
+          aria-description={agent}
           title={session.title}
         >
           <MessageSquare size={14} />
           <span>{session.title}</span>
+          <small className="session-agent" title={agent} aria-hidden="true">
+            {agent}
+          </small>
           {date && <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>}
         </button>
         <button

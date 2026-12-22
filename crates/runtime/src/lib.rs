@@ -9,7 +9,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use omuvo_codex_adapter::CodexAdapter;
+use omuvo_agent_core::{Action, Profile};
+use omuvo_codex_adapter::{CodexAdapter, default_profile};
 use omuvo_protocol::{
     Capability, Closed, ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id,
     Limits, Message, Method, NegotiationError, PositiveSafeInteger, Request, Response,
@@ -36,6 +37,18 @@ const CONTROL_METHODS: &[Method] = &[
     Method::InteractionRespond,
 ];
 type ConnectionID = Id;
+
+fn profile_supports_method(profile: &Profile, method: Method) -> bool {
+    match method {
+        Method::SessionList => profile.supports(Action::ListHistory),
+        Method::SessionSubscribe => profile.supports(Action::ReadHistory),
+        Method::SessionCreate => profile.supports(Action::CreateSession),
+        Method::TurnStart => profile.supports(Action::StartTurn),
+        Method::TurnStop => profile.supports(Action::StopTurn),
+        Method::InteractionRespond => profile.supports(Action::Respond),
+        Method::OperationGet | Method::SessionUnsubscribe => true,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -69,6 +82,7 @@ pub struct Runtime(Arc<Core>);
 
 struct Core {
     state: Mutex<State>,
+    profile: Profile,
     adapter: CodexAdapter,
     workspace: Workspace,
 }
@@ -85,13 +99,18 @@ impl Runtime {
         state_directory: &Path,
     ) -> std::result::Result<Self, StartupError> {
         let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
+        let profile = default_profile();
         let store = Store::open(state_directory)?;
+        store
+            .bind_profile(&profile)
+            .map_err(|_| StartupError::State)?;
         let state = State::new(store).map_err(|_| StartupError::State)?;
         let (adapter, mut events) = CodexAdapter::spawn(executable)
             .await
             .map_err(|_| StartupError::Adapter)?;
         let runtime = Self(Arc::new(Core {
             state: Mutex::new(state),
+            profile,
             adapter,
             workspace,
         }));
@@ -118,6 +137,15 @@ impl Runtime {
             }
         });
         Ok(runtime)
+    }
+
+    fn require_action(&self, profile_id: Option<&Id>, action: Action) -> Result<()> {
+        let profile = &self.0.profile;
+        if profile.accepts(profile_id) && profile.supports(action) {
+            Ok(())
+        } else {
+            Err(reason(ErrorReason::AgentCapabilityUnavailable))
+        }
     }
 
     pub fn connect(
@@ -156,6 +184,11 @@ impl Runtime {
                 Access::Control => CONTROL_METHODS,
                 Access::Observe => READ_METHODS,
             };
+            let allowed = allowed
+                .iter()
+                .copied()
+                .filter(|method| profile_supports_method(&self.0.profile, *method))
+                .collect::<Vec<_>>();
             let selected = negotiate_v1(
                 &params
                     .supported_versions
@@ -167,7 +200,7 @@ impl Runtime {
                     .iter()
                     .map(Id::as_str)
                     .collect::<Vec<_>>(),
-                allowed,
+                &allowed,
             )
             .map_err(|error| {
                 public_error(match error {
@@ -226,6 +259,7 @@ impl Runtime {
             Request::SessionSubscribe {
                 request_id, params, ..
             } => {
+                self.require_action(None, Action::ReadHistory)?;
                 if let Some(cursor) = params.cursor.as_ref() {
                     self.state()
                         .validate_cursor(peer, &params.session_id, cursor)?;
@@ -378,6 +412,21 @@ fn failure(request_id: Id, error: WireError) -> Message {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_can_send_in_a_loaded_session_without_resumption_support() {
+        let profile = Profile {
+            id: new_id(),
+            agent_kind: "fixture",
+            label: "Fixture",
+            actions: &[Action::CreateSession, Action::StartTurn],
+        };
+
+        assert!(profile_supports_method(&profile, Method::SessionCreate));
+        assert!(profile_supports_method(&profile, Method::TurnStart));
+        assert!(!profile_supports_method(&profile, Method::SessionSubscribe));
+        assert!(!profile.supports(Action::ResumeSession));
+    }
 
     #[test]
     fn workspace_replacement_fails_the_original_binding() {

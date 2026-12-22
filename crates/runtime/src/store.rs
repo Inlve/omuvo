@@ -5,6 +5,7 @@ use std::{
 };
 
 use chrono::{SecondsFormat, Utc};
+use omuvo_agent_core::Profile;
 use omuvo_protocol::{Id, OperationDetails, OperationReceipt, OperationStatus, UtcTimestamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -99,6 +100,32 @@ impl Store {
             [],
             |row| row.get(0),
         )
+    }
+
+    pub fn bind_profile(&self, profile: &Profile) -> rusqlite::Result<()> {
+        let identity = serde_json::to_string(&(profile.id.as_str(), profile.agent_kind))
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let legacy_identity = r#"["codex","codex"]"#;
+        self.db.execute(
+            "INSERT OR IGNORE INTO metadata
+             SELECT 'agent-profile', ?1
+             WHERE EXISTS (SELECT 1 FROM sessions) OR EXISTS (SELECT 1 FROM operations)",
+            [legacy_identity],
+        )?;
+        self.db.execute(
+            "INSERT OR IGNORE INTO metadata VALUES ('agent-profile', ?1)",
+            [&identity],
+        )?;
+        let current: String = self.db.query_row(
+            "SELECT value FROM metadata WHERE name='agent-profile'",
+            [],
+            |row| row.get(0),
+        )?;
+        if current == identity {
+            Ok(())
+        } else {
+            Err(rusqlite::Error::InvalidQuery)
+        }
     }
 
     pub fn session(&self, native: &str, assigned: Option<&Id>) -> rusqlite::Result<Id> {
@@ -369,6 +396,40 @@ fn secure_directory(path: &Path) -> Result<(), StartupError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unbound_history_retains_its_codex_identity() {
+        let path = std::env::temp_dir().join(format!("omuvo-profile-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        let session = store.session("prior-thread", None).unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let codex = omuvo_codex_adapter::default_profile();
+        let other_profile = Profile {
+            id: new_id(),
+            ..codex
+        };
+        assert!(store.bind_profile(&other_profile).is_err());
+        let codex = omuvo_codex_adapter::default_profile();
+        store.bind_profile(&codex).unwrap();
+        assert_eq!(store.session("prior-thread", None).unwrap(), session);
+        assert_eq!(
+            store.native(&session).unwrap().as_deref(),
+            Some("prior-thread")
+        );
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert!(store.bind_profile(&other_profile).is_err());
+        let other_kind = Profile {
+            agent_kind: "other",
+            ..codex
+        };
+        assert!(store.bind_profile(&other_kind).is_err());
+        drop(store);
+        fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn expired_receipts_compact_without_allowing_reuse() {

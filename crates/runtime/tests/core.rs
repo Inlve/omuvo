@@ -108,7 +108,7 @@ async fn connected(
     let (mut connection, mut events) = runtime.connect(principal, access).unwrap();
     let reply = call(&mut connection, &mut events, "hello", "Protocol.hello", json!({
         "supportedVersions": ["1"],
-        "requestedCapabilities": ["Operation.get", "Session.list", "Session.subscribe", "Turn.start", "Turn.stop", "Interaction.respond"],
+        "requestedCapabilities": ["Operation.get", "Session.list", "Session.subscribe", "Session.create", "Turn.start", "Turn.stop", "Interaction.respond"],
     }), None).await;
     assert!(matches!(reply, Response::Success(_)));
     (connection, events)
@@ -119,6 +119,30 @@ fn ok(reply: Response) -> ResponseResult {
         Response::Success(response) => response.result,
         Response::Error(error) => panic!("unexpected error {:?}", error.error),
     }
+}
+
+#[tokio::test]
+async fn session_create_rejects_an_unavailable_profile_before_native_dispatch() {
+    let sandbox = Sandbox::new();
+    let runtime = sandbox.runtime().await;
+    let (mut control, mut events) = connected(&runtime, "principal", Access::Control).await;
+    let Response::Error(error) = call(
+        &mut control,
+        &mut events,
+        "create",
+        "Session.create",
+        json!({ "profileId": "other-agent" }),
+        Some("create-unavailable"),
+    )
+    .await
+    else {
+        panic!("expected an unavailable profile to be rejected")
+    };
+    assert_eq!(
+        error.error.details.unwrap().reason,
+        ErrorReason::AgentCapabilityUnavailable
+    );
+    assert_eq!(sandbox.count("thread/start"), 0);
 }
 
 #[tokio::test]

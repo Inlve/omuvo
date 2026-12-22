@@ -8,7 +8,6 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { agentName } from './agent';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 const defaultLayout = {
@@ -44,6 +43,7 @@ export function useNarrowWorkbench(setOpen: (open: boolean) => void) {
 }
 
 export function Workbench({
+  agentName,
   open,
   setOpen,
   narrow,
@@ -55,6 +55,7 @@ export function Workbench({
   runtimeState,
   onRetry,
 }: {
+  agentName: string;
   open: boolean;
   setOpen: (open: boolean) => void;
   narrow: boolean;

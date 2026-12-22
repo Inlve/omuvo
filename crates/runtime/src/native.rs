@@ -3,14 +3,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, SecondsFormat};
+use omuvo_agent_core::{Action, NativeSession};
 use omuvo_codex_adapter::{
-    Error as NativeError, Event as NativeEvent, InteractionResponse as NativeResponse,
+    Error as NativeError, Event as NativeEvent, InteractionResponse as NativeResponse, field,
+    native_session, turn_status,
 };
 use omuvo_protocol::{
     Change, ClosureOutcome, Earlier, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
     SessionListParams, SessionListResult, SessionSummary, TextStatus, TimelineItem, Turn,
-    TurnStatus, UtcTimestamp, WireError,
+    TurnStatus, WireError,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -87,29 +88,23 @@ impl Runtime {
         };
         let mut state = self.state();
         if let Some(result) = &result {
-            for thread in result["data"]
-                .as_array()
-                .ok_or_else(|| reason(ErrorReason::AgentUnavailable))?
-                .iter()
-                .take(remaining)
-            {
-                let native =
-                    field(thread, "id").ok_or_else(|| reason(ErrorReason::AgentUnavailable))?;
-                let id = state.store.session(native, None).map_err(storage_error)?;
+            for native in &result.sessions {
+                let id = state
+                    .store
+                    .session(&native.id, None)
+                    .map_err(storage_error)?;
                 if sessions
                     .iter()
                     .any(|summary: &SessionSummary| summary.session_id == id)
                 {
                     continue;
                 }
-                sessions.push(summary(id, thread, archived));
+                sessions.push(self.summary(id, native, archived));
             }
         }
-        let native = result
-            .as_ref()
-            .and_then(|result| field(result, "nextCursor"))
-            .map(str::to_owned);
-        let next_cursor = (result.is_none() || native.is_some()).then(|| {
+        let fetched = result.is_some();
+        let native = result.and_then(|result| result.next_cursor);
+        let next_cursor = (!fetched || native.is_some()).then(|| {
             let cursor = new_id();
             if state.pages.len() == MAX_PAGES {
                 state.pages.pop_front();
@@ -136,6 +131,7 @@ impl Runtime {
                 session.last_access = Instant::now();
                 return Ok(());
             }
+            self.require_action(None, Action::ReadHistory)?;
             state
                 .store
                 .native(id)
@@ -153,11 +149,14 @@ impl Runtime {
             Err(error) => return Err(native_error(error)),
         };
         let thread = &result["thread"];
-        if field(thread, "id") != Some(native.as_str()) {
-            return Err(reason(ErrorReason::SessionMissing));
-        }
-        let workspace = field(thread, "cwd").and_then(|raw| self.bind_workspace(raw));
-        let mut session = Session::new(native, summary(id.clone(), thread, false), workspace);
+        let record = native_session(thread)
+            .filter(|record| record.id == native)
+            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let workspace = record
+            .directory
+            .as_deref()
+            .and_then(|path| self.bind_workspace(path));
+        let mut session = Session::new(native, self.summary(id.clone(), &record, false), workspace);
         let mut state = self.state();
         if state.sessions.contains_key(id) {
             return Ok(());
@@ -195,13 +194,29 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn bind_workspace(&self, raw: &str) -> Option<Workspace> {
+    pub(crate) fn bind_workspace(&self, path: &Path) -> Option<Workspace> {
         self.0.workspace.verify().ok()?;
-        let candidate = Workspace::pin(Path::new(raw))?;
+        let candidate = Workspace::pin(path)?;
         candidate
             .path
             .starts_with(&self.0.workspace.path)
             .then_some(candidate)
+    }
+
+    pub(crate) fn summary(&self, id: Id, native: &NativeSession, archived: bool) -> SessionSummary {
+        let profile = &self.0.profile;
+        let title = native.title.as_deref().unwrap_or(profile.label);
+        SessionSummary {
+            session_id: id,
+            profile_id: profile.id.clone(),
+            agent_kind: profile.agent_kind.into(),
+            title: cut(title, 384).into(),
+            archived,
+            created_at: native.created_at.clone(),
+            updated_at: native.updated_at.clone(),
+            workspace_id: None,
+            workspace_label: None,
+        }
     }
 
     pub(crate) async fn native_event(&self, event: NativeEvent) {
@@ -544,13 +559,8 @@ impl Runtime {
         for (id, native, release, unsubscribe) in releases {
             let runtime = self.clone();
             tokio::spawn(async move {
-                let already_unloaded = unsubscribe
-                    && runtime
-                        .0
-                        .adapter
-                        .release(&native)
-                        .await
-                        .is_ok_and(|result| result["status"] == "notLoaded");
+                let already_unloaded =
+                    unsubscribe && runtime.0.adapter.release(&native).await == Ok(true);
                 let released =
                     already_unloaded || runtime.0.adapter.is_loaded(&native).await == Ok(false);
                 let mut state = runtime.state();
@@ -724,28 +734,6 @@ fn trim_text(text: &mut String, bytes: usize, truncated: &mut bool) {
     }
 }
 
-pub(crate) fn summary(id: Id, thread: &Value, archived: bool) -> SessionSummary {
-    let title = field(thread, "name")
-        .or_else(|| field(thread, "preview"))
-        .unwrap_or("Codex");
-    SessionSummary {
-        session_id: id,
-        profile_id: Id::new("codex").expect("nonempty profile"),
-        agent_kind: "codex".into(),
-        title: cut(title, 384).into(),
-        archived,
-        created_at: timestamp(thread.get("createdAt")),
-        updated_at: timestamp(thread.get("updatedAt")),
-        workspace_id: None,
-        workspace_label: None,
-    }
-}
-
-fn timestamp(value: Option<&Value>) -> Option<UtcTimestamp> {
-    let date = DateTime::from_timestamp(value?.as_i64()?, 0)?;
-    UtcTimestamp::new(date.to_rfc3339_opts(SecondsFormat::Millis, true)).ok()
-}
-
 fn derived_id(session: &Id, domain: &str, native: &str) -> Id {
     let mut digest = Sha256::new();
     digest.update(session.as_str().as_bytes());
@@ -758,25 +746,11 @@ fn cut(value: &str, bytes: usize) -> &str {
     &value[..value.floor_char_boundary(bytes.min(value.len()))]
 }
 
-pub(crate) fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
-    value.get(name)?.as_str().filter(|value| !value.is_empty())
-}
-
 fn matches_native_turn(turn: &crate::state::ActiveTurn, value: &Value) -> bool {
     turn.native
         .as_deref()
         .zip(field(value, "turnId"))
         .is_some_and(|(active, received)| active == received)
-}
-
-pub(crate) fn turn_status(turn: &Value) -> Option<TurnStatus> {
-    Some(match field(turn, "status")? {
-        "inProgress" => TurnStatus::Running,
-        "completed" => TurnStatus::Completed,
-        "interrupted" => TurnStatus::Stopped,
-        "failed" => TurnStatus::Failed,
-        _ => TurnStatus::Unknown,
-    })
 }
 
 pub(crate) fn is_terminal(status: TurnStatus) -> bool {

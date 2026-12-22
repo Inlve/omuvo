@@ -10,6 +10,7 @@ axum = { version = "0.8", features = ["http1", "ws"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
 hmac = "0.12"
+omuvo-agent-core.workspace = true
 omuvo-codex-adapter.workspace = true
 omuvo-protocol.workspace = true
 rusqlite = { version = "0.37", features = ["bundled"] }

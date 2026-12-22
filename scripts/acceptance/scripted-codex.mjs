@@ -84,7 +84,9 @@ input.on('line', (line) => {
         threadId,
         turnId: turn.id,
         itemId,
-        delta: `Fixture turn ${turnCount}`,
+        delta:
+          `Fixture turn ${turnCount}` +
+          (text === 'approval' ? '\n\n```js\nconst fixtureValue = 42;\n```' : ''),
       });
       reply({ turn });
       if (text === 'approval') {
