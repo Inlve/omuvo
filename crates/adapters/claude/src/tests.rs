@@ -59,6 +59,14 @@ impl Fixture {
         fs::write(&path, contents).unwrap();
         path
     }
+
+    fn process_ids(&self, filename: &str) -> Vec<u32> {
+        fs::read_to_string(self.config.join(filename))
+            .unwrap()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
 }
 
 impl Drop for Fixture {
@@ -87,6 +95,21 @@ async fn event(events: &mut mpsc::Receiver<Event>) -> Event {
 
 fn turn_id() -> Id {
     Id::new(Uuid::new_v4().to_string()).unwrap()
+}
+
+async fn completed(events: &mut mpsc::Receiver<Event>, id: &Id, expected: &str) {
+    assert!(
+        matches!(event(events).await, Event::Started { turn, .. } if turn.public_hint.as_ref() == Some(id))
+    );
+    assert!(
+        matches!(event(events).await, Event::Item { turn, .. } if turn.public_hint.as_ref() == Some(id))
+    );
+    assert!(
+        matches!(event(events).await, Event::Text { turn, text, .. } if turn.public_hint.as_ref() == Some(id) && text == expected)
+    );
+    assert!(
+        matches!(event(events).await, Event::Finished { turn, status: TurnStatus::Completed, .. } if turn.public_hint.as_ref() == Some(id))
+    );
 }
 
 #[tokio::test]
@@ -128,6 +151,24 @@ async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
         TimelineItem::Assistant { text, .. } if text == "new turn"
     ));
     assert_eq!(history.turns[0].status, TurnStatus::Completed);
+    let running = fixture.process_ids("fixture-pids");
+    assert_eq!(running.len(), 1);
+    assert!(adapter.is_loaded(&session.id).await.unwrap());
+
+    let second = turn_id();
+    adapter
+        .start_turn(&session.id, &second, "late", &fixture.workspace)
+        .await
+        .unwrap();
+    completed(&mut events, &second, "reused turn").await;
+    assert_eq!(fixture.process_ids("fixture-pids"), running);
+    assert_eq!(
+        adapter.interrupt(&session.id, turn.as_str()).await,
+        Err(Error::Missing)
+    );
+    assert!(adapter.release(&session.id).await.unwrap());
+    assert!(!adapter.is_loaded(&session.id).await.unwrap());
+    assert_eq!(fixture.process_ids("fixture-exits"), running);
     drop(adapter);
 
     let (adapter, mut events) = fixture.open().await;
@@ -135,7 +176,7 @@ async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
     assert_eq!(list.sessions[0].id, session.id);
     assert!(list.next_cursor.is_none());
     let restored = adapter.read(&session.id).await.unwrap();
-    assert_eq!(restored.turns.len(), 1);
+    assert_eq!(restored.turns.len(), 2);
     assert_eq!(restored.turns[0].items.len(), 2);
     assert!(matches!(
         &restored.turns[0].items[1].projection,
@@ -158,7 +199,11 @@ async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
         Event::Finished { session_id, turn: identity, status: TurnStatus::Completed }
             if session_id == session.id && identity.public_hint == Some(turn)
     ));
-    assert_eq!(adapter.read(&session.id).await.unwrap().turns.len(), 2);
+    assert_eq!(adapter.read(&session.id).await.unwrap().turns.len(), 3);
+    let all = fixture.process_ids("fixture-pids");
+    assert_eq!(all.len(), 2);
+    assert_ne!(all[0], all[1]);
+    assert!(adapter.release(&session.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -238,6 +283,7 @@ async fn stop_is_scoped_to_the_active_native_turn() {
         .await
         .unwrap();
     assert!(matches!(event(&mut events).await, Event::Started { .. }));
+    assert!(!adapter.release(&session.id).await.unwrap());
     assert!(matches!(
         adapter
             .start_turn(&session.id, &turn_id(), "duplicate", &fixture.workspace)
@@ -259,6 +305,16 @@ async fn stop_is_scoped_to_the_active_native_turn() {
         }
     ));
     assert!(!adapter.is_loaded(&session.id).await.unwrap());
+    let replacement = turn_id();
+    adapter
+        .start_turn(&session.id, &replacement, "continue", &fixture.workspace)
+        .await
+        .unwrap();
+    completed(&mut events, &replacement, "resumed turn").await;
+    let pids = fixture.process_ids("fixture-pids");
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1]);
+    assert!(adapter.release(&session.id).await.unwrap());
 }
 
 #[tokio::test]
@@ -269,6 +325,7 @@ async fn unknown_and_early_rejected_launches_are_unconfirmed() {
         ("reject", TurnStatus::Failed),
         ("wrong-id", TurnStatus::Unknown),
         ("oversized-frame", TurnStatus::Unknown),
+        ("no-terminal", TurnStatus::Unknown),
     ] {
         let session = adapter.create(&fixture.workspace).await.unwrap().unwrap();
         let turn = turn_id();
@@ -281,5 +338,7 @@ async fn unknown_and_early_rejected_launches_are_unconfirmed() {
             Event::Unconfirmed { session_id, turn: identity, status }
                 if session_id == session.id && identity.public_hint == Some(turn) && status == expected
         ));
+        assert!(!adapter.is_loaded(&session.id).await.unwrap());
     }
+    assert_eq!(fixture.process_ids("fixture-pids").len(), 4);
 }

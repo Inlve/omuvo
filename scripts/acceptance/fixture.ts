@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
-import { installClaudeFixture } from './claude-model.ts';
+import { installClaudeFixture, installClaudePidWrapper } from './claude-model.ts';
 
 const proxy = 'http://127.0.0.1:1';
 const workspace = fileURLToPath(new URL('../../', import.meta.url));
@@ -198,6 +198,7 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     await installScriptedCodex(executable, workingDirectory, journal);
   }
   const claudeHome = join(home, '.claude');
+  const claudePids = join(root, 'claude-pids');
   const args = [
     '--workspace',
     workingDirectory,
@@ -208,9 +209,11 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   ];
   if (mode === 'claude') {
     await mkdir(claudeHome);
+    const wrapper = join(root, 'tracked-claude');
+    await installClaudePidWrapper(wrapper);
     const countRequests = await installClaudeFixture(claudeHome, cleanup);
     context.after(() => context.diagnostic('Local Claude fixture requests: ' + countRequests()));
-    args.push('--claude', process.env.OMUVO_TEST_CLAUDE ?? 'claude');
+    args.push('--claude', wrapper);
   }
   async function boot() {
     const started = await startRustRuntime({
@@ -220,8 +223,11 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
           ? {
               ...env,
               CLAUDE_CONFIG_DIR: claudeHome,
+              DISABLE_NONESSENTIAL_TRAFFIC: '1',
               MAX_THINKING_TOKENS: '0',
               CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1024',
+              OMUVO_TEST_CLAUDE_REAL: process.env.OMUVO_TEST_CLAUDE ?? 'claude',
+              OMUVO_TEST_CLAUDE_PIDS: claudePids,
             }
           : env,
       args,
@@ -284,6 +290,7 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   return {
     runtime,
     claudeHome,
+    claudePids,
     restart: async () => {
       await desktop.stop();
       await runtime.stop();

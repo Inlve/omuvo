@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
 import { bootstrap, open, ready } from './fixture.ts';
 
@@ -31,16 +32,39 @@ async function transcript(home: string) {
   return join(directory, files[0]);
 }
 
+async function printPids(journal: string) {
+  const entries = (await readFile(journal, 'utf8')).trim().split('\n');
+  assert.ok(entries.every((entry) => /^[1-9][0-9]*$/u.test(entry)));
+  return entries.map(Number);
+}
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+async function waitForExit(pid: number) {
+  const deadline = Date.now() + 5_000;
+  while (alive(pid) && Date.now() < deadline) await delay(25);
+  assert.equal(alive(pid), false, 'Runtime shutdown must leave no Claude print process');
+}
+
 test(
-  'native Claude history survives client changes and a Runtime restart alongside Codex',
-  { timeout: 165_000, skip: process.platform === 'win32' },
+  'Claude reuses its native process before restart and resumes its history afterward',
+  { timeout: 230_000, skip: process.platform === 'win32' },
   async (context) => {
-    const { chromePage, desktopPage, restart, journal, claudeHome } = await bootstrap(
+    const { chromePage, desktopPage, restart, journal, claudeHome, claudePids } = await bootstrap(
       context,
       'claude',
     );
     const firstPrompt = '分析意图：请帮我总结文档。';
     const secondPrompt = '分析意图：我想知道时间。';
+    const thirdPrompt = '分析意图：我想整理旅行计划。';
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
     await picker.waitFor();
     assert.equal(await picker.inputValue(), 'codex');
@@ -49,13 +73,23 @@ test(
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
     assert.ok(publicId);
     const original = await transcript(claudeHome);
+    const [firstPid, ...otherPids] = await printPids(claudePids);
+    assert.deepEqual(otherPids, []);
+    assert.equal(alive(firstPid), true);
     await desktopPage.reload();
     await ready(desktopPage);
     await desktopPage.getByRole('article', { name: 'Claude Code' }).waitFor();
+    await desktopPage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
+    assert.equal(new URL(desktopPage.url()).searchParams.get('session'), publicId);
+    await send(desktopPage, secondPrompt, 2);
+    assert.deepEqual(await printPids(claudePids), [firstPid]);
+    assert.equal(alive(firstPid), true);
+    assert.equal(await transcript(claudeHome), original);
     await desktopPage.getByRole('button', { name: 'Existing history', exact: true }).click();
     await desktopPage.locator('.composer .provider').filter({ hasText: 'Codex' }).waitFor();
 
     const next = await restart();
+    await waitForExit(firstPid);
     let deltas = 0;
     chromePage.on('websocket', (socket) => {
       socket.on('framereceived', ({ payload }) => {
@@ -65,21 +99,36 @@ test(
     await open(chromePage, next.ready.controlUrls[0]);
     const row = chromePage.locator('.organization-row').filter({ hasText: firstPrompt });
     await row.getByRole('button').first().click();
-    await chromePage.getByRole('article', { name: 'Claude Code' }).waitFor();
-    await chromePage
-      .getByRole('article', { name: '你' })
-      .getByText(firstPrompt, { exact: true })
-      .waitFor();
+    await chromePage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
+    for (const prompt of [firstPrompt, secondPrompt]) {
+      await chromePage
+        .getByRole('article', { name: '你' })
+        .getByText(prompt, { exact: true })
+        .waitFor();
+    }
     assert.equal(new URL(chromePage.url()).searchParams.get('session'), publicId);
-    await send(chromePage, secondPrompt, 2);
+    await send(chromePage, thirdPrompt, 3);
     assert.ok(deltas > 0, 'Claude text must stream through the shared client');
+    const respawned = await printPids(claudePids);
+    assert.equal(respawned.length, 2);
+    assert.equal(respawned[0], firstPid);
+    const nextPid = respawned[1];
+    assert.notEqual(nextPid, firstPid);
+    assert.equal(alive(nextPid), true);
     assert.equal(await transcript(claudeHome), original);
-    assert.equal(await chromePage.getByRole('article', { name: '你', exact: true }).count(), 2);
+    assert.equal(await chromePage.getByRole('article', { name: '你', exact: true }).count(), 3);
     const history = await readFile(original, 'utf8');
-    for (const prompt of [firstPrompt, secondPrompt]) assert.ok(history.includes(prompt));
+    let previous = -1;
+    for (const prompt of [firstPrompt, secondPrompt, thirdPrompt]) {
+      const offset = history.indexOf(prompt);
+      assert.ok(offset > previous, 'Expected all three prompts in native transcript order');
+      previous = offset;
+    }
     assert.doesNotMatch(
       await readFile(journal, 'utf8'),
       /thread\/start|turn\/start|thread\/resume/u,
     );
+    await next.stop();
+    await waitForExit(nextPid);
   },
 );

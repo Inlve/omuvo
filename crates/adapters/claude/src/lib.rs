@@ -5,7 +5,7 @@ mod stream;
 mod tests;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,10 +16,12 @@ use omuvo_agent_core::{
     StartOutcome, TurnIdentity,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 const MAX_ACTIVE: usize = 8;
+const MAX_PROCESSES: usize = 16;
+const MAX_PROCESS_TURNS: usize = 32;
 const MAX_RESERVED: usize = 128;
 
 pub fn default_profile() -> Profile {
@@ -51,7 +53,16 @@ struct Inner {
 #[derive(Default)]
 struct Sessions {
     reserved: HashMap<Uuid, PathBuf>,
-    active: HashMap<Uuid, Active>,
+    processes: HashMap<Uuid, Process>,
+}
+
+struct Process {
+    cwd: PathBuf,
+    turns: mpsc::Sender<stream::Turn>,
+    shutdown: Option<oneshot::Sender<()>>,
+    closed: watch::Receiver<bool>,
+    active: Option<Active>,
+    dispatched: HashSet<Uuid>,
 }
 
 struct Active {
@@ -182,7 +193,13 @@ impl ClaudeAdapter {
             .await
             .map_err(|_| Error::Unavailable)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.active.contains_key(&session) || state.active.len() >= MAX_ACTIVE {
+        if state
+            .processes
+            .values()
+            .filter(|process| process.active.is_some())
+            .count()
+            >= MAX_ACTIVE
+        {
             return Err(Error::Busy);
         }
         let (cwd, resumed) = match existing {
@@ -201,53 +218,125 @@ impl ClaudeAdapter {
         if cwd != expected_cwd {
             return Err(Error::InvalidRequest);
         }
-        let child = stream::launch(
+        if !state.processes.contains_key(&session) {
+            if state.processes.len() >= MAX_PROCESSES {
+                return Err(Error::Busy);
+            }
+            let process = self.launch_process(session, cwd.clone(), resumed)?;
+            state.processes.insert(session, process);
+        }
+        let process = state
+            .processes
+            .get_mut(&session)
+            .ok_or(Error::Unavailable)?;
+        if process.cwd != cwd || process.dispatched.contains(&turn) {
+            return Err(Error::InvalidRequest);
+        }
+        if process.active.is_some() || process.shutdown.is_none() {
+            return Err(Error::Busy);
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        process
+            .turns
+            .try_send(stream::Turn {
+                id: turn,
+                text: text.into(),
+                cancelled,
+            })
+            .map_err(|_| Error::Unavailable)?;
+        process.dispatched.insert(turn);
+        process.active = Some(Active {
+            turn,
+            cancel: Some(cancel),
+        });
+        Ok(StartOutcome::Dispatched {
+            turn: turn_identity(turn),
+        })
+    }
+
+    fn launch_process(&self, session: Uuid, cwd: PathBuf, resumed: bool) -> Result<Process, Error> {
+        let mut connection = stream::launch(
             &self.0.executable,
             &cwd,
             &self.0.history.config,
             session,
             resumed,
         )?;
-        let (cancel, cancelled) = oneshot::channel();
-        state.active.insert(
-            session,
-            Active {
-                turn,
-                cancel: Some(cancel),
-            },
-        );
+        let (turns, mut queue) = mpsc::channel(1);
+        let (shutdown, mut stopped) = oneshot::channel();
+        let (closed, observed) = watch::channel(false);
         let events = self.0.events.clone();
         let adapter = Arc::downgrade(&self.0);
-        let text = text.to_owned();
-        let identity = turn_identity(turn);
-        let dispatched = identity.clone();
         tokio::spawn(async move {
-            let (status, confirmed) =
-                stream::drive(child, &text, session, turn, &events, cancelled).await;
+            let mut final_turn = None;
+            let mut graceful = true;
+            for index in 0..MAX_PROCESS_TURNS {
+                let Some(turn) = connection
+                    .next_turn(&mut queue, &mut stopped, &events)
+                    .await
+                else {
+                    break;
+                };
+                let id = turn.id;
+                let (status, confirmed) = connection.drive(session, turn, &events).await;
+                if status != TurnStatus::Completed || index + 1 == MAX_PROCESS_TURNS {
+                    graceful = status == TurnStatus::Completed;
+                    final_turn = Some((id, status, confirmed));
+                    break;
+                }
+                if let Some(adapter) = adapter.upgrade()
+                    && let Ok(mut state) = adapter.sessions.lock()
+                {
+                    state.reserved.remove(&session);
+                    if let Some(process) = state.processes.get_mut(&session) {
+                        process.active = None;
+                    }
+                }
+                if events
+                    .send(terminal_event(session, id, status, confirmed))
+                    .await
+                    .is_err()
+                {
+                    graceful = false;
+                    break;
+                }
+            }
+            queue.close();
+            let reaped = connection.close(graceful).await;
+            let terminal = final_turn.or_else(|| {
+                queue
+                    .try_recv()
+                    .ok()
+                    .map(|turn| (turn.id, TurnStatus::Unknown, false))
+            });
             if let Some(adapter) = adapter.upgrade()
                 && let Ok(mut state) = adapter.sessions.lock()
             {
-                if confirmed || status == TurnStatus::Unknown {
+                if terminal.is_some_and(|(_, status, confirmed)| {
+                    confirmed || status == TurnStatus::Unknown
+                }) {
                     state.reserved.remove(&session);
                 }
-                state.active.remove(&session);
+                if reaped {
+                    state.processes.remove(&session);
+                }
             }
-            let event = if confirmed {
-                Event::Finished {
-                    session_id: session.to_string(),
-                    turn: identity,
-                    status,
-                }
-            } else {
-                Event::Unconfirmed {
-                    session_id: session.to_string(),
-                    turn: identity,
-                    status,
-                }
-            };
-            let _ = events.send(event).await;
+            closed.send_replace(reaped);
+            drop(closed);
+            if let Some((id, status, confirmed)) = terminal {
+                let _ = events
+                    .send(terminal_event(session, id, status, confirmed))
+                    .await;
+            }
         });
-        Ok(StartOutcome::Dispatched { turn: dispatched })
+        Ok(Process {
+            cwd,
+            turns,
+            shutdown: Some(shutdown),
+            closed: observed,
+            active: None,
+            dispatched: HashSet::new(),
+        })
     }
 
     pub async fn interrupt(&self, id: &str, turn_id: &str) -> Result<(), Error> {
@@ -255,8 +344,9 @@ impl ClaudeAdapter {
         let turn = parse_id(turn_id)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
         let active = state
-            .active
+            .processes
             .get_mut(&session)
+            .and_then(|process| process.active.as_mut())
             .filter(|active| active.turn == turn)
             .ok_or(Error::Missing)?;
         if let Some(cancel) = active.cancel.take() {
@@ -267,12 +357,20 @@ impl ClaudeAdapter {
 
     pub async fn release(&self, id: &str) -> Result<bool, Error> {
         let session = parse_id(id)?;
-        let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.active.contains_key(&session) {
-            return Ok(false);
-        }
-        state.reserved.remove(&session);
-        Ok(true)
+        let mut closed = {
+            let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
+            let Some(process) = state.processes.get_mut(&session) else {
+                return Ok(true);
+            };
+            if process.active.is_some() {
+                return Ok(false);
+            }
+            if let Some(shutdown) = process.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            process.closed.clone()
+        };
+        Ok(closed.wait_for(|reaped| *reaped).await.is_ok())
     }
 
     pub async fn is_loaded(&self, id: &str) -> Result<bool, Error> {
@@ -282,8 +380,26 @@ impl ClaudeAdapter {
             .sessions
             .lock()
             .map_err(|_| Error::Unavailable)?
-            .active
+            .processes
             .contains_key(&session))
+    }
+}
+
+fn terminal_event(session: Uuid, turn: Uuid, status: TurnStatus, confirmed: bool) -> Event {
+    let session_id = session.to_string();
+    let turn = turn_identity(turn);
+    if confirmed {
+        Event::Finished {
+            session_id,
+            turn,
+            status,
+        }
+    } else {
+        Event::Unconfirmed {
+            session_id,
+            turn,
+            status,
+        }
     }
 }
 
