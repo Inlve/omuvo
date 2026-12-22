@@ -4,6 +4,6 @@
 
 This crate defines Rust protocol types and shared rules for cross-language transport. Service behavior follows the [v1 core contract](../../packages/contracts/v1/core.en.md).
 
-It currently covers draft v1 method names and capability selection. The negotiated methods are limited to the intersection of those requested by the client and those implemented by the server. Write methods require `Operation.get` to be selected too. Versions and method names are case-sensitive. Planned work includes raw JSON validation, authenticated connection context, DTOs, and generation for TypeScript and JSON Schema.
+The crate provides v1 wire types, capability selection, and strict decoding with `decode_message`. Pass the original UTF-8 bytes so the decoder can reject duplicate keys, enforce message and nesting limits, and check positional arrays before the message reaches dispatch. The Runtime owns authentication, authorization, request/response correlation, and session state transitions.
 
-Unit tests cover incompatible versions, duplicate requests, unknown methods, missing operation status queries, and empty implementations. See the [development guide](../../docs/development.md) for the test command.
+From the repository root, run `cargo run --locked -p omuvo-protocol --bin generate` to regenerate the TypeScript declarations and JSON Schema. Add `-- --check` to detect drift without writing files. The JSON Schema describes parsed values, while the byte decoders also enforce JSON representation and semantic rules such as calendar validity. See the [development guide](../../docs/development.md) for the shared fixture checks.

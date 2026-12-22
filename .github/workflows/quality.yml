@@ -75,6 +75,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           pnpm test:tooling
+          pnpm --filter @omuvo/protocol test
           pnpm --filter @omuvo/ui test
           cargo test --workspace --locked
       - name: Check release and prepare Web assets

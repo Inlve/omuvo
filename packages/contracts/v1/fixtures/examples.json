@@ -1,0 +1,218 @@
+[
+  {
+    "name": "core-1-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-1\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Turn.stop\",\"Operation.get\"]}}"
+  },
+  {
+    "name": "core-1-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-1\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.stop\",\"Operation.get\"],\"limits\":{\"maxControlMessageBytes\":65536}}}"
+  },
+  {
+    "name": "core-2-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-no-query\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Turn.stop\"]}}"
+  },
+  {
+    "name": "core-2-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-no-query\",\"result\":{\"version\":\"1\",\"capabilities\":[],\"limits\":{\"maxControlMessageBytes\":65536}}}"
+  },
+  {
+    "name": "core-2-3",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-stop-unavailable\",\"method\":\"Turn.stop\",\"operationId\":\"op-unavailable\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-a\"}}"
+  },
+  {
+    "name": "core-2-4",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-stop-unavailable\",\"error\":{\"code\":\"unsupported_method\"}}"
+  },
+  {
+    "name": "core-3-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-unsupported\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"2\"],\"requestedCapabilities\":[]}}"
+  },
+  {
+    "name": "core-3-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-unsupported\",\"error\":{\"code\":\"incompatible_version\"}}"
+  },
+  {
+    "name": "core-4-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-stop\",\"method\":\"Turn.stop\",\"operationId\":\"op-1\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-a\"}}"
+  },
+  {
+    "name": "core-4-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-stop\",\"result\":{\"operationId\":\"op-1\",\"status\":\"accepted\",\"queryUntil\":\"2026-12-22T18:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-a\"}}}"
+  },
+  {
+    "name": "core-5-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-2\",\"method\":\"Operation.get\",\"params\":{\"operationId\":\"op-1\"}}"
+  },
+  {
+    "name": "core-5-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-2\",\"result\":{\"operationId\":\"op-1\",\"status\":\"outcomeUnknown\",\"queryUntil\":\"2026-12-22T18:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-a\"}}}"
+  },
+  {
+    "name": "core-6-1",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-3\",\"method\":\"Operation.get\",\"operationId\":\"op-1\",\"params\":{}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "core-6-2",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-3\",\"error\":{\"code\":\"invalid_request\"}}"
+  },
+  {
+    "name": "sessions-1-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-1\",\"method\":\"Session.subscribe\",\"params\":{\"sessionId\":\"session-a\"}}"
+  },
+  {
+    "name": "sessions-2-1",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"request-1\",\"result\":{\"subscriptionId\":\"subscription-1\",\"epoch\":\"epoch-a\",\"seq\":\"31\",\"cursor\":\"cursor-31\",\"view\":{\"kind\":\"snapshot\",\"snapshot\":{\"session\":{\"sessionId\":\"session-a\",\"profileId\":\"profile-a\",\"agentKind\":\"codex\",\"title\":\"实验会话\",\"archived\":false},\"revision\":\"revision-a\",\"turn\":{\"turnId\":\"turn-2\",\"status\":\"running\"},\"interactions\":[],\"timeline\":{\"earlier\":\"none\",\"items\":[{\"itemId\":\"item-7\",\"turnId\":\"turn-2\",\"kind\":\"assistant\",\"status\":\"streaming\",\"truncated\":false,\"text\":\"验证结果\"}]}}}}}"
+  },
+  {
+    "name": "sessions-3-1",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"subscription-1\",\"epoch\":\"epoch-a\",\"seq\":\"32\",\"cursor\":\"cursor-32\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"item_text_appended\",\"itemId\":\"item-7\",\"text\":\"已就绪。\",\"truncated\":false}]}}"
+  },
+  {
+    "name": "sessions-4-1",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"subscription-1\",\"epoch\":\"epoch-a\",\"seq\":\"33\",\"cursor\":\"cursor-33\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"interaction_opened\",\"interaction\":{\"kind\":\"approval\",\"interactionId\":\"interaction-4\",\"turnId\":\"turn-2\",\"title\":\"允许执行本次命令？\",\"allowedDecisions\":[\"acceptOnce\",\"decline\",\"cancel\"]}}]}}"
+  },
+  {
+    "name": "sessions-5-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-2\",\"method\":\"Interaction.respond\",\"operationId\":\"operation-1\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\",\"interactionId\":\"interaction-4\",\"response\":{\"kind\":\"approval\",\"decision\":\"decline\"}}}"
+  },
+  {
+    "name": "sessions-6-1",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"request-2\",\"result\":{\"operationId\":\"operation-1\",\"status\":\"accepted\",\"queryUntil\":\"2026-12-22T18:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\",\"interactionId\":\"interaction-4\"}}}"
+  },
+  {
+    "name": "sessions-7-1",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"subscription-1\",\"epoch\":\"epoch-a\",\"seq\":\"34\",\"cursor\":\"cursor-34\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"interaction_closed\",\"interactionId\":\"interaction-4\",\"outcome\":\"responded\",\"operationId\":\"operation-1\"}]}}"
+  },
+  {
+    "name": "sessions-8-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-3\",\"method\":\"Turn.stop\",\"operationId\":\"operation-2\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\"}}"
+  },
+  {
+    "name": "sessions-9-1",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"request-3\",\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"stale_turn\"}}}"
+  },
+  {
+    "name": "acceptance-1-1",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-a-start\",\"method\":\"Turn.start\",\"operationId\":\"op-a-start\",\"params\":{\"sessionId\":\"session-a\",\"expectedRevision\":\"rev-1\",\"text\":\"运行合成任务\"}}"
+  },
+  {
+    "name": "acceptance-1-2",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-start\",\"method\":\"Turn.start\",\"operationId\":\"op-b-start\",\"params\":{\"sessionId\":\"session-a\",\"expectedRevision\":\"rev-1\",\"text\":\"乙的草稿\"}}"
+  },
+  {
+    "name": "acceptance-1-3",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-a-start\",\"result\":{\"operationId\":\"op-a-start\",\"status\":\"accepted\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\"}}}"
+  },
+  {
+    "name": "acceptance-1-4",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-start\",\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"stale_revision\"}}}"
+  },
+  {
+    "name": "acceptance-1-5",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub-b1\",\"epoch\":\"epoch-a\",\"seq\":\"32\",\"cursor\":\"cursor-32\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"turn_set\",\"turn\":{\"turnId\":\"turn-1\",\"status\":\"running\"},\"revision\":\"rev-2\"},{\"kind\":\"interaction_opened\",\"interaction\":{\"interactionId\":\"approval-1\",\"turnId\":\"turn-1\",\"kind\":\"approval\",\"title\":\"批准合成动作\",\"allowedDecisions\":[\"acceptOnce\",\"decline\"]}}]}}"
+  },
+  {
+    "name": "acceptance-1-6",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-a-choose\",\"method\":\"Interaction.respond\",\"operationId\":\"op-a-choose\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\",\"interactionId\":\"approval-1\",\"response\":{\"kind\":\"approval\",\"decision\":\"acceptOnce\"}}}"
+  },
+  {
+    "name": "acceptance-1-7",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-choose\",\"method\":\"Interaction.respond\",\"operationId\":\"op-b-choose\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\",\"interactionId\":\"approval-1\",\"response\":{\"kind\":\"approval\",\"decision\":\"decline\"}}}"
+  },
+  {
+    "name": "acceptance-1-8",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-a-choose\",\"result\":{\"operationId\":\"op-a-choose\",\"status\":\"succeeded\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\",\"interactionId\":\"approval-1\"}}}"
+  },
+  {
+    "name": "acceptance-1-9",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-choose\",\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"interaction_closed\"}}}"
+  },
+  {
+    "name": "acceptance-1-10",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-resume\",\"method\":\"Session.subscribe\",\"params\":{\"sessionId\":\"session-a\",\"cursor\":\"cursor-32\"}}"
+  },
+  {
+    "name": "acceptance-1-11",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-resume\",\"result\":{\"subscriptionId\":\"sub-b2\",\"epoch\":\"epoch-a\",\"seq\":\"32\",\"cursor\":\"cursor-32\",\"view\":{\"kind\":\"resume\"}}}"
+  },
+  {
+    "name": "acceptance-1-12",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub-b2\",\"epoch\":\"epoch-a\",\"seq\":\"33\",\"cursor\":\"cursor-33\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"interaction_closed\",\"interactionId\":\"approval-1\",\"outcome\":\"responded\",\"operationId\":\"op-a-choose\"}]}}"
+  },
+  {
+    "name": "acceptance-1-13",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-query\",\"method\":\"Operation.get\",\"params\":{\"operationId\":\"op-a-choose\"}}"
+  },
+  {
+    "name": "acceptance-1-14",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-query\",\"result\":{\"operationId\":\"op-a-choose\",\"status\":\"succeeded\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\",\"interactionId\":\"approval-1\"}}}"
+  },
+  {
+    "name": "acceptance-1-15",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub-b2\",\"epoch\":\"epoch-a\",\"seq\":\"34\",\"cursor\":\"cursor-34\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"turn_set\",\"turn\":{\"turnId\":\"turn-1\",\"status\":\"completed\"},\"revision\":\"rev-3\"}]}}"
+  },
+  {
+    "name": "acceptance-1-16",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-next\",\"method\":\"Turn.start\",\"operationId\":\"op-b-next\",\"params\":{\"sessionId\":\"session-a\",\"expectedRevision\":\"rev-3\",\"text\":\"启动第二轮合成任务\"}}"
+  },
+  {
+    "name": "acceptance-1-17",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-next\",\"result\":{\"operationId\":\"op-b-next\",\"status\":\"accepted\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\"}}}"
+  },
+  {
+    "name": "acceptance-1-18",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub-b2\",\"epoch\":\"epoch-a\",\"seq\":\"35\",\"cursor\":\"cursor-35\",\"data\":{\"sessionId\":\"session-a\",\"changes\":[{\"kind\":\"turn_set\",\"turn\":{\"turnId\":\"turn-2\",\"status\":\"starting\"},\"revision\":\"rev-4\"}]}}"
+  },
+  {
+    "name": "acceptance-1-19",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"req-b-old-stop\",\"method\":\"Turn.stop\",\"operationId\":\"op-b-old-stop\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-1\"}}"
+  },
+  {
+    "name": "acceptance-1-20",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req-b-old-stop\",\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"stale_turn\"}}}"
+  }
+]

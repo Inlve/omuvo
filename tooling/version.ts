@@ -49,9 +49,13 @@ function check() {
     if (manifest(file).version !== version) throw new Error(`Version mismatch in ${file}`);
   }
   const metadata = JSON.parse(
-    execFileSync('cargo', ['metadata', '--locked', '--offline', '--format-version', '1'], {
-      encoding: 'utf8',
-    }),
+    execFileSync(
+      'cargo',
+      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1'],
+      {
+        encoding: 'utf8',
+      },
+    ),
   ) as {
     packages: { id: string; name: string; version: string }[];
     workspace_members: string[];

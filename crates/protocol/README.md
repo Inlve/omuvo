@@ -4,6 +4,6 @@
 
 此 crate 定义跨语言传输所需的 Rust 协议类型和公共规则。服务行为以 [v1 公共契约](../../packages/contracts/v1/core.md)为准。
 
-当前范围覆盖草案 v1 的方法名称和能力集合选择。客户端请求和服务端实现的交集才可被选中，写操作要求同时选中 `Operation.get`。版本与方法名区分大小写。下一批补齐原始 JSON 校验、鉴权连接上下文、DTO 与 TypeScript、JSON Schema 生成。
+此 crate 提供 v1 传输类型、能力协商和严格解码入口 `decode_message`。解码需传入原始 UTF-8 字节，以便在消息分派前拒绝重复键和位置数组，并检查消息大小和嵌套深度。认证、授权、请求响应关联和会话状态转换由运行层负责。
 
-单元测试覆盖不兼容版本、重复请求、未知方法、缺少回执查询与空实现。测试命令见[开发指南](../../docs/development.md)。
+在仓库根目录执行 `cargo run --locked -p omuvo-protocol --bin generate` 可重新生成 TypeScript 声明和 JSON Schema。追加 `-- --check` 可在不写入文件的情况下检测生成漂移。JSON Schema 描述解析后的值，字节解码器还会校验 JSON 表示和日期合法性等语义规则。共享样例的检查命令见[开发指南](../../docs/development.md)。

@@ -1,4 +1,6 @@
 pnpm-lock.yaml
+packages/protocol/src/v1.generated.ts
+packages/protocol/schema/v1.json
 **/dist/
 **/target/
 .worktrees/

@@ -13,7 +13,8 @@
 
 ## Phase delivery
 
-- Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first. Merging and publishing each require their own authorization.
+- Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first.
+- For authorized merges, wait for CI on the latest PR head, review the diff, and check that agent reviews have completed with no actionable findings left open. A failed review leaves verification pending. Recheck the head SHA before merging and confirm the PR is closed as merged afterward. Publishing requires separate authorization.
 - Use Conventional Commits, for example `feat(ui): add message catalogs` or `fix(runtime)!: require a single conversation owner`. Local hooks and CI validate commit messages and quality checks.
 
 ## Responsibility and acceptance

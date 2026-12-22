@@ -5,6 +5,7 @@
 - Move the desktop app, Web app, session service, and shared packages into a TypeScript workspace with common check and build commands.
 - Add buildable Rust entry points for protocol negotiation, the Runtime, and the Worker, along with version checks and the release workflow.
 - Add Simplified Chinese and English project documentation and English-language contribution and security review guidance.
+- Define the v1 wire contract in Rust, generate TypeScript and JSON Schema, and verify shared protocol fixtures and generated artifacts in CI.
 
 ## 0.1.0
 
