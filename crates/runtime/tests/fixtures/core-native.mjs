@@ -4,7 +4,12 @@ import { createInterface } from 'node:readline';
 
 const workspace = __OMUVO_WORKSPACE__;
 const journal = __OMUVO_TEST_JOURNAL__;
-const thread = { id: 'native-existing', cwd: workspace, preview: 'Existing history', turns: [] };
+const thread = {
+  id: 'native-existing',
+  cwd: workspace,
+  preview: 'Existing history',
+  turns: __OMUVO_HISTORY__,
+};
 const turn = { id: 'native-turn', status: 'inProgress' };
 let active = false;
 

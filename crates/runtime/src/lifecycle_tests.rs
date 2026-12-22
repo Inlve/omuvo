@@ -1,10 +1,15 @@
-use std::{os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::PathBuf,
+};
 
 use omuvo_agent_core::{Event, ItemKey, NativeItem, TimelineUpdate, TurnIdentity};
 use omuvo_protocol::{
     Change, Message, OperationDetails, OperationStatus, SessionSummary, TextStatus, TimelineItem,
     Turn, TurnStatus,
 };
+use serde_json::json;
 
 use crate::{
     Access, Core, Id, Runtime, Workspace, new_id,
@@ -421,6 +426,93 @@ async fn early_timeline_is_applied_in_order_before_the_terminal_change() {
     assert!(events.try_recv().is_err());
     assert_eq!(fixture.receipt(&start_op), OperationStatus::Succeeded);
     assert_eq!(fixture.receipt(&stop_op.unwrap()), OperationStatus::Failed);
+}
+
+#[tokio::test]
+async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies() {
+    let fixture = Fixture::new();
+    let state_path = fixture.directory.join("restart-state");
+    let executable = fixture.directory.join("history-fixture");
+    let history_turn = |turn: &str, text: &str| {
+        json!({
+            "id": turn,
+            "items": [{ "id": format!("{turn}-reply"), "type": "agentMessage", "status": "unknown", "text": text }],
+        })
+    };
+    let history = json!([
+        history_turn("native-stopped", "Stopped partial reply"),
+        history_turn("native-unobserved", "Unverified reply"),
+        history_turn("native-failed", "Failed partial reply"),
+    ]);
+    let fixture_script = include_str!("../tests/fixtures/core-native.mjs")
+        .replace(
+            "__OMUVO_WORKSPACE__",
+            &serde_json::to_string(&fixture.directory).unwrap(),
+        )
+        .replace(
+            "__OMUVO_TEST_JOURNAL__",
+            &serde_json::to_string(&fixture.directory.join("calls")).unwrap(),
+        )
+        .replace("__OMUVO_HISTORY__", &history.to_string());
+    fs::write(&executable, fixture_script).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let stopped = new_id();
+    let failed = new_id();
+    let session = {
+        let store = Store::open(&state_path).unwrap();
+        let profile = omuvo_codex_adapter::default_profile().id;
+        let session = store.session(&profile, "native-existing", None).unwrap();
+        for (native, turn, status) in [
+            ("native-stopped", &stopped, TurnStatus::Stopped),
+            ("native-failed", &failed, TurnStatus::Failed),
+        ] {
+            store.reserve_turn(&session, turn).unwrap();
+            store.bind_turn(&session, turn, native).unwrap();
+            store
+                .finalize_observed_turn(&session, native, status)
+                .unwrap();
+        }
+        session
+    };
+    let runtime = Runtime::open(&executable, &fixture.directory, &state_path)
+        .await
+        .unwrap();
+    runtime.load(&session).await.unwrap();
+    let state = runtime.state();
+    let snapshot = &state.sessions[&session].snapshot;
+    assert!(
+        matches!(snapshot.turn.as_ref(), Some(turn) if turn.turn_id == failed && turn.status == TurnStatus::Failed)
+    );
+    let replies = snapshot
+        .timeline
+        .items
+        .iter()
+        .map(|item| {
+            let TimelineItem::Assistant {
+                turn_id,
+                text,
+                status,
+                ..
+            } = item
+            else {
+                panic!("expected assistant history item");
+            };
+            (turn_id, text.as_str(), *status)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replies[0],
+        (&stopped, "Stopped partial reply", TextStatus::Cancelled)
+    );
+    assert_eq!(
+        (replies[1].1, replies[1].2),
+        ("Unverified reply", TextStatus::Unknown)
+    );
+    assert_eq!(
+        replies[2],
+        (&failed, "Failed partial reply", TextStatus::Failed)
+    );
 }
 
 #[tokio::test]

@@ -29,7 +29,8 @@ impl Sandbox {
             .replace(
                 "__OMUVO_TEST_JOURNAL__",
                 &serde_json::to_string(&self.0.join("calls")).unwrap(),
-            );
+            )
+            .replace("__OMUVO_HISTORY__", "[]");
         fs::write(&executable, fixture).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {

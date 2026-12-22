@@ -406,12 +406,7 @@ impl Runtime {
         turn_id: &Id,
         status: TurnStatus,
     ) -> Vec<Change> {
-        let status = match status {
-            TurnStatus::Completed => TextStatus::Completed,
-            TurnStatus::Stopped => TextStatus::Cancelled,
-            TurnStatus::Failed => TextStatus::Failed,
-            _ => TextStatus::Unknown,
-        };
+        let status = assistant_status(status);
         session
             .snapshot
             .timeline
@@ -744,6 +739,15 @@ fn finish_release(session: &mut Session) {
     session.lease_checks = 0;
 }
 
+fn assistant_status(status: TurnStatus) -> TextStatus {
+    match status {
+        TurnStatus::Completed => TextStatus::Completed,
+        TurnStatus::Stopped => TextStatus::Cancelled,
+        TurnStatus::Failed => TextStatus::Failed,
+        _ => TextStatus::Unknown,
+    }
+}
+
 fn populate_history(
     store: &crate::store::Store,
     session_id: &Id,
@@ -764,17 +768,22 @@ fn populate_history(
                     .filter(|hint| Some(hint.as_str()) == active_public_turn)
             })
             .unwrap_or_else(|| derived_id(session_id, "turn", native));
-        let status = store
+        let observed = store
             .observed_turn_status(session_id, native)
-            .map_err(storage_error)?
-            .unwrap_or(turn.status);
+            .map_err(storage_error)?;
+        let status = observed.unwrap_or(turn.status);
         session.snapshot.turn = Some(Turn {
             turn_id: public.clone(),
             status,
             failure_code: failure_code(status),
         });
         for item in turn.items {
-            session.upsert(project_item(session_id, &public, item));
+            let mut item = project_item(session_id, &public, item);
+            if let (Some(observed), TimelineItem::Assistant { status, .. }) = (observed, &mut item)
+            {
+                *status = assistant_status(observed);
+            }
+            session.upsert(item);
         }
         session.trim();
     }
