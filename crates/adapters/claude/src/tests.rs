@@ -5,7 +5,8 @@ use std::{
     time::Duration,
 };
 
-use omuvo_protocol::TurnStatus;
+use omuvo_agent_core::StartOutcome;
+use omuvo_protocol::{Id, TimelineItem, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
@@ -84,22 +85,29 @@ async fn event(events: &mut mpsc::Receiver<Event>) -> Event {
         .unwrap()
 }
 
+fn turn_id() -> Id {
+    Id::new(Uuid::new_v4().to_string()).unwrap()
+}
+
 #[tokio::test]
 async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
     let fixture = Fixture::new();
     let (adapter, mut events) = fixture.open().await;
-    let session = adapter.create(&fixture.workspace).await.unwrap();
+    let session = adapter.create(&fixture.workspace).await.unwrap().unwrap();
     assert!(adapter.read(&session.id).await.unwrap().turns.is_empty());
-    let turn = Uuid::new_v4().to_string();
+    let turn = turn_id();
     let started = adapter
         .start_turn(&session.id, &turn, "first", &fixture.workspace)
         .await
         .unwrap();
-    assert_eq!(started.status, Some(TurnStatus::Starting));
+    assert!(matches!(started, StartOutcome::Dispatched { .. }));
     assert!(matches!(
         event(&mut events).await,
-        Event::Started { session_id, turn_id } if session_id == session.id && turn_id == turn
+        Event::Started { session_id, turn: identity, user: Some(item) }
+            if session_id == session.id && identity.public_hint == Some(turn.clone())
+                && matches!(&item.projection, TimelineItem::User { text, .. } if text == "first")
     ));
+    assert!(matches!(event(&mut events).await, Event::Item { .. }));
     assert!(matches!(event(&mut events).await, Event::Text { text, .. } if text == "new turn"));
     assert!(matches!(
         event(&mut events).await,
@@ -110,9 +118,15 @@ async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
     ));
     let history = adapter.read(&session.id).await.unwrap();
     assert_eq!(history.turns.len(), 1);
-    assert_eq!(history.turns[0].id, turn);
-    assert_eq!(history.turns[0].user.as_deref(), Some("first"));
-    assert_eq!(history.turns[0].assistant.as_deref(), Some("new turn"));
+    assert_eq!(history.turns[0].identity.public_hint.as_ref(), Some(&turn));
+    assert!(matches!(
+        &history.turns[0].items[0].projection,
+        TimelineItem::User { text, .. } if text == "first"
+    ));
+    assert!(matches!(
+        &history.turns[0].items[1].projection,
+        TimelineItem::Assistant { text, .. } if text == "new turn"
+    ));
     assert_eq!(history.turns[0].status, TurnStatus::Completed);
     drop(adapter);
 
@@ -122,22 +136,27 @@ async fn new_turn_streams_then_resumes_the_original_session_after_reopening() {
     assert!(list.next_cursor.is_none());
     let restored = adapter.read(&session.id).await.unwrap();
     assert_eq!(restored.turns.len(), 1);
-    assert_eq!(restored.turns[0].assistant.as_deref(), Some("new turn"));
+    assert_eq!(restored.turns[0].items.len(), 2);
+    assert!(matches!(
+        &restored.turns[0].items[1].projection,
+        TimelineItem::Assistant { text, .. } if text == "new turn"
+    ));
     adapter
         .resume(&session.id, &fixture.workspace)
         .await
         .unwrap();
-    let turn = Uuid::new_v4().to_string();
+    let turn = turn_id();
     adapter
         .start_turn(&session.id, &turn, "second", &fixture.workspace)
         .await
         .unwrap();
     assert!(matches!(event(&mut events).await, Event::Started { .. }));
+    assert!(matches!(event(&mut events).await, Event::Item { .. }));
     assert!(matches!(event(&mut events).await, Event::Text { text, .. } if text == "resumed turn"));
     assert!(matches!(
         event(&mut events).await,
-        Event::Finished { session_id, turn_id, status: TurnStatus::Completed }
-            if session_id == session.id && turn_id == turn
+        Event::Finished { session_id, turn: identity, status: TurnStatus::Completed }
+            if session_id == session.id && identity.public_hint == Some(turn)
     ));
     assert_eq!(adapter.read(&session.id).await.unwrap().turns.len(), 2);
 }
@@ -199,7 +218,7 @@ async fn probes_lists_scoped_older_histories_and_rejects_symbolic_transcripts() 
         adapter
             .start_turn(
                 &nested_session.to_string(),
-                &Uuid::new_v4().to_string(),
+                &turn_id(),
                 "wrong directory",
                 &fixture.workspace,
             )
@@ -212,8 +231,8 @@ async fn probes_lists_scoped_older_histories_and_rejects_symbolic_transcripts() 
 async fn stop_is_scoped_to_the_active_native_turn() {
     let fixture = Fixture::new();
     let (adapter, mut events) = fixture.open().await;
-    let session = adapter.create(&fixture.workspace).await.unwrap();
-    let turn = Uuid::new_v4().to_string();
+    let session = adapter.create(&fixture.workspace).await.unwrap().unwrap();
+    let turn = turn_id();
     adapter
         .start_turn(&session.id, &turn, "wait", &fixture.workspace)
         .await
@@ -221,12 +240,7 @@ async fn stop_is_scoped_to_the_active_native_turn() {
     assert!(matches!(event(&mut events).await, Event::Started { .. }));
     assert!(matches!(
         adapter
-            .start_turn(
-                &session.id,
-                &Uuid::new_v4().to_string(),
-                "duplicate",
-                &fixture.workspace
-            )
+            .start_turn(&session.id, &turn_id(), "duplicate", &fixture.workspace)
             .await,
         Err(Error::Busy)
     ));
@@ -236,7 +250,7 @@ async fn stop_is_scoped_to_the_active_native_turn() {
             .await,
         Err(Error::Missing)
     );
-    adapter.interrupt(&session.id, &turn).await.unwrap();
+    adapter.interrupt(&session.id, turn.as_str()).await.unwrap();
     assert!(matches!(
         event(&mut events).await,
         Event::Finished {
@@ -256,16 +270,16 @@ async fn unknown_and_early_rejected_launches_are_unconfirmed() {
         ("wrong-id", TurnStatus::Unknown),
         ("oversized-frame", TurnStatus::Unknown),
     ] {
-        let session = adapter.create(&fixture.workspace).await.unwrap();
-        let turn = Uuid::new_v4().to_string();
+        let session = adapter.create(&fixture.workspace).await.unwrap().unwrap();
+        let turn = turn_id();
         adapter
             .start_turn(&session.id, &turn, message, &fixture.workspace)
             .await
             .unwrap();
         assert!(matches!(
             event(&mut events).await,
-            Event::Unconfirmed { session_id, turn_id, status }
-                if session_id == session.id && turn_id == turn && status == expected
+            Event::Unconfirmed { session_id, turn: identity, status }
+                if session_id == session.id && identity.public_hint == Some(turn) && status == expected
         ));
     }
 }

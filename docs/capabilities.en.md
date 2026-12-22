@@ -34,6 +34,20 @@ The code toolbar consumes platform actions. Copy appears when the browser expose
 
 Future file reads should distinguish picking and reading a file, reopening a previously authorized file and reading a workspace file. The first two use local client authority. The last belongs to the execution host. A picker alone confers no persistent access. Keep any durable grant with the host and expose a scoped reference to the view. Opening a file does not authorize attaching its contents to a model request. General file reading is outside this phase.
 
+## Agent lifecycle acceptance
+
+Use these cases when adding an Agent or changing shared lifecycle behavior. They define the acceptance target for the affected paths.
+
+The logical session keeps its stable identity and Profile. A binding generation identifies the current attachment to the native session and fences events from an older attachment. The native process and client connection can end independently. A subscription can detach and resume. A turn owns its execution state, an interaction owns its prompt and response state, and an operation receipt records the outcome of one request. Closing any one of these scopes leaves the others subject to their own transition rules.
+
+| Case                                                                                 | Expected result                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A new Agent implements existing list, resume, and send semantics                     | Add its adapter, registration, capability declaration, and shared contract cases. The same Runtime lifecycle and frontend actions work through the existing interfaces. A genuinely new operation first gets an explicit contract for its inputs, outcomes, and authority.        |
+| A turn completes while a stop is pending                                             | Exercise both event orders. The turn reaches one confirmed terminal state and its receipt reflects the relevant operation. An already completed turn stays completed when a stop result arrives later.                                                                            |
+| The Runtime receives a delayed delta or interaction from an older binding generation | It leaves the current turn, timeline, pending interactions, and receipts unchanged.                                                                                                                                                                                               |
+| The client disconnects after dispatch, before seeing the write receipt               | Reconnect and query the original operation ID. The client preserves the draft or pending state and does not automatically resubmit. While the result is unknown, reject conflicting writes until authoritative state confirms the outcome or a defined recovery flow resolves it. |
+| An observer attempts a write, or a Profile lacks a requested action                  | Return the applicable denial or unsupported result before native dispatch. Recovery preserves the original session, Profile, target, and permission scope.                                                                                                                        |
+
 ## Acceptance
 
 - Render the same code in basic and enhanced hosts. Removing a provider must prevent a stale button from invoking it.

@@ -1,19 +1,20 @@
+mod events;
 mod projection;
 mod transport;
 
 use std::{path::Path, time::Duration};
 
 use chrono::{DateTime, SecondsFormat};
-use omuvo_agent_core::{Action, NativeSession, NativeSessionPage, NativeTurn, Profile};
+use omuvo_agent_core::{
+    Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
+    NativeSession, NativeSessionPage, Profile, StartOutcome,
+};
 use omuvo_protocol::{Id, TurnStatus, UtcTimestamp};
 use serde_json::{Value, json};
 use tokio::{process::Command, sync::mpsc};
 
-pub use projection::{
-    MAX_ITEM_TEXT_BYTES, project_interaction, project_item, project_item_with_status,
-};
-use transport::Transport;
-pub use transport::{Error, Event, RequestId};
+use projection::project_interaction;
+use transport::{Error, Transport};
 
 pub const AGENT_KIND: &str = "codex";
 pub fn default_profile() -> Profile {
@@ -38,27 +39,19 @@ pub struct CodexAdapter {
     transport: Transport,
 }
 
-pub enum InteractionResponse {
-    Approve,
-    Deny,
-    Cancel,
-    Reject,
-    Answers(std::collections::BTreeMap<String, Vec<String>>),
-}
-
 impl CodexAdapter {
     pub async fn spawn(
         executable: impl AsRef<Path>,
-    ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
+    ) -> Result<(Self, mpsc::Receiver<Event>), NativeError> {
         let mut command = Command::new(executable.as_ref());
         command.args(["app-server", "--listen", "stdio://"]);
         Self::connect(command, Duration::from_secs(30)).await
     }
 
-    pub async fn connect(
+    async fn connect(
         command: Command,
         timeout: Duration,
-    ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
+    ) -> Result<(Self, mpsc::Receiver<Event>), NativeError> {
         let (transport, events) = Transport::spawn(command, timeout)?;
         let adapter = Self { transport };
         adapter
@@ -82,7 +75,7 @@ impl CodexAdapter {
         archived: bool,
         cursor: Option<&str>,
         limit: u32,
-    ) -> Result<NativeSessionPage, Error> {
+    ) -> Result<NativeSessionPage, NativeError> {
         let result = self.request(
             "thread/list",
             json!({ "archived": archived, "cursor": cursor, "limit": limit, "sortKey": "updated_at" }),
@@ -101,7 +94,15 @@ impl CodexAdapter {
         })
     }
 
-    pub async fn read(&self, thread_id: &str, include_turns: bool) -> Result<Value, Error> {
+    pub async fn read(&self, thread_id: &str) -> Result<NativeHistory, NativeError> {
+        let result = match self.read_thread(thread_id, true).await {
+            Err(Error::NativeRejected { .. }) => self.read_thread(thread_id, false).await?,
+            result => result?,
+        };
+        events::history(&result["thread"], thread_id).ok_or(NativeError::Missing)
+    }
+
+    async fn read_thread(&self, thread_id: &str, include_turns: bool) -> Result<Value, Error> {
         self.request(
             "thread/read",
             json!({ "threadId": thread_id, "includeTurns": include_turns }),
@@ -109,7 +110,7 @@ impl CodexAdapter {
         .await
     }
 
-    pub async fn create(&self, cwd: &Path) -> Result<Option<NativeSession>, Error> {
+    pub async fn create(&self, cwd: &Path) -> Result<Option<NativeSession>, NativeError> {
         let result = self
             .request(
                 "thread/start",
@@ -126,7 +127,7 @@ impl CodexAdapter {
         &self,
         thread_id: &str,
         cwd: &Path,
-    ) -> Result<Option<NativeSession>, Error> {
+    ) -> Result<Option<NativeSession>, NativeError> {
         let result = self
             .request(
                 "thread/resume",
@@ -140,14 +141,14 @@ impl CodexAdapter {
         Ok(native_session(&result["thread"]))
     }
 
-    pub async fn release(&self, thread_id: &str) -> Result<bool, Error> {
+    pub async fn release(&self, thread_id: &str) -> Result<bool, NativeError> {
         let result = self
             .request("thread/unsubscribe", json!({ "threadId": thread_id }))
             .await?;
         Ok(result["status"] == "notLoaded")
     }
 
-    pub async fn is_loaded(&self, thread_id: &str) -> Result<bool, Error> {
+    pub async fn is_loaded(&self, thread_id: &str) -> Result<bool, NativeError> {
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
         for _ in 0..16 {
@@ -175,30 +176,31 @@ impl CodexAdapter {
                 Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
                     cursor = Some(next.clone())
                 }
-                _ => return Err(Error::Unavailable),
+                _ => return Err(NativeError::Unavailable),
             }
         }
-        Err(Error::Unavailable)
+        Err(NativeError::Unavailable)
     }
 
     pub async fn start_turn(
         &self,
         thread_id: &str,
+        public_turn: &Id,
         text: &str,
-    ) -> Result<Option<NativeTurn>, Error> {
-        let result = self.request(
+        _expected_cwd: &Path,
+    ) -> Result<StartOutcome, NativeError> {
+        let result = self.transport.request_start(
             "turn/start",
             json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
+            thread_id,
+            public_turn,
         )
         .await?;
-        let turn = &result["turn"];
-        Ok(field(turn, "id").map(|id| NativeTurn {
-            id: id.to_owned(),
-            status: turn_status(turn),
-        }))
+        native_id(&result["turn"], "id").ok_or(NativeError::OutcomeUnknown)?;
+        Ok(StartOutcome::Reported)
     }
 
-    pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), Error> {
+    pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), NativeError> {
         self.request(
             "turn/interrupt",
             json!({ "threadId": thread_id, "turnId": turn_id }),
@@ -209,10 +211,10 @@ impl CodexAdapter {
 
     pub async fn respond(
         &self,
-        id: &RequestId,
+        handle: &InteractionHandle,
         response: InteractionResponse,
-    ) -> Result<(), Error> {
-        self.transport.respond(id, response).await
+    ) -> Result<(), NativeError> {
+        Ok(self.transport.respond(handle, response).await?)
     }
 
     async fn request(&self, method: &'static str, params: Value) -> Result<Value, Error> {
@@ -220,9 +222,9 @@ impl CodexAdapter {
     }
 }
 
-pub fn native_session(thread: &Value) -> Option<NativeSession> {
+fn native_session(thread: &Value) -> Option<NativeSession> {
     Some(NativeSession {
-        id: field(thread, "id")?.to_owned(),
+        id: native_id(thread, "id")?.to_owned(),
         directory: field(thread, "cwd").map(Into::into),
         title: field(thread, "name")
             .or_else(|| field(thread, "preview"))
@@ -232,11 +234,15 @@ pub fn native_session(thread: &Value) -> Option<NativeSession> {
     })
 }
 
-pub fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name)?.as_str().filter(|value| !value.is_empty())
 }
 
-pub fn turn_status(turn: &Value) -> Option<TurnStatus> {
+fn native_id<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    field(value, name).filter(|value| value.len() <= 1024)
+}
+
+fn turn_status(turn: &Value) -> Option<TurnStatus> {
     Some(match field(turn, "status")? {
         "inProgress" => TurnStatus::Running,
         "completed" => TurnStatus::Completed,
@@ -244,6 +250,18 @@ pub fn turn_status(turn: &Value) -> Option<TurnStatus> {
         "failed" => TurnStatus::Failed,
         _ => TurnStatus::Unknown,
     })
+}
+
+impl From<Error> for NativeError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Busy => Self::Capacity,
+            Error::InvalidRequest => Self::InvalidRequest,
+            Error::NativeRejected { code: -32601 } => Self::Unsupported,
+            Error::OutcomeUnknown => Self::OutcomeUnknown,
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 fn timestamp(value: Option<&Value>) -> Option<UtcTimestamp> {

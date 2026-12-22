@@ -10,3 +10,5 @@ Report suspected vulnerabilities privately as described in the repository's SECU
 ## Verification
 
 <!-- List the checks run, results, and any gaps in coverage. -->
+
+<!-- For Agent changes, identify the shared contract under test and report relevant lifecycle cases from docs/capabilities.en.md. Describe any separately proposed contract changes. -->

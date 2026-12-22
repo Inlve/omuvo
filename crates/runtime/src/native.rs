@@ -3,23 +3,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use omuvo_agent_core::{Action, NativeSession, Profile};
-use omuvo_claude_adapter::{Event as ClaudeEvent, History as ClaudeHistory};
-use omuvo_codex_adapter::{
-    Error as NativeError, Event as NativeEvent, InteractionResponse as NativeResponse, field,
-    native_session, turn_status,
+use omuvo_agent_core::{
+    Action, Event, InteractionHandle, InteractionResponse, NativeHistory, NativeItem,
+    NativeSession, Profile, TimelineUpdate, TurnIdentity,
 };
 use omuvo_protocol::{
-    Change, ClosureOutcome, Earlier, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
+    Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
     SessionListParams, SessionListResult, SessionSummary, TextStatus, TimelineItem, Turn,
-    TurnStatus, WireError,
+    TurnStatus,
 };
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
     Runtime, Workspace,
-    agents::{CLAUDE, CODEX, Error as AgentError, History},
+    agents::Error as AgentError,
     new_id, public_error, reason,
     state::{Page, Pending, Result, Session, item_id},
     storage_error,
@@ -175,16 +172,10 @@ impl Runtime {
             .read(&native)
             .await
             .map_err(AgentError::wire)?;
-        let codex_record;
-        let record = match &history {
-            History::Codex(result) => {
-                codex_record = native_session(&result["thread"]);
-                codex_record.as_ref()
-            }
-            History::Claude(history) => Some(&history.session),
+        let record = &history.session;
+        if record.id != native {
+            return Err(reason(ErrorReason::SessionMissing));
         }
-        .filter(|record| record.id == native)
-        .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         let workspace = record
             .directory
             .as_deref()
@@ -209,37 +200,38 @@ impl Runtime {
             session.workspace_changed = true;
         }
         let active = state.store.active_turn(id).map_err(storage_error)?;
-        match &history {
-            History::Codex(result) => {
-                populate_history(&state.store, id, &mut session, &result["thread"])?
-            }
-            History::Claude(history) => populate_claude_history(
-                &state.store,
-                id,
-                &mut session,
-                history,
-                active.as_ref().map(|(public, _)| public.as_str()),
-            )?,
-        }
+        let latest = history.turns.last().map(|turn| turn.identity.clone());
+        populate_history(
+            &state.store,
+            id,
+            &mut session,
+            history,
+            active.as_ref().map(|(public, _)| public.as_str()),
+        )?;
         session.trim();
         if let Some((public_turn, native_turn)) = active {
-            let identity_matches = if matches!(history, History::Claude(_)) {
-                native_turn
-                    .as_deref()
-                    .is_none_or(|native| native == public_turn)
-            } else {
-                native_turn.is_some()
-            };
-            let verified = session.snapshot.turn.as_ref().is_some_and(|turn| {
-                turn.turn_id.as_str() == public_turn && is_terminal(turn.status) && identity_matches
+            let verified = latest.as_ref().is_some_and(|identity| {
+                let matches = match native_turn.as_deref() {
+                    Some(bound) => identity.native_id == bound,
+                    None => identity
+                        .public_hint
+                        .as_ref()
+                        .is_some_and(|hint| hint.as_str() == public_turn),
+                };
+                matches
+                    && session.snapshot.turn.as_ref().is_some_and(|turn| {
+                        turn.turn_id.as_str() == public_turn && is_terminal(turn.status)
+                    })
             });
             if verified {
-                if native_turn.is_none() {
-                    let public_id = Id::new(public_turn.clone())
-                        .map_err(|_| public_error(ErrorCode::InternalError))?;
+                if native_turn.is_none()
+                    && let Some(identity) = latest
+                {
+                    let public_id =
+                        Id::new(public_turn).map_err(|_| public_error(ErrorCode::InternalError))?;
                     state
                         .store
-                        .bind_turn(id, &public_id, &public_turn)
+                        .bind_turn(id, &public_id, &identity.native_id)
                         .map_err(storage_error)?;
                 }
                 state.store.release_turn(id).map_err(storage_error)?;
@@ -286,311 +278,211 @@ impl Runtime {
         }
     }
 
-    pub(crate) async fn native_event(&self, event: NativeEvent) {
+    pub(crate) async fn native_event(&self, profile: &Id, event: Event) {
         match event {
-            NativeEvent::Notification { method, params } => self.notification(&method, &params),
-            NativeEvent::Request { id, method, params } => {
-                if !self.open_interaction(id.clone(), &method, &params)
-                    && let Some(adapter) = self.codex()
-                {
-                    let _ = adapter.respond(&id, NativeResponse::Reject).await;
-                }
-            }
-            NativeEvent::InteractionResolved {
-                id,
-                thread_id,
-                response_written,
-            } => self.resolve_interaction(&thread_id, &id, response_written),
-        }
-    }
-
-    pub(crate) fn claude_event(&self, event: ClaudeEvent) {
-        let (native_session, native_turn) = match &event {
-            ClaudeEvent::Started {
+            Event::Started {
                 session_id,
-                turn_id,
-            }
-            | ClaudeEvent::Text {
-                session_id,
-                turn_id,
-                ..
-            }
-            | ClaudeEvent::Finished {
-                session_id,
-                turn_id,
-                ..
-            }
-            | ClaudeEvent::Unconfirmed {
-                session_id,
-                turn_id,
-                ..
-            } => (session_id, turn_id),
-        };
-        let Some(session_id) = self.session_id(CLAUDE, native_session) else {
-            return;
-        };
-        let Ok(public_turn) = Id::new(native_turn.as_str()) else {
-            return;
-        };
-        match event {
-            ClaudeEvent::Started { turn_id, .. } => {
-                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
-            }
-            ClaudeEvent::Text { turn_id, text, .. } => {
-                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
-                let mut state = self.state();
-                let Some(session) = state.sessions.get_mut(&session_id) else {
-                    return;
-                };
-                if !session.active.as_ref().is_some_and(|turn| {
-                    turn.id == public_turn && turn.native.as_deref() == Some(turn_id.as_str())
-                }) {
-                    return;
-                }
-                let item = derived_id(&session_id, "claude-assistant", &turn_id);
-                let mut changes = Vec::new();
-                if !session
-                    .snapshot
-                    .timeline
-                    .items
-                    .iter()
-                    .any(|entry| item_id(entry) == &item)
-                {
-                    changes.push(session.upsert(TimelineItem::Assistant {
-                        item_id: item.clone(),
-                        turn_id: public_turn,
-                        text: String::new(),
-                        status: TextStatus::Streaming,
-                        truncated: false,
-                    }));
-                }
-                if let Some(change) = append_item_delta(session, item, &text) {
-                    changes.push(change);
-                }
-                if !changes.is_empty() {
-                    state.commit(&session_id, changes, None);
-                }
-            }
-            ClaudeEvent::Finished {
-                turn_id, status, ..
+                turn,
+                user,
             } => {
-                self.confirm_start_for(&session_id, &turn_id, Some(&public_turn));
-                self.complete_turn(&session_id, &turn_id, status);
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.confirm_start(&session, &turn, None, user, None);
+                }
             }
-            ClaudeEvent::Unconfirmed { status, .. } => {
-                self.unconfirmed_turn(&session_id, &public_turn, status);
+            Event::Finished {
+                session_id,
+                turn,
+                status,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.complete_turn(&session, &turn, status);
+                }
+            }
+            Event::FinishedWithTimeline {
+                session_id,
+                turn,
+                status,
+                updates,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.complete_turn_with_timeline(&session, &turn, status, updates);
+                }
+            }
+            Event::Unconfirmed {
+                session_id,
+                turn,
+                status,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.unconfirmed_turn(&session, &turn, status);
+                }
+            }
+            Event::Item {
+                session_id,
+                turn,
+                item,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.observe_timeline(&session, &turn, TimelineUpdate::Item(item));
+                }
+            }
+            Event::Text {
+                session_id,
+                turn,
+                item,
+                text,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.observe_timeline(&session, &turn, TimelineUpdate::Text { item, text });
+                }
+            }
+            Event::Released { session_id } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.observe_release(&session);
+                }
+            }
+            Event::InteractionRequested {
+                session_id,
+                turn,
+                handle,
+                projection,
+            } => {
+                if !self
+                    .session_id(profile, &session_id)
+                    .is_some_and(|session| {
+                        self.open_interaction(&session, &turn, handle.clone(), projection)
+                    })
+                    && let Some(agent) = self.agent(profile.as_str())
+                {
+                    let _ = agent
+                        .backend
+                        .respond(&handle, InteractionResponse::Reject)
+                        .await;
+                }
+            }
+            Event::InteractionResolved {
+                session_id,
+                handle,
+                response_written,
+            } => {
+                if let Some(session) = self.session_id(profile, &session_id) {
+                    self.resolve_interaction(&session, &handle, response_written);
+                }
             }
         }
     }
 
-    pub(crate) fn claude_user_item(
-        &self,
-        session_id: &Id,
-        turn_id: &Id,
-        text: &str,
-    ) -> TimelineItem {
-        TimelineItem::User {
-            item_id: derived_id(session_id, "claude-user", turn_id.as_str()),
-            turn_id: turn_id.clone(),
-            text: cut(text, 4096).to_owned(),
-            status: TextStatus::Completed,
-            truncated: text.len() > 4096,
-        }
-    }
-
-    pub(crate) fn settle_claude_text(
-        session: &mut Session,
-        session_id: &Id,
-        turn_id: &Id,
-        status: TurnStatus,
-    ) -> Option<Change> {
-        let item = derived_id(session_id, "claude-assistant", turn_id.as_str());
-        let entry = session
-            .snapshot
-            .timeline
-            .items
-            .iter_mut()
-            .find(|entry| item_id(entry) == &item)?;
-        if let TimelineItem::Assistant {
-            status: item_status,
-            ..
-        } = entry
+    fn observe_release(&self, session_id: &Id) {
+        let mut state = self.state();
+        if let Some(session) = state
+            .sessions
+            .get_mut(session_id)
+            .filter(|session| session.lease_releasing && !session.lease_checking)
         {
-            *item_status = claude_text_status(status);
-        }
-        Some(Change::ItemUpserted {
-            item: entry.clone(),
-        })
-    }
-
-    fn notification(&self, method: &str, params: &Value) {
-        let Some(native) = field(params, "threadId") else {
-            return;
-        };
-        let Some(session_id) = self.session_id(CODEX, native) else {
-            return;
-        };
-        match method {
-            "turn/started" => {
-                if let Some(native_turn) = field(&params["turn"], "id") {
-                    self.confirm_start(&session_id, native_turn);
-                }
-            }
-            "turn/completed" => {
-                if let (Some(native_turn), Some(status)) =
-                    (field(&params["turn"], "id"), turn_status(&params["turn"]))
-                {
-                    self.complete_turn(&session_id, native_turn, status);
-                }
-            }
-            "item/started" | "item/completed" => {
-                let mut state = self.state();
-                let Some(session) = state.sessions.get_mut(&session_id) else {
-                    return;
-                };
-                let Some(turn) = session
-                    .active
-                    .as_ref()
-                    .filter(|turn| matches_native_turn(turn, params))
-                else {
-                    return;
-                };
-                let fallback = if method == "item/started" {
-                    TextStatus::Streaming
-                } else {
-                    TextStatus::Completed
-                };
-                let Some(item) = project_item(&session_id, &turn.id, &params["item"], fallback)
-                else {
-                    return;
-                };
-                let update = session.upsert(item);
-                state.commit(&session_id, vec![update], None);
-            }
-            "item/agentMessage/delta"
-            | "item/reasoning/summaryTextDelta"
-            | "item/plan/delta"
-            | "item/commandExecution/outputDelta" => {
-                self.append_delta(&session_id, params);
-            }
-            "thread/closed" => {
-                let mut state = self.state();
-                if let Some(session) = state
-                    .sessions
-                    .get_mut(&session_id)
-                    .filter(|session| session.active.is_none() && session.lease_releasing)
-                {
-                    finish_release(session);
-                }
-            }
-            _ => {}
+            session.last_write = None;
         }
     }
 
-    fn append_delta(&self, session_id: &Id, params: &Value) {
-        let (Some(native_item), Some(delta)) = (field(params, "itemId"), field(params, "delta"))
-        else {
-            return;
-        };
+    fn observe_timeline(&self, session_id: &Id, turn: &TurnIdentity, update: TimelineUpdate) {
         let mut state = self.state();
         let Some(session) = state.sessions.get_mut(session_id) else {
             return;
         };
-        let Some(turn) = session
+        let Some(active) = session
             .active
             .as_ref()
-            .filter(|turn| matches_native_turn(turn, params))
+            .filter(|active| active.matches(turn))
         else {
             return;
         };
-        let id = derived_id(session_id, "item", native_item);
-        let Some(item) = session
+        let turn = active.id.clone();
+        if let Some(change) = project_timeline_update(session, session_id, &turn, update) {
+            state.commit(session_id, vec![change], None);
+        }
+    }
+
+    pub(crate) fn settle_text(
+        session: &mut Session,
+        turn_id: &Id,
+        status: TurnStatus,
+    ) -> Vec<Change> {
+        let status = assistant_status(status);
+        session
             .snapshot
             .timeline
             .items
             .iter_mut()
-            .find(|item| item_id(item) == &id)
-        else {
-            return;
-        };
-        let public_turn = &turn.id;
-        let (text, truncated) = match item {
-            TimelineItem::Assistant {
-                turn_id,
-                text,
-                truncated,
-                ..
-            }
-            | TimelineItem::ReasoningSummary {
-                turn_id,
-                text,
-                truncated,
-                ..
-            }
-            | TimelineItem::Plan {
-                turn_id,
-                text,
-                truncated,
-                ..
-            } if turn_id == public_turn => (text, truncated),
-            TimelineItem::Tool {
-                turn_id,
-                text: Some(text),
-                truncated,
-                ..
-            } if turn_id == public_turn => (text, truncated),
-            _ => return,
-        };
-        let additional = cut(delta, 4096usize.saturating_sub(text.len()));
-        let became_truncated = !*truncated && additional.len() < delta.len();
-        *truncated |= became_truncated;
-        if additional.is_empty() && !became_truncated {
-            return;
-        }
-        text.push_str(additional);
-        let changed = Change::ItemTextAppended {
-            item_id: id,
-            text: additional.into(),
-            truncated: *truncated,
-        };
-        state.commit(session_id, vec![changed], None);
+            .filter_map(|item| {
+                let TimelineItem::Assistant {
+                    turn_id: owner,
+                    status: current,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                if owner != turn_id
+                    || !matches!(*current, TextStatus::Streaming | TextStatus::Unknown)
+                    || *current == status
+                {
+                    return None;
+                }
+                *current = status;
+                Some(Change::ItemUpserted { item: item.clone() })
+            })
+            .collect()
     }
 
     fn open_interaction(
         &self,
-        native_request: omuvo_codex_adapter::RequestId,
-        method: &str,
-        params: &Value,
+        session_id: &Id,
+        identity: &TurnIdentity,
+        native: InteractionHandle,
+        mut projection: Interaction,
     ) -> bool {
-        let Some(thread) = field(params, "threadId") else {
-            return false;
-        };
-        let Some(session_id) = self.session_id(CODEX, thread) else {
-            return false;
-        };
         let mut state = self.state();
-        let Some(session) = state.sessions.get_mut(&session_id) else {
+        let Some(session) = state.sessions.get_mut(session_id) else {
             return false;
         };
         let Some(turn) = session
             .active
             .as_ref()
-            .filter(|turn| matches_native_turn(turn, params))
+            .filter(|turn| turn.matches(identity))
         else {
             return false;
         };
+        if session
+            .snapshot
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.status == TurnStatus::Unknown)
+        {
+            return false;
+        }
+        if session
+            .interactions
+            .values()
+            .any(|pending| pending.native == native)
+        {
+            return true;
+        }
         if session.interactions.len() >= MAX_INTERACTIONS {
             return false;
         }
         let id = new_id();
-        let Some(mut projection) =
-            omuvo_codex_adapter::project_interaction(method, params, id.as_str())
-        else {
-            return false;
-        };
         match &mut projection {
-            Interaction::Approval { turn_id, .. } | Interaction::Input { turn_id, .. } => {
-                *turn_id = turn.id.clone()
+            Interaction::Approval {
+                interaction_id,
+                turn_id,
+                ..
+            }
+            | Interaction::Input {
+                interaction_id,
+                turn_id,
+                ..
+            } => {
+                *interaction_id = id.clone();
+                *turn_id = turn.id.clone();
             }
         }
         if serde_json::to_vec(&projection).map_or(true, |bytes| bytes.len() > MAX_INTERACTION_BYTES)
@@ -602,12 +494,12 @@ impl Runtime {
             id,
             Pending {
                 projection: projection.clone(),
-                native: native_request,
+                native,
                 dispatching: None,
             },
         );
         state.commit(
-            &session_id,
+            session_id,
             vec![Change::InteractionOpened {
                 interaction: projection,
             }],
@@ -618,15 +510,12 @@ impl Runtime {
 
     fn resolve_interaction(
         &self,
-        thread: &str,
-        native: &omuvo_codex_adapter::RequestId,
+        session_id: &Id,
+        native: &InteractionHandle,
         response_written: bool,
     ) {
-        let Some(session_id) = self.session_id(CODEX, thread) else {
-            return;
-        };
         let mut state = self.state();
-        let Some(session) = state.sessions.get_mut(&session_id) else {
+        let Some(session) = state.sessions.get_mut(session_id) else {
             return;
         };
         let id = session
@@ -663,7 +552,7 @@ impl Runtime {
             (None, None, ClosureOutcome::Withdrawn)
         };
         state.commit(
-            &session_id,
+            session_id,
             vec![Change::InteractionClosed {
                 interaction_id: id,
                 outcome,
@@ -673,25 +562,12 @@ impl Runtime {
         );
     }
 
-    pub(crate) fn native_disconnected(&self, profile: &str) {
-        let ids: Vec<Id> = self
-            .state()
-            .sessions
-            .iter()
-            .filter(|(_, session)| session.snapshot.session.profile_id.as_str() == profile)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for session in ids {
-            self.lose_turn(&session);
-        }
-    }
-
-    fn session_id(&self, profile: &str, native: &str) -> Option<Id> {
+    fn session_id(&self, profile: &Id, native: &str) -> Option<Id> {
         self.state()
             .sessions
             .iter()
             .find(|(_, session)| {
-                session.snapshot.session.profile_id.as_str() == profile && session.native == native
+                session.snapshot.session.profile_id == *profile && session.native == native
             })
             .map(|(id, _)| id.clone())
     }
@@ -771,35 +647,75 @@ impl Runtime {
                     return;
                 };
                 let released = agent.backend.released(&native, unsubscribe).await;
-                let mut state = runtime.state();
-                if let Some(session) = state
-                    .sessions
-                    .get_mut(&id)
-                    .filter(|session| session.lease_release_id.as_ref() == Some(&release))
-                {
-                    if released {
-                        finish_release(session);
-                    }
-                    session.lease_checking = false;
-                    session.last_write = Some(Instant::now());
-                }
+                runtime.apply_release_outcome(&id, &release, released);
             });
+        }
+    }
+
+    pub(crate) fn apply_release_outcome(&self, id: &Id, release: &Id, released: bool) {
+        let mut state = self.state();
+        if let Some(session) = state
+            .sessions
+            .get_mut(id)
+            .filter(|session| session.lease_release_id.as_ref() == Some(release))
+        {
+            if released {
+                finish_release(session);
+            }
+            session.lease_checking = false;
+            session.last_write = Some(Instant::now());
         }
     }
 }
 
-fn append_item_delta(session: &mut Session, id: Id, delta: &str) -> Option<Change> {
+pub(crate) fn project_timeline_update(
+    session: &mut Session,
+    session_id: &Id,
+    turn_id: &Id,
+    update: TimelineUpdate,
+) -> Option<Change> {
+    match update {
+        TimelineUpdate::Item(item) => Some(session.upsert(project_item(session_id, turn_id, item))),
+        TimelineUpdate::Text { item, text } => {
+            let id = derived_id(session_id, item.domain, &item.value);
+            append_item_delta(session, turn_id, id, &text)
+        }
+    }
+}
+
+fn append_item_delta(session: &mut Session, turn: &Id, id: Id, delta: &str) -> Option<Change> {
     let item = session
         .snapshot
         .timeline
         .items
         .iter_mut()
         .find(|item| item_id(item) == &id)?;
-    let TimelineItem::Assistant {
-        text, truncated, ..
-    } = item
-    else {
-        return None;
+    let (text, truncated) = match item {
+        TimelineItem::Assistant {
+            turn_id,
+            text,
+            truncated,
+            ..
+        }
+        | TimelineItem::ReasoningSummary {
+            turn_id,
+            text,
+            truncated,
+            ..
+        }
+        | TimelineItem::Plan {
+            turn_id,
+            text,
+            truncated,
+            ..
+        }
+        | TimelineItem::Tool {
+            turn_id,
+            text: Some(text),
+            truncated,
+            ..
+        } if turn_id == turn => (text, truncated),
+        _ => return None,
     };
     let additional = cut(delta, 4096usize.saturating_sub(text.len()));
     let became_truncated = !*truncated && additional.len() < delta.len();
@@ -815,67 +731,6 @@ fn append_item_delta(session: &mut Session, id: Id, delta: &str) -> Option<Chang
     })
 }
 
-fn claude_text_status(status: TurnStatus) -> TextStatus {
-    match status {
-        TurnStatus::Completed => TextStatus::Completed,
-        TurnStatus::Stopped => TextStatus::Cancelled,
-        TurnStatus::Failed => TextStatus::Failed,
-        _ => TextStatus::Unknown,
-    }
-}
-
-fn populate_claude_history(
-    store: &crate::store::Store,
-    session_id: &Id,
-    session: &mut Session,
-    history: &ClaudeHistory,
-    active_public_turn: Option<&str>,
-) -> Result<()> {
-    session.snapshot.timeline.earlier = if history.earlier {
-        Earlier::Omitted
-    } else {
-        Earlier::None
-    };
-    for turn in &history.turns {
-        let status = store
-            .claude_turn_status(session_id, &turn.id)
-            .map_err(storage_error)?
-            .unwrap_or(turn.status);
-        let public = if active_public_turn == Some(turn.id.as_str()) {
-            Id::new(turn.id.clone()).map_err(|_| public_error(ErrorCode::InternalError))?
-        } else {
-            store
-                .turn_id(session_id, &turn.id)
-                .map_err(storage_error)?
-                .unwrap_or_else(|| derived_id(session_id, "turn", &turn.id))
-        };
-        if let Some(text) = &turn.user {
-            session.upsert(TimelineItem::User {
-                item_id: derived_id(session_id, "claude-user", &turn.id),
-                turn_id: public.clone(),
-                text: cut(text, 4096).into(),
-                status: TextStatus::Completed,
-                truncated: text.len() > 4096,
-            });
-        }
-        if let Some(text) = &turn.assistant {
-            session.upsert(TimelineItem::Assistant {
-                item_id: derived_id(session_id, "claude-assistant", &turn.id),
-                turn_id: public.clone(),
-                text: cut(text, 4096).into(),
-                status: claude_text_status(status),
-                truncated: text.len() > 4096,
-            });
-        }
-        session.snapshot.turn = Some(Turn {
-            turn_id: public,
-            status,
-            failure_code: failure_code(status),
-        });
-    }
-    Ok(())
-}
-
 fn finish_release(session: &mut Session) {
     session.loaded = false;
     session.lease_releasing = false;
@@ -884,63 +739,71 @@ fn finish_release(session: &mut Session) {
     session.lease_checks = 0;
 }
 
+fn assistant_status(status: TurnStatus) -> TextStatus {
+    match status {
+        TurnStatus::Completed => TextStatus::Completed,
+        TurnStatus::Stopped => TextStatus::Cancelled,
+        TurnStatus::Failed => TextStatus::Failed,
+        _ => TextStatus::Unknown,
+    }
+}
+
 fn populate_history(
     store: &crate::store::Store,
     session_id: &Id,
     session: &mut Session,
-    thread: &Value,
+    history: NativeHistory,
+    active_public_turn: Option<&str>,
 ) -> Result<()> {
-    let Some(turns) = thread["turns"].as_array() else {
-        return Ok(());
-    };
-    if turns.is_empty() {
-        return Ok(());
-    }
-    session.snapshot.timeline.earlier = if turns.len() > 16 {
-        Earlier::Omitted
-    } else {
-        Earlier::Unknown
-    };
-    for native in &turns[turns.len().saturating_sub(16)..] {
-        let Some(native_id) = field(native, "id") else {
-            continue;
-        };
+    session.snapshot.timeline.earlier = history.earlier;
+    for turn in history.turns {
+        let identity = turn.identity;
+        let native = &identity.native_id;
         let public = store
-            .turn_id(session_id, native_id)
+            .turn_id(session_id, native)
             .map_err(storage_error)?
-            .unwrap_or_else(|| derived_id(session_id, "turn", native_id));
-        let status = turn_status(native).unwrap_or(TurnStatus::Unknown);
+            .or_else(|| {
+                identity
+                    .public_hint
+                    .filter(|hint| Some(hint.as_str()) == active_public_turn)
+            })
+            .unwrap_or_else(|| derived_id(session_id, "turn", native));
+        let observed = store
+            .observed_turn_status(session_id, native)
+            .map_err(storage_error)?;
+        let status = observed.unwrap_or(turn.status);
         session.snapshot.turn = Some(Turn {
             turn_id: public.clone(),
             status,
             failure_code: failure_code(status),
         });
-        if let Some(items) = native["items"].as_array() {
-            if items.len() > 64 {
-                session.snapshot.timeline.earlier = Earlier::Omitted;
+        for item in turn.items {
+            let mut item = project_item(session_id, &public, item);
+            if let (Some(observed), TimelineItem::Assistant { status, .. }) = (observed, &mut item)
+            {
+                *status = assistant_status(observed);
             }
-            for item in &items[items.len().saturating_sub(64)..] {
-                if let Some(projected) =
-                    project_item(session_id, &public, item, TextStatus::Completed)
-                {
-                    session.upsert(projected);
-                }
-            }
+            session.upsert(item);
         }
         session.trim();
     }
     Ok(())
 }
 
-fn project_item(
-    session: &Id,
-    turn: &Id,
-    native: &Value,
-    fallback: TextStatus,
-) -> Option<TimelineItem> {
-    let id = derived_id(session, "item", field(native, "id")?);
-    let mut projection =
-        omuvo_codex_adapter::project_item_with_status(native, turn.as_str(), fallback)?;
+pub(crate) fn project_item(session: &Id, turn: &Id, native: NativeItem) -> TimelineItem {
+    let id = derived_id(session, native.key.domain, &native.key.value);
+    let mut projection = native.projection;
+    let turn_id = match &mut projection {
+        TimelineItem::User { turn_id, .. }
+        | TimelineItem::Assistant { turn_id, .. }
+        | TimelineItem::ReasoningSummary { turn_id, .. }
+        | TimelineItem::Plan { turn_id, .. }
+        | TimelineItem::Tool { turn_id, .. }
+        | TimelineItem::Diff { turn_id, .. }
+        | TimelineItem::Attachment { turn_id, .. }
+        | TimelineItem::Unknown { turn_id, .. } => turn_id,
+    };
+    *turn_id = turn.clone();
     match &mut projection {
         TimelineItem::User {
             item_id,
@@ -1020,7 +883,7 @@ fn project_item(
             }
         }
     }
-    Some(projection)
+    projection
 }
 
 fn trim_text(text: &mut String, bytes: usize, truncated: &mut bool) {
@@ -1042,13 +905,6 @@ fn cut(value: &str, bytes: usize) -> &str {
     &value[..value.floor_char_boundary(bytes.min(value.len()))]
 }
 
-fn matches_native_turn(turn: &crate::state::ActiveTurn, value: &Value) -> bool {
-    turn.native
-        .as_deref()
-        .zip(field(value, "turnId"))
-        .is_some_and(|(active, received)| active == received)
-}
-
 pub(crate) fn is_terminal(status: TurnStatus) -> bool {
     matches!(
         status,
@@ -1064,16 +920,5 @@ pub(crate) fn interaction_id(interaction: &Interaction) -> &Id {
     match interaction {
         Interaction::Approval { interaction_id, .. }
         | Interaction::Input { interaction_id, .. } => interaction_id,
-    }
-}
-
-pub(crate) fn native_error(error: NativeError) -> WireError {
-    match error {
-        NativeError::Busy => public_error(ErrorCode::ResourceExhausted),
-        NativeError::InvalidRequest => public_error(ErrorCode::InvalidRequest),
-        NativeError::NativeRejected { code: -32601 } => {
-            reason(ErrorReason::AgentCapabilityUnavailable)
-        }
-        _ => reason(ErrorReason::AgentUnavailable),
     }
 }

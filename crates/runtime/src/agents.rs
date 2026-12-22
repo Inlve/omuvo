@@ -1,15 +1,16 @@
 use std::path::Path;
 
-use omuvo_agent_core::{NativeSession, NativeSessionPage, NativeTurn, Profile};
-use omuvo_claude_adapter::{ClaudeAdapter, Error as ClaudeError, History as ClaudeHistory};
-use omuvo_codex_adapter::{CodexAdapter, Error as CodexError};
-use omuvo_protocol::{ErrorCode, ErrorReason, WireError};
-use serde_json::Value;
+use omuvo_agent_core::{
+    InteractionHandle, InteractionResponse, NativeError, NativeHistory, NativeSession,
+    NativeSessionPage, Profile, StartOutcome,
+};
+use omuvo_claude_adapter::ClaudeAdapter;
+use omuvo_codex_adapter::CodexAdapter;
+use omuvo_protocol::{ErrorCode, ErrorReason, Id, WireError};
 
 use crate::{public_error, reason};
 
-pub(crate) const CODEX: &str = "codex";
-pub(crate) const CLAUDE: &str = "claude";
+pub(crate) const LEGACY_PROFILE: &str = "codex";
 
 pub(crate) struct Agent {
     pub profile: Profile,
@@ -19,11 +20,6 @@ pub(crate) struct Agent {
 pub(crate) enum Backend {
     Codex(CodexAdapter),
     Claude(ClaudeAdapter),
-}
-
-pub(crate) enum History {
-    Codex(Value),
-    Claude(ClaudeHistory),
 }
 
 pub(crate) enum Error {
@@ -40,26 +36,16 @@ impl Error {
     }
 }
 
-impl From<CodexError> for Error {
-    fn from(error: CodexError) -> Self {
-        if error == CodexError::OutcomeUnknown {
-            Self::OutcomeUnknown
-        } else {
-            Self::Failed(crate::native::native_error(error))
-        }
-    }
-}
-
-impl From<ClaudeError> for Error {
-    fn from(error: ClaudeError) -> Self {
+impl From<NativeError> for Error {
+    fn from(error: NativeError) -> Self {
         Self::Failed(match error {
-            ClaudeError::OutcomeUnknown => return Self::OutcomeUnknown,
-            ClaudeError::Missing => reason(ErrorReason::SessionMissing),
-            ClaudeError::Busy => reason(ErrorReason::SessionBusy),
-            ClaudeError::InvalidRequest => public_error(ErrorCode::InvalidRequest),
-            ClaudeError::Unavailable | ClaudeError::NativeRejected => {
-                reason(ErrorReason::AgentUnavailable)
-            }
+            NativeError::OutcomeUnknown => return Self::OutcomeUnknown,
+            NativeError::Unavailable => reason(ErrorReason::AgentUnavailable),
+            NativeError::Unsupported => reason(ErrorReason::AgentCapabilityUnavailable),
+            NativeError::Capacity => public_error(ErrorCode::ResourceExhausted),
+            NativeError::Busy => reason(ErrorReason::SessionBusy),
+            NativeError::Missing => reason(ErrorReason::SessionMissing),
+            NativeError::InvalidRequest => public_error(ErrorCode::InvalidRequest),
         })
     }
 }
@@ -77,43 +63,37 @@ impl Backend {
         })
     }
 
-    pub async fn read(&self, id: &str) -> Result<History, Error> {
+    pub async fn read(&self, id: &str) -> Result<NativeHistory, Error> {
         Ok(match self {
-            Self::Codex(adapter) => {
-                let value = match adapter.read(id, true).await {
-                    Err(CodexError::NativeRejected { .. }) => adapter.read(id, false).await?,
-                    result => result?,
-                };
-                History::Codex(value)
-            }
-            Self::Claude(adapter) => History::Claude(adapter.read(id).await?),
+            Self::Codex(adapter) => adapter.read(id).await?,
+            Self::Claude(adapter) => adapter.read(id).await?,
         })
     }
 
     pub async fn create(&self, path: &Path) -> Result<Option<NativeSession>, Error> {
         Ok(match self {
             Self::Codex(adapter) => adapter.create(path).await?,
-            Self::Claude(adapter) => Some(adapter.create(path).await?),
+            Self::Claude(adapter) => adapter.create(path).await?,
         })
     }
 
     pub async fn resume(&self, id: &str, path: &Path) -> Result<Option<NativeSession>, Error> {
         Ok(match self {
             Self::Codex(adapter) => adapter.resume(id, path).await?,
-            Self::Claude(adapter) => Some(adapter.resume(id, path).await?),
+            Self::Claude(adapter) => adapter.resume(id, path).await?,
         })
     }
 
     pub async fn start_turn(
         &self,
         id: &str,
-        turn: &str,
+        turn: &Id,
         text: &str,
         expected_cwd: &Path,
-    ) -> Result<Option<NativeTurn>, Error> {
+    ) -> Result<StartOutcome, Error> {
         Ok(match self {
-            Self::Codex(adapter) => adapter.start_turn(id, text).await?,
-            Self::Claude(adapter) => Some(adapter.start_turn(id, turn, text, expected_cwd).await?),
+            Self::Codex(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
+            Self::Claude(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
         })
     }
 
@@ -121,6 +101,17 @@ impl Backend {
         match self {
             Self::Codex(adapter) => adapter.interrupt(id, turn).await.map_err(Into::into),
             Self::Claude(adapter) => adapter.interrupt(id, turn).await.map_err(Into::into),
+        }
+    }
+
+    pub async fn respond(
+        &self,
+        handle: &InteractionHandle,
+        response: InteractionResponse,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Codex(adapter) => adapter.respond(handle, response).await.map_err(Into::into),
+            Self::Claude(_) => Err(NativeError::Unsupported.into()),
         }
     }
 

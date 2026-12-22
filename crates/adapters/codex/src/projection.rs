@@ -9,10 +9,6 @@ use serde_json::Value;
 pub const MAX_ITEM_TEXT_BYTES: usize = 16 * 1024;
 const MAX_INTERACTION_BYTES: usize = 16 * 1024;
 
-pub fn project_item(item: &Value, turn_id: &str) -> Option<TimelineItem> {
-    project_item_with_status(item, turn_id, TextStatus::Completed)
-}
-
 pub fn project_item_with_status(
     item: &Value,
     turn_id: &str,

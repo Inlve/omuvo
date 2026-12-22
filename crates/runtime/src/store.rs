@@ -158,10 +158,13 @@ impl Store {
             "INSERT INTO turns VALUES (?1, ?2, ?3)",
             params![session.as_str(), native, turn.as_str()],
         )?;
-        transaction.execute(
-            "UPDATE active_turns SET native=?2 WHERE session=?1",
-            params![session.as_str(), native],
+        let bound = transaction.execute(
+            "UPDATE active_turns SET native=?2 WHERE session=?1 AND turn=?3 AND native IS NULL",
+            params![session.as_str(), native, turn.as_str()],
         )?;
+        if bound != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         transaction.commit()
     }
 
@@ -198,7 +201,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn finalize_claude_turn(
+    pub fn finalize_observed_turn(
         &self,
         session: &Id,
         native: &str,
@@ -217,7 +220,7 @@ impl Store {
         transaction.commit()
     }
 
-    pub fn claude_turn_status(
+    pub fn observed_turn_status(
         &self,
         session: &Id,
         native: &str,

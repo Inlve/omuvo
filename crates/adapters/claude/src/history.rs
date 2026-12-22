@@ -7,12 +7,14 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat};
-use omuvo_agent_core::{NativeSession, NativeSessionPage};
-use omuvo_protocol::{TurnStatus, UtcTimestamp};
+use omuvo_agent_core::{
+    ItemKey, NativeHistory, NativeHistoryTurn, NativeItem, NativeSession, NativeSessionPage,
+};
+use omuvo_protocol::{Earlier, Id, TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Error, SessionCursor, parse_id};
+use crate::{Error, SessionCursor, parse_id, turn_identity};
 
 const MAX_PROJECTS: usize = 256;
 const MAX_DIRECTORY_ENTRIES: usize = 24_000;
@@ -22,17 +24,11 @@ const HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 const HISTORY_TURNS: usize = 64;
 const TEXT_BYTES: usize = 8 * 1024;
 
-pub struct History {
-    pub session: NativeSession,
-    pub turns: Vec<HistoryTurn>,
-    pub earlier: bool,
-}
-
-pub struct HistoryTurn {
-    pub id: String,
-    pub user: Option<String>,
-    pub assistant: Option<String>,
-    pub status: TurnStatus,
+struct HistoryTurn {
+    id: Uuid,
+    user: String,
+    assistant: Option<String>,
+    status: TurnStatus,
 }
 
 #[derive(Clone)]
@@ -149,17 +145,21 @@ impl Directory {
         found.ok_or(Error::Missing)
     }
 
-    pub fn read(&self, id: Uuid) -> Result<History, Error> {
+    pub fn read(&self, id: Uuid) -> Result<NativeHistory, Error> {
         let Record {
             session,
             file,
             cursor: _,
         } = self.locate(id)?;
         let (turns, earlier) = transcript(file, id)?;
-        Ok(History {
+        Ok(NativeHistory {
             session,
-            turns,
-            earlier,
+            turns: turns.into_iter().map(HistoryTurn::project).collect(),
+            earlier: if earlier {
+                Earlier::Omitted
+            } else {
+                Earlier::None
+            },
         })
     }
 
@@ -288,8 +288,8 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                 earlier = true;
             }
             turns.push_back(HistoryTurn {
-                id: entry.to_string(),
-                user: Some(text),
+                id: entry,
+                user: text,
                 assistant: None,
                 status: TurnStatus::Unknown,
             });
@@ -325,6 +325,63 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
         }
     }
     Ok((turns.into(), earlier))
+}
+
+impl HistoryTurn {
+    fn project(self) -> NativeHistoryTurn {
+        let identity = turn_identity(self.id);
+        let id = identity
+            .public_hint
+            .as_ref()
+            .expect("UUID turn has a public hint");
+        let mut items = vec![user_item(id, &self.user)];
+        if let Some(text) = self.assistant {
+            let status = match self.status {
+                TurnStatus::Completed => TextStatus::Completed,
+                TurnStatus::Stopped => TextStatus::Cancelled,
+                TurnStatus::Failed => TextStatus::Failed,
+                _ => TextStatus::Unknown,
+            };
+            items.push(assistant_item(id, &text, status));
+        }
+        NativeHistoryTurn {
+            identity,
+            status: self.status,
+            items,
+        }
+    }
+}
+
+pub(crate) fn user_item(id: &Id, text: &str) -> NativeItem {
+    NativeItem {
+        key: ItemKey {
+            domain: "claude-user",
+            value: id.as_str().into(),
+        },
+        projection: TimelineItem::User {
+            item_id: id.clone(),
+            turn_id: id.clone(),
+            text: text[..text.floor_char_boundary(4096.min(text.len()))].into(),
+            status: TextStatus::Completed,
+            truncated: text.len() > 4096,
+        },
+    }
+}
+
+pub(crate) fn assistant_item(id: &Id, text: &str, status: TextStatus) -> NativeItem {
+    NativeItem {
+        key: ItemKey {
+            domain: "claude-assistant",
+            value: id.as_str().into(),
+        },
+        projection: TimelineItem::Assistant {
+            item_id: id.clone(),
+            turn_id: id.clone(),
+            text: text[..text.floor_char_boundary(4096.min(text.len()))].into(),
+            status,
+            truncated: text.len() > 4096,
+        },
+    }
 }
 
 fn next_record(reader: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<bool, Error> {

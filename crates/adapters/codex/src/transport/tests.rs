@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use omuvo_agent_core::TimelineUpdate;
+use omuvo_protocol::{Id, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader, duplex, split},
@@ -7,12 +9,26 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use super::{Error, Event, RequestId, Transport, read_frame, supervise, write_message};
+use super::{
+    Error, Event, MAX_SERVER_REQUEST_IDS, RequestId, State, Transport, read_frame, receive,
+    supervise, write_message,
+};
 use crate::InteractionResponse;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn pair() -> (
+    Transport,
+    mpsc::Receiver<Event>,
+    impl AsyncBufRead + Unpin,
+    impl AsyncWrite + Unpin,
+) {
+    pair_with_timeout(TEST_TIMEOUT)
+}
+
+fn pair_with_timeout(
+    request_timeout: Duration,
+) -> (
     Transport,
     mpsc::Receiver<Event>,
     impl AsyncBufRead + Unpin,
@@ -28,12 +44,12 @@ fn pair() -> (
         BufReader::new(input),
         incoming,
         events,
-        TEST_TIMEOUT,
+        request_timeout,
     ));
     let transport = Transport {
         frames,
         next_id: Default::default(),
-        timeout: TEST_TIMEOUT,
+        timeout: request_timeout,
     };
     (
         transport,
@@ -65,7 +81,7 @@ async fn sets_zero_unload_delay_on_managed_threads() {
         let cwd = std::env::temp_dir();
         adapter.create(&cwd).await.unwrap();
         adapter.resume("managed", &cwd).await.unwrap();
-        adapter.read("managed", true).await.unwrap();
+        adapter.read("managed").await.unwrap();
     });
     for method in ["thread/start", "thread/resume", "thread/read"] {
         let request = read(&mut input).await;
@@ -78,7 +94,11 @@ async fn sets_zero_unload_delay_on_managed_threads() {
                 json!({ "thread_unload_delay_secs": 0 })
             );
         }
-        send(&mut output, json!({ "id": request["id"], "result": {} })).await;
+        send(
+            &mut output,
+            json!({ "id": request["id"], "result": { "thread": { "id": "managed" } } }),
+        )
+        .await;
     }
     calls.await.unwrap();
 }
@@ -101,8 +121,8 @@ async fn matches_native_responses_and_preserves_thread_events() {
     send(
         &mut output,
         json!({
-            "method": "turn/started",
-            "params": { "threadId": "example", "turn": { "id": "turn-a" } }
+            "method": "thread/closed",
+            "params": { "threadId": "example" }
         }),
     )
     .await;
@@ -112,11 +132,10 @@ async fn matches_native_responses_and_preserves_thread_events() {
     )
     .await;
 
-    let Event::Notification { method, params } = events.recv().await.unwrap() else {
-        panic!("expected turn notification");
+    let Event::Released { session_id } = events.recv().await.unwrap() else {
+        panic!("expected release notification");
     };
-    assert_eq!(method, "turn/started");
-    assert_eq!(params["turn"]["id"], "turn-a");
+    assert_eq!(session_id, "example");
     assert_eq!(
         pending.await.unwrap(),
         Ok(json!({ "thread": { "id": "example" } }))
@@ -138,12 +157,13 @@ async fn preserves_request_id_type_and_waits_for_native_resolution() {
         )
         .await;
 
-        let Event::Request { id, .. } = events.recv().await.unwrap() else {
+        let Event::InteractionRequested { handle, .. } = events.recv().await.unwrap() else {
             panic!("expected approval request");
         };
-        assert_eq!(id, RequestId::parse(&raw_id).unwrap());
         assert_eq!(
-            transport.respond(&id, InteractionResponse::Approve).await,
+            transport
+                .respond(&handle, InteractionResponse::Approve)
+                .await,
             Ok(())
         );
         assert_eq!(
@@ -155,7 +175,9 @@ async fn preserves_request_id_type_and_waits_for_native_resolution() {
             Err(mpsc::error::TryRecvError::Empty)
         ));
         assert_eq!(
-            transport.respond(&id, InteractionResponse::Approve).await,
+            transport
+                .respond(&handle, InteractionResponse::Approve)
+                .await,
             Err(Error::InvalidRequest)
         );
 
@@ -168,15 +190,15 @@ async fn preserves_request_id_type_and_waits_for_native_resolution() {
         )
         .await;
         let Event::InteractionResolved {
-            id: resolved,
-            thread_id,
+            handle: resolved,
+            session_id,
             response_written,
         } = events.recv().await.unwrap()
         else {
             panic!("expected native confirmation");
         };
-        assert_eq!(resolved, id);
-        assert_eq!(thread_id, "example");
+        assert_eq!(resolved, handle);
+        assert_eq!(session_id, "example");
         assert!(response_written);
     }
 }
@@ -188,7 +210,7 @@ async fn withdrawn_native_request_cannot_confirm_an_unwritten_decision() {
         "id": 11, "method": "item/commandExecution/requestApproval",
         "params": { "threadId": "example", "turnId": "turn-a", "itemId": "item-a", "command": "printf fixture" }
     })).await;
-    let Event::Request { id, .. } = events.recv().await.unwrap() else {
+    let Event::InteractionRequested { handle, .. } = events.recv().await.unwrap() else {
         panic!("expected approval")
     };
     send(
@@ -206,9 +228,107 @@ async fn withdrawn_native_request_cannot_confirm_an_unwritten_decision() {
     };
     assert!(!response_written);
     assert_eq!(
-        transport.respond(&id, InteractionResponse::Approve).await,
+        transport
+            .respond(&handle, InteractionResponse::Approve)
+            .await,
         Err(Error::InvalidRequest)
     );
+}
+
+#[tokio::test]
+async fn duplicate_native_resolution_cannot_settle_a_reused_server_request_id() {
+    let (transport, mut events, mut input, mut output) = pair();
+    let request = |request_id, turn_id: &str| {
+        json!({
+            "id": request_id, "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "example", "turnId": turn_id, "itemId": turn_id, "command": "printf fixture" }
+        })
+    };
+    let resolution = |request_id| {
+        json!({
+            "method": "serverRequest/resolved", "params": { "requestId": request_id, "threadId": "example" }
+        })
+    };
+
+    send(&mut output, request(7, "turn-a")).await;
+    let Event::InteractionRequested { handle, .. } = events.recv().await.unwrap() else {
+        panic!("expected initial approval");
+    };
+    transport
+        .respond(&handle, InteractionResponse::Approve)
+        .await
+        .unwrap();
+    assert_eq!(read(&mut input).await["result"]["decision"], "accept");
+    send(&mut output, resolution(7)).await;
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::InteractionResolved {
+        handle: resolved, response_written: true, ..
+    } if resolved == handle)
+    );
+
+    send(&mut output, request(7, "turn-b")).await;
+    let rejected = read(&mut input).await;
+    assert_eq!(rejected["id"], 7);
+    assert_eq!(rejected["error"]["code"], -32600);
+    send(&mut output, resolution(7)).await;
+    send(&mut output, request(8, "turn-b")).await;
+    let Event::InteractionRequested {
+        handle: next, turn, ..
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected only the new approval");
+    };
+    assert_eq!(turn.native_id, "turn-b");
+    assert_ne!(handle, next);
+    assert_eq!(
+        transport
+            .respond(&handle, InteractionResponse::Approve)
+            .await,
+        Err(Error::InvalidRequest)
+    );
+    transport
+        .respond(&next, InteractionResponse::Approve)
+        .await
+        .unwrap();
+    assert_eq!(read(&mut input).await["id"], 8);
+    send(&mut output, resolution(8)).await;
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::InteractionResolved {
+        handle: resolved, response_written: true, ..
+    } if resolved == next)
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn server_request_id_capacity_keeps_the_reuse_fence_closed() {
+    let mut state = State {
+        seen_server_requests: (0..MAX_SERVER_REQUEST_IDS as i64)
+            .map(RequestId::Number)
+            .collect(),
+        ..State::default()
+    };
+    let (events, mut receiver) = mpsc::channel(8);
+    let (read_side, mut write_side) = duplex(4096);
+    let mut input = BufReader::new(read_side);
+    for (request_id, expected_code) in [(7, -32600), (MAX_SERVER_REQUEST_IDS, -32603)] {
+        receive(
+            &mut write_side,
+            &events,
+            &mut state,
+            json!({
+                "id": request_id, "method": "item/commandExecution/requestApproval",
+                "params": { "threadId": "example", "turnId": "turn", "itemId": "item", "command": "printf fixture" }
+            }),
+            TEST_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&mut input).await["error"]["code"], expected_code);
+    }
+    assert_eq!(state.seen_server_requests.len(), MAX_SERVER_REQUEST_IDS);
+    assert!(state.interactions.is_empty());
+    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -231,17 +351,19 @@ async fn answers_user_input_and_declines_unsupported_requests() {
         }),
     )
     .await;
-    let Event::Request { id, .. } = events.recv().await.unwrap() else {
+    let Event::InteractionRequested { handle, .. } = events.recv().await.unwrap() else {
         panic!("expected user input request");
     };
     assert_eq!(
-        transport.respond(&id, InteractionResponse::Approve).await,
+        transport
+            .respond(&handle, InteractionResponse::Approve)
+            .await,
         Err(Error::InvalidRequest)
     );
     assert_eq!(
         transport
             .respond(
-                &id,
+                &handle,
                 InteractionResponse::Answers(
                     [("editor".to_owned(), vec!["vim".to_owned()])].into()
                 )
@@ -265,4 +387,200 @@ async fn reports_uncertain_outcome_if_native_disconnects_after_dispatch() {
     drop(input);
     drop(output);
     assert_eq!(pending.await.unwrap(), Err(Error::OutcomeUnknown));
+}
+
+#[tokio::test]
+async fn binds_early_codex_events_to_the_acknowledged_native_turn() {
+    let (transport, mut events, mut input, mut output) = pair();
+    let public = Id::new("reserved").unwrap();
+    let reserved = public.clone();
+    let pending = tokio::spawn(async move {
+        transport
+            .request_start("turn/start", json!({}), "example", &reserved)
+            .await
+    });
+    let request = read(&mut input).await;
+    send(
+        &mut output,
+        json!({
+            "method": "turn/completed",
+            "params": { "threadId": "example", "turn": { "id": "old", "status": "completed" } }
+        }),
+    )
+    .await;
+    send(&mut output, json!({
+        "id": 11, "method": "item/commandExecution/requestApproval",
+        "params": { "threadId": "example", "turnId": "old", "itemId": "item-old", "command": "printf old" }
+    })).await;
+    send(&mut output, json!({
+        "id": 12, "method": "item/commandExecution/requestApproval",
+        "params": { "threadId": "example", "turnId": "new", "itemId": "item-new", "command": "printf new" }
+    })).await;
+    assert!(events.try_recv().is_err());
+    send(
+        &mut output,
+        json!({
+            "id": request["id"], "result": { "turn": { "id": "new", "status": "inProgress" } }
+        }),
+    )
+    .await;
+    assert_eq!(read(&mut input).await["id"], 11);
+    pending.await.unwrap().unwrap();
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::Started { turn, .. }
+        if turn.native_id == "new" && turn.public_hint.as_ref() == Some(&public))
+    );
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::InteractionRequested { turn, .. }
+        if turn.native_id == "new" && turn.public_hint.as_ref() == Some(&public))
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn expires_buffered_approvals_when_start_is_unconfirmed() {
+    let (transport, mut events, mut input, mut output) =
+        pair_with_timeout(Duration::from_millis(100));
+    let first_transport = transport.clone();
+    let first = tokio::spawn(async move {
+        first_transport
+            .request_start(
+                "turn/start",
+                json!({}),
+                "example",
+                &Id::new("first").unwrap(),
+            )
+            .await
+    });
+    let request = read(&mut input).await;
+    send(&mut output, json!({
+        "id": 11, "method": "item/commandExecution/requestApproval",
+        "params": { "threadId": "example", "turnId": "old", "itemId": "old-item", "command": "printf old" }
+    })).await;
+
+    assert_eq!(first.await.unwrap(), Err(Error::OutcomeUnknown));
+    let rejection = read(&mut input).await;
+    assert_eq!(rejection["id"], 11);
+    assert_eq!(rejection["error"]["code"], -32601);
+    send(
+        &mut output,
+        json!({
+            "id": request["id"], "result": { "turn": { "id": "old", "status": "inProgress" } }
+        }),
+    )
+    .await;
+
+    let second = tokio::spawn(async move {
+        transport
+            .request_start(
+                "turn/start",
+                json!({}),
+                "example",
+                &Id::new("second").unwrap(),
+            )
+            .await
+    });
+    let request = read(&mut input).await;
+    send(
+        &mut output,
+        json!({
+            "id": request["id"], "result": { "turn": { "id": "new", "status": "inProgress" } }
+        }),
+    )
+    .await;
+    second.await.unwrap().unwrap();
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::Started { turn, .. }
+        if turn.native_id == "new" && turn.public_hint.as_ref().is_some_and(|id| id.as_str() == "second"))
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn terminal_start_reply_supplies_only_terminal_evidence() {
+    let (transport, mut events, mut input, mut output) = pair();
+    let pending = tokio::spawn(async move {
+        transport
+            .request_start(
+                "turn/start",
+                json!({}),
+                "example",
+                &Id::new("reserved").unwrap(),
+            )
+            .await
+    });
+    let request = read(&mut input).await;
+    send(
+        &mut output,
+        json!({
+            "id": request["id"], "result": { "turn": { "id": "terminal", "status": "completed" } }
+        }),
+    )
+    .await;
+    pending.await.unwrap().unwrap();
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::Finished { turn, status: TurnStatus::Completed, .. }
+        if turn.native_id == "terminal" && turn.public_hint.as_ref().is_some_and(|id| id.as_str() == "reserved"))
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn terminal_evidence_retains_matching_timeline_before_the_reply() {
+    let (transport, mut events, mut input, mut output) = pair();
+    let pending = tokio::spawn(async move {
+        transport
+            .request_start(
+                "turn/start",
+                json!({}),
+                "example",
+                &Id::new("reserved").unwrap(),
+            )
+            .await
+    });
+    let request = read(&mut input).await;
+    send(&mut output, json!({
+        "method": "item/started",
+        "params": { "threadId": "example", "turnId": "new", "item": { "id": "item", "type": "agentMessage", "text": "" } }
+    })).await;
+    send(&mut output, json!({
+        "method": "item/agentMessage/delta",
+        "params": { "threadId": "example", "turnId": "old", "itemId": "old-item", "delta": "stale" }
+    })).await;
+    send(&mut output, json!({
+        "method": "item/agentMessage/delta",
+        "params": { "threadId": "example", "turnId": "new", "itemId": "item", "delta": "answer" }
+    })).await;
+    send(
+        &mut output,
+        json!({
+            "method": "turn/completed",
+            "params": { "threadId": "example", "turn": { "id": "new", "status": "completed" } }
+        }),
+    )
+    .await;
+    send(
+        &mut output,
+        json!({
+            "id": request["id"], "result": { "turn": { "id": "new", "status": "inProgress" } }
+        }),
+    )
+    .await;
+    pending.await.unwrap().unwrap();
+    let Event::FinishedWithTimeline {
+        turn,
+        status: TurnStatus::Completed,
+        updates,
+        ..
+    } = events.recv().await.unwrap()
+    else {
+        panic!("expected terminal evidence with timeline updates");
+    };
+    assert_eq!(turn.native_id, "new");
+    assert_eq!(turn.public_hint, Some(Id::new("reserved").unwrap()));
+    assert!(
+        matches!(updates.as_slice(), [TimelineUpdate::Item(item), TimelineUpdate::Text { item: key, text }]
+        if key == &item.key && text == "answer")
+    );
+    assert!(events.try_recv().is_err());
 }

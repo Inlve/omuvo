@@ -138,6 +138,17 @@ function streamModelReply(response: ServerResponse) {
   };
 }
 
+export async function installScriptedCodex(executable: string, directory: string, journal: string) {
+  const source = await readFile(new URL('scripted-codex.mjs', import.meta.url), 'utf8');
+  await writeFile(
+    executable,
+    source
+      .replace('__OMUVO_WORKSPACE__', JSON.stringify(directory))
+      .replace('__OMUVO_TEST_JOURNAL__', JSON.stringify(journal)),
+    { mode: 0o700 },
+  );
+}
+
 export async function bootstrap(context: TestContext, mode: 'native' | 'scripted' | 'claude') {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
   const cleanup: Array<() => Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
@@ -183,15 +194,8 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   if (mode === 'native') {
     await installModelFixture(codexHome, cleanup, model);
   } else {
-    const source = await readFile(new URL('scripted-codex.mjs', import.meta.url), 'utf8');
     executable = join(root, 'fixture-codex');
-    await writeFile(
-      executable,
-      source
-        .replace('__OMUVO_WORKSPACE__', JSON.stringify(workingDirectory))
-        .replace('__OMUVO_TEST_JOURNAL__', JSON.stringify(journal)),
-      { mode: 0o700 },
-    );
+    await installScriptedCodex(executable, workingDirectory, journal);
   }
   const claudeHome = join(home, '.claude');
   const args = [

@@ -21,7 +21,7 @@ use omuvo_protocol::{
 };
 use tokio::sync::mpsc;
 
-use agents::{Agent, Backend, CLAUDE, CODEX};
+use agents::{Agent, Backend, LEGACY_PROFILE};
 use state::{Result, State, success, within_message_budget};
 use store::Store;
 
@@ -114,25 +114,26 @@ impl Runtime {
         let store = Store::open(state_directory)?;
         let state = State::new(store).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
-        let mut codex_events = None;
-        let mut claude_events = None;
+        let mut event_streams = Vec::new();
         if let Some(executable) = codex
             && let Ok((adapter, events)) = CodexAdapter::spawn(executable).await
         {
+            let profile = omuvo_codex_adapter::default_profile();
+            event_streams.push((profile.id.clone(), events));
             agents.push(Agent {
-                profile: omuvo_codex_adapter::default_profile(),
+                profile,
                 backend: Backend::Codex(adapter),
             });
-            codex_events = Some(events);
         }
         if let Some(executable) = claude
             && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
         {
+            let profile = omuvo_claude_adapter::default_profile();
+            event_streams.push((profile.id.clone(), events));
             agents.push(Agent {
-                profile: omuvo_claude_adapter::default_profile(),
+                profile,
                 backend: Backend::Claude(adapter),
             });
-            claude_events = Some(events);
         }
         if agents.is_empty() {
             return Err(StartupError::Adapter);
@@ -142,7 +143,7 @@ impl Runtime {
             agents,
             workspace,
         }));
-        if let Some(mut events) = codex_events {
+        for (profile, mut events) in event_streams {
             let core = Arc::downgrade(&runtime.0);
             tokio::spawn(async move {
                 loop {
@@ -150,25 +151,9 @@ impl Runtime {
                     let Some(core) = core.upgrade() else { break };
                     let runtime = Self(core);
                     if let Some(event) = event {
-                        runtime.native_event(event).await;
+                        runtime.native_event(&profile, event).await;
                     } else {
-                        runtime.native_disconnected(CODEX);
-                        break;
-                    }
-                }
-            });
-        }
-        if let Some(mut events) = claude_events {
-            let core = Arc::downgrade(&runtime.0);
-            tokio::spawn(async move {
-                loop {
-                    let event = events.recv().await;
-                    let Some(core) = core.upgrade() else { break };
-                    let runtime = Self(core);
-                    if let Some(event) = event {
-                        runtime.claude_event(event);
-                    } else {
-                        runtime.native_disconnected(CLAUDE);
+                        runtime.native_disconnected(profile.as_str());
                         break;
                     }
                 }
@@ -191,13 +176,6 @@ impl Runtime {
             .agents
             .iter()
             .find(|agent| agent.profile.id.as_str() == profile)
-    }
-
-    fn codex(&self) -> Option<&CodexAdapter> {
-        self.agent(CODEX).and_then(|agent| match &agent.backend {
-            Backend::Codex(adapter) => Some(adapter),
-            Backend::Claude(_) => None,
-        })
     }
 
     fn require_action(&self, profile_id: Option<&Id>, action: Action) -> Result<&Agent> {
@@ -256,7 +234,7 @@ impl Runtime {
                 .filter(|method| {
                     *method != Method::SessionCreate
                         || discovers_profiles
-                        || self.agent(CODEX).is_some()
+                        || self.agent(LEGACY_PROFILE).is_some()
                 })
                 .filter(|method| {
                     self.0
@@ -494,6 +472,9 @@ fn failure(request_id: Id, error: WireError) -> Message {
         error,
     }))
 }
+
+#[cfg(all(test, unix))]
+mod lifecycle_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
