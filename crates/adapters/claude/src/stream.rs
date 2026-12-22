@@ -1,11 +1,11 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{collections::HashSet, path::Path, process::Stdio, time::Duration};
 
 use omuvo_agent_core::{NativeItem, TurnIdentity};
 use omuvo_protocol::{TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, Command},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
     sync::{mpsc, oneshot},
     time::timeout,
 };
@@ -21,6 +21,9 @@ const MAX_HELP_BYTES: u64 = 256 * 1024;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 32 * 1024;
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_API_MESSAGES: usize = 128;
 const OPTIONS: &[&str] = &[
     "--bare",
     "--safe-mode",
@@ -88,14 +91,28 @@ pub(crate) async fn probe(executable: &Path, cwd: &Path) -> Result<(), Error> {
     .map_err(|_| Error::Unavailable)?
 }
 
+pub(crate) struct Connection {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    line: Vec<u8>,
+    messages: HashSet<String>,
+}
+
+pub(crate) struct Turn {
+    pub id: Uuid,
+    pub text: String,
+    pub cancelled: oneshot::Receiver<()>,
+}
+
 pub(crate) fn launch(
     executable: &Path,
     cwd: &Path,
     config: &Path,
     session: Uuid,
     resumed: bool,
-) -> Result<Child, Error> {
-    command(executable, cwd)
+) -> Result<Connection, Error> {
+    let mut child = command(executable, cwd)
         .env("CLAUDE_CONFIG_DIR", config)
         .stdin(Stdio::piped())
         .args([
@@ -125,105 +142,152 @@ pub(crate) fn launch(
         ])
         .arg(session.to_string())
         .spawn()
-        .map_err(|_| Error::Unavailable)
-}
-
-pub(crate) async fn drive(
-    mut child: Child,
-    text: &str,
-    session: Uuid,
-    turn: Uuid,
-    events: &mpsc::Sender<Event>,
-    mut cancelled: oneshot::Receiver<()>,
-) -> (TurnStatus, bool) {
-    let identity = turn_identity(turn);
-    let public = identity
-        .public_hint
-        .as_ref()
-        .expect("UUID turn has a public hint");
-    let mut projection = Projection {
-        session: session.to_string(),
-        user: Some(user_item(public, text)),
-        assistant: assistant_item(public, "", TextStatus::Streaming),
-        turn: identity,
-        sent_bytes: 0,
-        fallback: String::new(),
-        result: None,
-        confirmed: false,
-    };
-    let result = tokio::select! {
-        stop = &mut cancelled => {
-            let status = if child.kill().await.is_ok() && stop.is_ok() {
-                TurnStatus::Stopped
-            } else {
-                TurnStatus::Unknown
-            };
-            return (status, projection.confirmed);
-        }
-        result = timeout(TURN_TIMEOUT, exchange(&mut child, text, &mut projection, events)) => result,
-    };
-    if let Ok(Ok(status)) = result {
-        (status, projection.confirmed)
-    } else {
-        let _ = child.kill().await;
-        (TurnStatus::Unknown, projection.confirmed)
-    }
-}
-
-async fn exchange(
-    child: &mut Child,
-    text: &str,
-    projection: &mut Projection,
-    events: &mpsc::Sender<Event>,
-) -> Result<TurnStatus, Error> {
-    let mut stdin = child.stdin.take().ok_or(Error::Unavailable)?;
-    let mut input = serde_json::to_vec(&json!({
-        "type": "user",
-        "session_id": projection.session,
-        "uuid": projection.turn.native_id,
-        "parent_tool_use_id": null,
-        "message": {
-            "role": "user",
-            "content": [{"type": "text", "text": text}],
-        },
-    }))
-    .map_err(|_| Error::InvalidRequest)?;
-    input.push(b'\n');
-    stdin
-        .write_all(&input)
-        .await
-        .map_err(|_| Error::OutcomeUnknown)?;
-    stdin.shutdown().await.map_err(|_| Error::OutcomeUnknown)?;
-    drop(stdin);
+        .map_err(|_| Error::Unavailable)?;
+    let stdin = child.stdin.take().ok_or(Error::Unavailable)?;
     let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    while next_frame(&mut reader, &mut line).await? {
-        let value: Value = serde_json::from_slice(&line).map_err(|_| Error::OutcomeUnknown)?;
-        projection.apply(&value, events).await?;
-    }
-    let code = child.wait().await.map_err(|_| Error::OutcomeUnknown)?;
-    match projection.result {
-        Some(TurnStatus::Failed) => Ok(TurnStatus::Failed),
-        Some(TurnStatus::Completed) if code.success() => Ok(TurnStatus::Completed),
-        _ => Err(Error::OutcomeUnknown),
-    }
+    Ok(Connection {
+        child,
+        stdin,
+        stdout: BufReader::new(stdout),
+        line: Vec::new(),
+        messages: HashSet::new(),
+    })
 }
 
-async fn next_frame(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    line: &mut Vec<u8>,
-) -> Result<bool, Error> {
-    line.clear();
-    let length = reader
-        .take((MAX_FRAME_BYTES + 1) as u64)
-        .read_until(b'\n', line)
-        .await
-        .map_err(|_| Error::OutcomeUnknown)?;
-    if length > MAX_FRAME_BYTES {
-        return Err(Error::OutcomeUnknown);
+impl Connection {
+    pub(crate) async fn next_turn(
+        &mut self,
+        turns: &mut mpsc::Receiver<Turn>,
+        shutdown: &mut oneshot::Receiver<()>,
+        events: &mpsc::Sender<Event>,
+    ) -> Option<Turn> {
+        let idle = tokio::time::sleep(IDLE_TIMEOUT);
+        tokio::pin!(idle);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut *shutdown => return None,
+                _ = events.closed() => return None,
+                _ = &mut idle => return None,
+                turn = turns.recv() => return turn,
+                frame = self.next_frame() => {
+                    if frame.is_err() {
+                        return None;
+                    }
+                }
+            }
+        }
     }
-    Ok(length > 0)
+
+    pub(crate) async fn drive(
+        &mut self,
+        session: Uuid,
+        mut turn: Turn,
+        events: &mpsc::Sender<Event>,
+    ) -> (TurnStatus, bool) {
+        match turn.cancelled.try_recv() {
+            Ok(()) => return (self.interrupt().await, false),
+            Err(oneshot::error::TryRecvError::Closed) => return (TurnStatus::Unknown, false),
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        let identity = turn_identity(turn.id);
+        let public = identity
+            .public_hint
+            .as_ref()
+            .expect("UUID turn has a public hint");
+        let mut projection = Projection {
+            session: session.to_string(),
+            user: Some(user_item(public, &turn.text)),
+            assistant: assistant_item(public, "", TextStatus::Streaming),
+            turn: identity,
+            sent_bytes: 0,
+            fallback: String::new(),
+            confirmed: false,
+            message: None,
+        };
+        let status = tokio::select! {
+            biased;
+            result = timeout(TURN_TIMEOUT, self.exchange(&turn.text, &mut projection, events)) => {
+                result.ok().and_then(Result::ok).unwrap_or(TurnStatus::Unknown)
+            }
+            stop = &mut turn.cancelled => {
+                if stop.is_ok() { self.interrupt().await } else { TurnStatus::Unknown }
+            }
+            _ = events.closed() => TurnStatus::Unknown,
+        };
+        (status, projection.confirmed)
+    }
+
+    async fn interrupt(&mut self) -> TurnStatus {
+        if matches!(self.child.try_wait(), Ok(None)) && self.child.kill().await.is_ok() {
+            TurnStatus::Stopped
+        } else {
+            TurnStatus::Unknown
+        }
+    }
+
+    async fn exchange(
+        &mut self,
+        text: &str,
+        projection: &mut Projection,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<TurnStatus, Error> {
+        let mut input = serde_json::to_vec(&json!({
+            "type": "user",
+            "session_id": projection.session,
+            "uuid": projection.turn.native_id,
+            "parent_tool_use_id": null,
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": text}],
+            },
+        }))
+        .map_err(|_| Error::InvalidRequest)?;
+        input.push(b'\n');
+        self.stdin
+            .write_all(&input)
+            .await
+            .map_err(|_| Error::OutcomeUnknown)?;
+        loop {
+            let frame = self.next_frame().await?;
+            if let Some(status) = projection.apply(&frame, &mut self.messages, events).await? {
+                return Ok(status);
+            }
+        }
+    }
+
+    async fn next_frame(&mut self) -> Result<Value, Error> {
+        loop {
+            let chunk = self
+                .stdout
+                .fill_buf()
+                .await
+                .map_err(|_| Error::OutcomeUnknown)?;
+            if chunk.is_empty() {
+                return Err(Error::OutcomeUnknown);
+            }
+            let end = chunk.iter().position(|byte| *byte == b'\n');
+            let size = end.map_or(chunk.len(), |end| end + 1);
+            if self.line.len() + size > MAX_FRAME_BYTES {
+                return Err(Error::OutcomeUnknown);
+            }
+            self.line.extend_from_slice(&chunk[..size]);
+            self.stdout.consume(size);
+            if end.is_some() {
+                let result = serde_json::from_slice(&self.line).map_err(|_| Error::OutcomeUnknown);
+                self.line.clear();
+                return result;
+            }
+        }
+    }
+
+    pub(crate) async fn close(mut self, graceful: bool) -> bool {
+        drop(self.stdin);
+        if graceful && matches!(timeout(EXIT_TIMEOUT, self.child.wait()).await, Ok(Ok(_))) {
+            return true;
+        }
+        self.child.kill().await.is_ok() || matches!(self.child.try_wait(), Ok(Some(_)))
+    }
 }
 
 struct Projection {
@@ -233,15 +297,20 @@ struct Projection {
     assistant: NativeItem,
     sent_bytes: usize,
     fallback: String,
-    result: Option<TurnStatus>,
     confirmed: bool,
+    message: Option<String>,
 }
 
 impl Projection {
-    async fn apply(&mut self, frame: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+    async fn apply(
+        &mut self,
+        frame: &Value,
+        messages: &mut HashSet<String>,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<Option<TurnStatus>, Error> {
         match frame["type"].as_str() {
             Some("stream_event" | "assistant" | "result") => {
-                if frame["session_id"].as_str() != Some(&self.session) || self.result.is_some() {
+                if frame["session_id"].as_str() != Some(&self.session) {
                     return Err(Error::OutcomeUnknown);
                 }
             }
@@ -249,27 +318,40 @@ impl Projection {
                 if frame["session_id"].as_str() != Some(&self.session) {
                     return Err(Error::OutcomeUnknown);
                 }
-                return Ok(());
+                return Ok(None);
             }
             Some("user")
                 if frame["session_id"].as_str() == Some(&self.session)
                     && frame["uuid"].as_str() == Some(&self.turn.native_id)
                     && frame["parent_tool_use_id"].is_null() =>
             {
-                return self.confirm(events).await;
+                self.confirm(events).await?;
+                return Ok(None);
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         }
-        if frame["parent_tool_use_id"].as_str().is_some() {
-            return Ok(());
+        if !frame["parent_tool_use_id"].is_null() {
+            return Ok(None);
         }
         match frame["type"].as_str() {
             Some("stream_event") => {
                 let event = &frame["event"];
-                if event["type"] == "message_start" {
+                let message = frame["api_message_id"].as_str();
+                if event["type"] == "message_start" && self.matches_input(frame) {
+                    let Some(id) = message.filter(|id| !id.is_empty() && id.len() <= 1024) else {
+                        return Ok(None);
+                    };
+                    if self.message.as_deref() != Some(id) {
+                        if messages.len() >= MAX_API_MESSAGES || !messages.insert(id.to_owned()) {
+                            return Err(Error::OutcomeUnknown);
+                        }
+                        self.message = Some(id.to_owned());
+                    }
                     self.confirm(events).await?;
                 }
                 if event["type"] == "content_block_delta"
+                    && self.message.is_some()
+                    && message == self.message.as_deref()
                     && event["delta"]["type"] == "text_delta"
                     && let Some(text) = event["delta"]["text"].as_str()
                 {
@@ -277,7 +359,8 @@ impl Projection {
                 }
             }
             Some("assistant") => {
-                if self.sent_bytes == 0
+                if self.matches_input(frame)
+                    && self.sent_bytes == 0
                     && frame["is_error"] != true
                     && frame["error"].is_null()
                     && let Some(text) = public_text(&frame["message"]["content"])
@@ -290,6 +373,12 @@ impl Projection {
                 }
             }
             Some("result") => {
+                if frame["user_message_uuid"].is_null() {
+                    return Err(Error::OutcomeUnknown);
+                }
+                if !self.matches_input(frame) {
+                    return Ok(None);
+                }
                 let status = match (frame["is_error"].as_bool(), frame["subtype"].as_str()) {
                     (Some(false), Some("success")) => TurnStatus::Completed,
                     (Some(true), Some(_)) => TurnStatus::Failed,
@@ -302,11 +391,15 @@ impl Projection {
                 if status == TurnStatus::Completed {
                     self.confirm(events).await?;
                 }
-                self.result = Some(status);
+                return Ok(Some(status));
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
+    }
+
+    fn matches_input(&self, frame: &Value) -> bool {
+        frame["user_message_uuid"].as_str() == Some(&self.turn.native_id)
     }
 
     async fn confirm(&mut self, events: &mpsc::Sender<Event>) -> Result<(), Error> {

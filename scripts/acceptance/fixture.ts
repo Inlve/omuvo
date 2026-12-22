@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
-import { installClaudeFixture } from './claude-model.ts';
+import { installClaudeFixture, installClaudePidWrapper } from './claude-model.ts';
 import { installPiFixture } from './pi-model.ts';
 
 const proxy = 'http://127.0.0.1:1';
@@ -204,6 +204,7 @@ export async function bootstrap(
     await installScriptedCodex(executable, workingDirectory, journal);
   }
   const claudeHome = join(home, '.claude');
+  const claudePids = join(root, 'claude-pids');
   const args = [
     '--workspace',
     workingDirectory,
@@ -214,9 +215,11 @@ export async function bootstrap(
   ];
   if (mode === 'claude') {
     await mkdir(claudeHome);
+    const wrapper = join(root, 'tracked-claude');
+    await installClaudePidWrapper(wrapper);
     const countRequests = await installClaudeFixture(claudeHome, cleanup);
     context.after(() => context.diagnostic('Local Claude fixture requests: ' + countRequests()));
-    args.push('--claude', process.env.OMUVO_TEST_CLAUDE ?? 'claude');
+    args.push('--claude', wrapper);
   }
   let piRequests: Awaited<ReturnType<typeof installPiFixture>> = [];
   if (mode === 'pi') {
@@ -231,8 +234,11 @@ export async function bootstrap(
           ? {
               ...env,
               CLAUDE_CONFIG_DIR: claudeHome,
+              DISABLE_NONESSENTIAL_TRAFFIC: '1',
               MAX_THINKING_TOKENS: '0',
               CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1024',
+              OMUVO_TEST_CLAUDE_REAL: process.env.OMUVO_TEST_CLAUDE ?? 'claude',
+              OMUVO_TEST_CLAUDE_PIDS: claudePids,
             }
           : mode === 'pi'
             ? { ...env, PI_CODING_AGENT_DIR: piAgent }
@@ -297,6 +303,7 @@ export async function bootstrap(
   return {
     runtime,
     claudeHome,
+    claudePids,
     piAgent,
     piSessions,
     piRequests,
