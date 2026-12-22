@@ -9,8 +9,8 @@ import {
   ScanSearch,
 } from 'lucide-react';
 import { RequestError, RuntimeClient } from '@omuvo/client';
+import { createPlatformActions } from '@omuvo/platform';
 import type {
-  Capability,
   ErrorReason,
   InteractionResponse,
   OperationReceipt,
@@ -18,15 +18,17 @@ import type {
 } from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
+import { CodeActionProvider } from './CodeBlockActions';
 import { Conversation } from './Conversation';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
 import { Sidebar } from './Sidebar';
 import { Workbench, useNarrowWorkbench } from './Workbench';
-import { usesLocalModel } from './agent';
+import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { useOrganization } from './organization';
+import { hasRuntimeCapability, sessionActions } from './sessionActions';
 import { useRuntime, useSession, useSessions, waitForSnapshot } from './useSessions';
 import { workbenchLabels as labels } from './workbenchLabels';
 import './styles.css';
@@ -37,12 +39,18 @@ const suggestions = [
   [ScanSearch, 'welcome.debug.label', 'welcome.debug.prompt'],
 ] as const;
 
-function Welcome({ onSuggest }: { onSuggest: (prompt: string) => void }) {
+function Welcome({
+  onSuggest,
+  localModelFixture,
+}: {
+  onSuggest: (prompt: string) => void;
+  localModelFixture: boolean;
+}) {
   return (
     <section className="welcome" aria-label={translate('welcome.label')}>
       <SignalArt />
       <h2>{translate('welcome.title')}</h2>
-      <p>{usesLocalModel ? labels.localModelWelcome : translate('welcome.description')}</p>
+      <p>{localModelFixture ? labels.localModelWelcome : translate('welcome.description')}</p>
       <div className="suggestions">
         {suggestions.map(([Icon, label, prompt]) => (
           <button type="button" onClick={() => onSuggest(translate(prompt))} key={label}>
@@ -76,7 +84,7 @@ type Notice = {
 const conflictMessages: Partial<Record<ErrorReason, string>> = {
   stale_revision: '会话已在另一端更新。请核对最新状态后再发送，草稿已保留。',
   session_busy: '会话正在执行任务。任务结束后可以继续发送，草稿已保留。',
-  native_session_occupied: '会话正在被其他 Codex 客户端使用，草稿已保留。',
+  native_session_occupied: '会话正在被其他客户端使用，草稿已保留。',
   stale_turn: '当前轮次已经变化。',
   interaction_closed: '这项交互已经处理。',
   interaction_expired: '这项交互已过期。',
@@ -89,7 +97,7 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : '操作失败';
 }
 
-function App() {
+function App({ localModelFixture }: { localModelFixture: boolean }) {
   const [client] = useState(() => new RuntimeClient());
   const [open, setOpen] = useState(() => !matchMedia('(max-width: 680px)').matches);
   const [currentId, setCurrentId] = useState(sessionIdFromUrl);
@@ -107,8 +115,7 @@ function App() {
 
   const connection = useRuntime(client);
   const connected = connection.status === 'ready';
-  const can = (method: Capability) => connected && connection.capabilities.includes(method);
-  const list = useSessions(client, can('Session.list'));
+  const list = useSessions(client, hasRuntimeCapability(connection, 'Session.list'));
   const { view, retry } = useSession(client, currentId, list.putSession);
   const snapshot = view?.snapshot;
   const key = currentId ?? organization.draftKey;
@@ -121,28 +128,21 @@ function App() {
   const activeChange = selectedChange?.sessionId === currentId ? selectedChange.itemId : '';
   const requests = snapshot?.interactions ?? [];
   const turn = snapshot?.turn;
-  const running =
-    turn?.status === 'starting' || turn?.status === 'running' || turn?.status === 'stopping';
-  const ready = connected && view?.status === 'ready' && Boolean(snapshot);
   const recovery = notice?.recovery;
   const locked = Boolean(recovery && !recovery.released);
-  const mayRelease = Boolean(
-    recovery?.checked &&
-    locked &&
-    connected &&
-    (!currentId || (ready && turn?.status !== 'unknown')),
-  );
-  const maySend =
-    !locked &&
-    can('Turn.start') &&
-    (currentId ? ready && turn?.status !== 'unknown' : can('Session.create'));
-  const mayStop = !locked && ready && can('Turn.stop') && turn?.status !== 'stopping';
-  const mayRespond = !locked && ready && can('Interaction.respond');
+  const { running, maySend, mayStop, mayRespond, mayRelease, mayQueryReceipt, readOnly } =
+    sessionActions({
+      connection,
+      view,
+      existingSession: currentId !== null,
+      locked,
+      receiptChecked: Boolean(recovery?.checked),
+    });
   const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
-  const title =
-    snapshot?.session.title ||
-    list.sessions.find((session) => session.sessionId === currentId)?.title ||
-    translate('session.new');
+  const currentSession =
+    snapshot?.session ?? list.sessions.find((session) => session.sessionId === currentId);
+  const agentName = describeAgent(currentId ? currentSession : defaultAgent, localModelFixture);
+  const title = currentSession?.title || translate('session.new');
 
   useEffect(() => {
     const onPopState = () => {
@@ -282,7 +282,7 @@ function App() {
   }
 
   function recover() {
-    if (!recovery || !can('Operation.get')) return;
+    if (!recovery || !mayQueryReceipt) return;
     void withPending(key, async () => {
       try {
         applyReceipt(
@@ -390,7 +390,7 @@ function App() {
       ? translate('status.reconnecting')
       : connecting
         ? translate('status.connecting')
-        : connected && !can('Turn.start')
+        : readOnly
           ? '只读模式'
           : turn?.status === 'unknown'
             ? '执行状态未确认'
@@ -402,6 +402,7 @@ function App() {
 
   return (
     <Workbench
+      agentName={agentName}
       open={open}
       setOpen={setOpen}
       narrow={narrow}
@@ -419,6 +420,7 @@ function App() {
       }
       sidebar={
         <Sidebar
+          localModelFixture={localModelFixture}
           sessions={list.sessions}
           currentId={currentId}
           open={open}
@@ -479,6 +481,7 @@ function App() {
           <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
             {empty ? (
               <Welcome
+                localModelFixture={localModelFixture}
                 onSuggest={(prompt) => {
                   changeDraft(prompt);
                   setFocusVersion((number) => number + 1);
@@ -491,6 +494,7 @@ function App() {
             ) : (
               <Conversation
                 key={currentId}
+                agentName={agentName}
                 items={items}
                 earlier={snapshot.timeline.earlier}
                 running={running && requests.length === 0}
@@ -530,7 +534,7 @@ function App() {
                         <div className="message-error-actions">
                           <button
                             type="button"
-                            disabled={!can('Operation.get') || pending.has(key)}
+                            disabled={!mayQueryReceipt || pending.has(key)}
                             onClick={recover}
                           >
                             查询操作
@@ -556,6 +560,7 @@ function App() {
                 </div>
               )}
               <Composer
+                agentName={agentName}
                 value={value}
                 onChange={changeDraft}
                 onSend={send}
@@ -573,7 +578,7 @@ function App() {
                 onMemory={organization.openMemory}
                 memoryAttached={Boolean(organization.attachment)}
               />
-              {usesLocalModel && <p className="compose-hint">{labels.localModel}</p>}
+              {localModelFixture && <p className="compose-hint">{labels.localModel}</p>}
             </div>
           </div>
           {changes.length > 0 && activeChange && (
@@ -591,7 +596,14 @@ function App() {
   );
 }
 
+const defaultAgent = { agentKind: 'codex', profileId: 'codex' };
+const localModelFixture = import.meta.env.VITE_OMUVO_DEV_AGENT === 'ollama';
+const platformActions = createPlatformActions();
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing workbench mount element');
 document.documentElement.lang = locale;
-createRoot(root).render(<App />);
+createRoot(root).render(
+  <CodeActionProvider actions={platformActions}>
+    <App localModelFixture={localModelFixture} />
+  </CodeActionProvider>,
+);

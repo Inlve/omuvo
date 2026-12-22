@@ -533,12 +533,26 @@ fn parse_signature(value: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
+    fn fixture_summary(session_id: Id) -> SessionSummary {
+        SessionSummary {
+            session_id,
+            profile_id: Id::new("fixture").unwrap(),
+            agent_kind: "fixture".into(),
+            title: "Fixture".into(),
+            archived: false,
+            created_at: None,
+            updated_at: None,
+            workspace_id: None,
+            workspace_label: None,
+        }
+    }
+
     #[test]
     fn changed_operation_visibility_resets_a_valid_cursor() {
         let path = std::env::temp_dir().join(format!("omuvo-projection-{}", new_id().as_str()));
         let mut state = State::new(Store::open(&path).unwrap()).unwrap();
         let session = new_id();
-        let summary = crate::native::summary(session.clone(), &serde_json::json!({}), false);
+        let summary = fixture_summary(session.clone());
         state.sessions.insert(
             session.clone(),
             Session::new("native".into(), summary, None),
@@ -587,7 +601,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("omuvo-projection-{}", new_id().as_str()));
         let mut state = State::new(Store::open(&path).unwrap()).unwrap();
         let session = new_id();
-        let summary = crate::native::summary(session.clone(), &serde_json::json!({}), false);
+        let summary = fixture_summary(session.clone());
         state.sessions.insert(
             session.clone(),
             Session::new("native".into(), summary, None),

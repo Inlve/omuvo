@@ -148,6 +148,7 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
   const workingDirectory = join(root, 'project');
   const profile = join(root, 'electron');
   const journal = join(root, 'journal');
+  const savedCode = join(root, 'saved-code.txt');
   await Promise.all([
     mkdir(codexHome, { recursive: true }),
     mkdir(workingDirectory),
@@ -210,7 +211,12 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     spawn(electronPath(), [fileURLToPath(new URL('electron.mjs', import.meta.url))], {
       cwd: workspace,
       stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...env, OMUVO_URL: runtime.ready.controlUrls[1], OMUVO_DESKTOP_PROFILE: profile },
+      env: {
+        ...env,
+        OMUVO_URL: runtime.ready.controlUrls[1],
+        OMUVO_DESKTOP_PROFILE: profile,
+        OMUVO_TEST_SAVE_DIRECTORY: root,
+      },
     }),
   );
   cleanup.push(desktop.stop);
@@ -258,6 +264,7 @@ export async function bootstrap(context: TestContext, mode: 'native' | 'scripted
     observerPage: await chromeObserver.newPage(),
     journal,
     model,
+    savedCode,
   };
 }
 

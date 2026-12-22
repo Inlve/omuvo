@@ -59,6 +59,8 @@ Both lockfiles are tracked. The first Rust build downloads the dependencies pinn
 
 ## Workspaces and boundaries
 
+Follow the [capability design](capabilities.en.md) when adding host integrations or Agent actions. Shared UI code consumes operations from `packages/platform` and the session action policy. The Runtime uses `crates/agent-core` to distinguish a Profile's supported actions from the connection's negotiated methods.
+
 | Path                                                                                                             | Responsibility                                                                                   |
 | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | [apps/web](../apps/web/README.en.md), `apps/desktop`                                                             | React and Vite interaction layer and Electron host, built to their respective `dist` directories |

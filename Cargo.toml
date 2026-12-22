@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/adapters/codex",
+  "crates/agent-core",
   "crates/protocol",
   "crates/runtime",
   "crates/worker",
@@ -14,6 +15,7 @@ rust-version = "1.92"
 publish = false
 
 [workspace.dependencies]
+omuvo-agent-core = { path = "crates/agent-core" }
 omuvo-codex-adapter = { path = "crates/adapters/codex" }
 omuvo-protocol = { path = "crates/protocol" }
 

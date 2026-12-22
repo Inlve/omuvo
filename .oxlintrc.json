@@ -8,5 +8,27 @@
     "typescript/ban-ts-comment": "error",
     "react/rules-of-hooks": "error"
   },
+  "overrides": [
+    {
+      "files": ["apps/web/src/**/*.{ts,tsx}", "packages/ui/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": ["electron", "fs", "fs/promises", "child_process", "@omuvo/host"],
+            "patterns": ["node:*", "electron/*", "**/desktop/**", "@omuvo/host/*"]
+          }
+        ],
+        "no-restricted-properties": [
+          "error",
+          { "object": "process", "property": "platform" },
+          { "object": "navigator", "property": "userAgent" },
+          { "object": "navigator", "property": "platform" },
+          { "object": "navigator", "property": "clipboard" },
+          { "property": "omuvoPlatform" }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": ["**/dist/**", "target/**", ".worktrees/**", ".husky/_/**"]
 }

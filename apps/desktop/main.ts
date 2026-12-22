@@ -1,8 +1,13 @@
 import { writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { isAbsolute, join } from 'node:path';
-import { app, BrowserWindow, session } from 'electron';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import type { Session } from 'electron';
+import type { PlatformActionResult } from '@omuvo/platform';
+import { saveCodeToSelectedFile } from './save-code.js';
+
+const saveCodeChannel = 'omuvo:local-files:save-code';
 
 const configuredUrl = process.env.OMUVO_URL;
 delete process.env.OMUVO_URL;
@@ -86,6 +91,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -105,6 +111,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
 
 async function startWorkbench() {
   const workbenchSession = configureSession();
+  registerSaveCode(workbenchSession);
   const window = await showWorkbench(endpoint.href, workbenchSession);
   const reopenWorkbench = async () => {
     if (BrowserWindow.getAllWindows().length) return;
@@ -120,6 +127,38 @@ async function startWorkbench() {
     await verifyWorkbench(window, reopenWorkbench);
     app.quit();
   }
+}
+
+function registerSaveCode(workbenchSession: Session) {
+  let saving = false;
+  ipcMain.handle(saveCodeChannel, async (event, text: unknown): Promise<PlatformActionResult> => {
+    const contents = event.sender;
+    const window = BrowserWindow.fromWebContents(contents);
+    const frame = event.senderFrame;
+    function trusted() {
+      if (!window || contents.isDestroyed() || contents.session !== workbenchSession) return false;
+      if (!frame || frame.detached || frame !== contents.mainFrame) return false;
+      const url = URL.parse(frame.url);
+      return url?.origin === endpoint.origin && url.pathname === '/';
+    }
+    if (!window || !trusted() || saving) return 'unavailable';
+    saving = true;
+    let navigated = false;
+    function onNavigation(details: { isMainFrame: boolean; isSameDocument: boolean }) {
+      if (details.isMainFrame && !details.isSameDocument) navigated = true;
+    }
+    contents.on('did-start-navigation', onNavigation);
+    try {
+      return await saveCodeToSelectedFile({
+        text,
+        select: () => dialog.showSaveDialog(window, { defaultPath: 'snippet.txt' }),
+        isAuthorized: () => !navigated && trusted(),
+      });
+    } finally {
+      contents.off('did-start-navigation', onNavigation);
+      saving = false;
+    }
+  });
 }
 
 async function verifyWorkbench(

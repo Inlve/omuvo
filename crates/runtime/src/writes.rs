@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use omuvo_agent_core::Action;
 use omuvo_codex_adapter::{Error as NativeError, InteractionResponse as NativeResponse, RequestId};
 use omuvo_protocol::{
     ApprovalDecision, Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction,
@@ -12,7 +13,7 @@ use omuvo_protocol::{
 
 use crate::{
     ConnectionID, Runtime, Workspace,
-    native::{failure_code, field, interaction_id, is_terminal, native_error, summary},
+    native::{failure_code, interaction_id, is_terminal, native_error},
     new_id, public_error, reason,
     state::{ActiveTurn, Operation, Result, Session, State},
     storage_error,
@@ -71,6 +72,7 @@ impl Runtime {
 
         let (details, dispatch) = match request {
             Request::SessionCreate { params, .. } => {
+                self.require_action(params.profile_id.as_ref(), Action::CreateSession)?;
                 let fresh = state
                     .sessions
                     .values()
@@ -78,13 +80,6 @@ impl Runtime {
                     .count();
                 if fresh + state.creating >= MAX_FRESH_SESSIONS {
                     return Err(public_error(ErrorCode::ResourceExhausted));
-                }
-                if params
-                    .profile_id
-                    .as_ref()
-                    .is_some_and(|id| id.as_str() != "codex")
-                {
-                    return Err(reason(ErrorReason::AgentCapabilityUnavailable));
                 }
                 if params
                     .workspace_id
@@ -105,6 +100,11 @@ impl Runtime {
                     .sessions
                     .get(&params.session_id)
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+                let profile_id = Some(&session.snapshot.session.profile_id);
+                self.require_action(profile_id, Action::StartTurn)?;
+                if !session.loaded {
+                    self.require_action(profile_id, Action::ResumeSession)?;
+                }
                 if session.active.is_some()
                     || session.lease_releasing
                     || session.preparing
@@ -137,6 +137,7 @@ impl Runtime {
                     .sessions
                     .get(&params.session_id)
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+                self.require_action(Some(&session.snapshot.session.profile_id), Action::StopTurn)?;
                 let active = session
                     .active
                     .as_ref()
@@ -163,6 +164,7 @@ impl Runtime {
                     .sessions
                     .get(&params.session_id)
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+                self.require_action(Some(&session.snapshot.session.profile_id), Action::Respond)?;
                 let pending = session
                     .interactions
                     .get(&params.interaction_id)
@@ -307,20 +309,17 @@ impl Runtime {
         let mut state = self.state();
         state.creating -= 1;
         match result {
-            Ok(result) => {
-                let thread = &result["thread"];
-                let Some(native) = field(thread, "id") else {
-                    finish(
-                        &state,
-                        &mut operation,
-                        OperationStatus::OutcomeUnknown,
-                        None,
-                    );
-                    return;
-                };
-                let workspace = field(thread, "cwd").and_then(|path| self.bind_workspace(path));
+            Ok(Some(native)) => {
+                let workspace = native
+                    .directory
+                    .as_deref()
+                    .and_then(|path| self.bind_workspace(path));
                 if workspace.as_ref() != Some(&self.0.workspace)
-                    || state.store.session(native, Some(&session_id)).ok().as_ref()
+                    || state
+                        .store
+                        .session(&native.id, Some(&session_id))
+                        .ok()
+                        .as_ref()
                         != Some(&session_id)
                     || !state
                         .store
@@ -336,8 +335,8 @@ impl Runtime {
                     return;
                 }
                 let mut session = Session::new(
-                    native.into(),
-                    summary(session_id.clone(), thread, false),
+                    native.id.clone(),
+                    self.summary(session_id.clone(), &native, false),
                     workspace,
                 );
                 session.loaded = true;
@@ -346,12 +345,18 @@ impl Runtime {
                 state.sessions.insert(session_id, session);
                 finish(&state, &mut operation, OperationStatus::Succeeded, None);
             }
+            Ok(None) => finish(
+                &state,
+                &mut operation,
+                OperationStatus::OutcomeUnknown,
+                None,
+            ),
             Err(error) => finish_error(&state, &mut operation, error),
         }
     }
 
     async fn start_native(&self, session_id: Id, turn_id: Id, text: String) {
-        let (native, workspace, loaded, generation) = {
+        let (native, workspace, profile_id, loaded, generation) = {
             let mut state = self.state();
             let Some(session) = state.sessions.get_mut(&session_id).filter(|session| {
                 session
@@ -368,11 +373,12 @@ impl Runtime {
             (
                 session.native.clone(),
                 workspace,
+                session.snapshot.session.profile_id.clone(),
                 session.loaded,
                 session.generation,
             )
         };
-        let preparation = self.prepare(&native, &workspace, loaded).await;
+        let preparation = self.prepare(&native, &workspace, &profile_id, loaded).await;
         {
             let mut state = self.state();
             let Some(session) = state
@@ -416,19 +422,15 @@ impl Runtime {
         }
 
         match self.0.adapter.start_turn(&native, &text).await {
-            Ok(response) => {
-                if let Some(turn) = field(&response["turn"], "id") {
-                    self.confirm_start_for(&session_id, turn, Some(&turn_id));
-                    if let Some(status) = crate::native::turn_status(&response["turn"])
-                        .filter(|status| is_terminal(*status))
-                    {
-                        self.complete_turn(&session_id, turn, status);
-                    }
-                } else {
-                    self.lose_turn_for(&session_id, Some(&turn_id));
+            Ok(Some(turn)) => {
+                self.confirm_start_for(&session_id, &turn.id, Some(&turn_id));
+                if let Some(status) = turn.status.filter(|status| is_terminal(*status)) {
+                    self.complete_turn(&session_id, &turn.id, status);
                 }
             }
-            Err(NativeError::OutcomeUnknown) => self.lose_turn_for(&session_id, Some(&turn_id)),
+            Ok(None) | Err(NativeError::OutcomeUnknown) => {
+                self.lose_turn_for(&session_id, Some(&turn_id))
+            }
             Err(error) => {
                 let mut state = self.state();
                 if state
@@ -448,24 +450,33 @@ impl Runtime {
         }
     }
 
-    async fn prepare(&self, native: &str, workspace: &Workspace, loaded: bool) -> Result<()> {
+    async fn prepare(
+        &self,
+        native: &str,
+        workspace: &Workspace,
+        profile_id: &Id,
+        loaded: bool,
+    ) -> Result<()> {
         workspace.verify()?;
         self.0.workspace.verify()?;
         if loaded {
             return Ok(());
         }
-        let result = self
+        self.require_action(Some(profile_id), Action::ResumeSession)?;
+        let record = self
             .0
             .adapter
             .resume(native, &workspace.path)
             .await
-            .map_err(native_error)?;
-        let thread = &result["thread"];
-        if field(thread, "id") != Some(native)
-            || field(thread, "cwd")
-                .and_then(|cwd| self.bind_workspace(cwd))
-                .as_ref()
-                != Some(workspace)
+            .map_err(native_error)?
+            .filter(|record| record.id == native)
+            .ok_or_else(|| reason(ErrorReason::WorkspaceChanged))?;
+        if record
+            .directory
+            .as_deref()
+            .and_then(|cwd| self.bind_workspace(cwd))
+            .as_ref()
+            != Some(workspace)
         {
             return Err(reason(ErrorReason::WorkspaceChanged));
         }

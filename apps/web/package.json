@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@omuvo/client": "workspace:*",
+    "@omuvo/platform": "workspace:*",
     "@omuvo/protocol": "workspace:*",
     "@omuvo/ui": "workspace:*",
     "highlight.js": "11.13.0",

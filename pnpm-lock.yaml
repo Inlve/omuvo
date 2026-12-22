@@ -211,6 +211,10 @@ importers:
         version: 7.1.2
 
   apps/desktop:
+    dependencies:
+      '@omuvo/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
     devDependencies:
       '@types/node':
         specifier: 24.19.5
@@ -237,6 +241,9 @@ importers:
       '@omuvo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@omuvo/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
       '@omuvo/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -290,6 +297,8 @@ importers:
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
+
+  packages/platform: {}
 
   packages/protocol:
     dependencies:

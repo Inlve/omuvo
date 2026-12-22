@@ -502,9 +502,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "omuvo-agent-core"
+version = "0.1.0"
+dependencies = [
+ "omuvo-protocol",
+]
+
+[[package]]
 name = "omuvo-codex-adapter"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "omuvo-agent-core",
  "omuvo-protocol",
  "serde_json",
  "tokio",
@@ -527,6 +536,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.4",
  "hmac",
+ "omuvo-agent-core",
  "omuvo-codex-adapter",
  "omuvo-protocol",
  "rusqlite",

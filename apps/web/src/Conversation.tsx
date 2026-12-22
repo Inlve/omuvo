@@ -1,47 +1,26 @@
-import { isValidElement, memo, type ReactNode, useEffect, useRef, useState } from 'react';
-import {
-  Check,
-  ChevronRight,
-  Copy,
-  ListChecks,
-  type LucideIcon,
-  Sparkles,
-  Terminal,
-} from 'lucide-react';
+import { isValidElement, memo, type ReactNode, useEffect, useRef } from 'react';
+import { ChevronRight, ListChecks, type LucideIcon, Sparkles, Terminal } from 'lucide-react';
 import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import 'highlight.js/styles/github.css';
 import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
-import { agentName } from './agent';
+import { CodeBlockActions } from './CodeBlockActions';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
-  const [copyStatus, setCopyStatus] = useState('');
   const className: unknown = isValidElement<{ className?: unknown }>(children)
     ? children.props.className
     : undefined;
   const language =
     typeof className === 'string' ? className.match(/(?:^| )language-(\S+)/)?.[1] : undefined;
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(pre.current?.textContent || '');
-      setCopyStatus('已复制');
-    } catch {
-      setCopyStatus('复制失败');
-    }
-  }
-
   return (
     <div className="code-block">
       <div className="code-tools">
         <span>{language || '代码'}</span>
-        <button type="button" onClick={copy}>
-          {copyStatus === '已复制' ? <Check size={14} /> : <Copy size={14} />}
-          {copyStatus || '复制'}
-        </button>
+        <CodeBlockActions getText={() => pre.current?.textContent || ''} />
       </div>
       <pre ref={pre}>{children}</pre>
     </div>
@@ -104,9 +83,11 @@ function Truncation({ truncated }: { truncated: boolean }) {
 }
 
 function TimelineItem({
+  agentName,
   item,
   onChangeSelect,
 }: {
+  agentName: string;
   item: TimelineEntry;
   onChangeSelect: (itemId: string) => void;
 }) {
@@ -181,6 +162,7 @@ function TimelineItem({
 }
 
 export function Conversation({
+  agentName,
   items,
   earlier,
   running,
@@ -188,6 +170,7 @@ export function Conversation({
   onChangeSelect,
   children,
 }: {
+  agentName: string;
   items: TimelineEntry[];
   earlier: Earlier;
   running: boolean;
@@ -216,7 +199,12 @@ export function Conversation({
       <div className="timeline">
         {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
         {items.map((item) => (
-          <TimelineItem key={item.itemId} item={item} onChangeSelect={onChangeSelect} />
+          <TimelineItem
+            key={item.itemId}
+            agentName={agentName}
+            item={item}
+            onChangeSelect={onChangeSelect}
+          />
         ))}
         {children}
         {running && (
