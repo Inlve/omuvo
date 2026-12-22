@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 export interface Destination {
   workspaceId: string;
@@ -59,13 +59,18 @@ function locateDraft(workspaces: Workspace[], ownerId: string | null): Destinati
 
 export function useOrganization(currentId: string | null) {
   const [state, setState] = useState(emptyOrganization);
+  const latestState = useRef(state);
   const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [pending, setPending] = useState<{
     scope: string;
-    workspaceId: string;
     note: MemoryNote;
+    attachment: { workspaceId: string; text: string };
   } | null>(null);
+
+  useLayoutEffect(() => {
+    latestState.current = state;
+  }, [state]);
 
   const location = currentId
     ? (state.assignments[currentId] ?? null)
@@ -73,8 +78,10 @@ export function useOrganization(currentId: string | null) {
   const { workspace, project } = resolve(state.workspaces, location);
   const scope = JSON.stringify([currentId, location]);
   if (pending && pending.scope !== scope) setPending(null);
-  const selectedNote =
-    pending?.scope === scope && pending.workspaceId === workspace?.id ? pending.note : undefined;
+  const selected =
+    pending?.scope === scope && pending.attachment.workspaceId === workspace?.id
+      ? pending
+      : undefined;
 
   function createWorkspace(name: string) {
     const next = { id: crypto.randomUUID(), name, projects: [] };
@@ -131,7 +138,7 @@ export function useOrganization(currentId: string | null) {
     if (sessionId === currentId) setPending(null);
   }
 
-  function created(sessionId: string) {
+  function created(sessionId: string, transferAttachment: boolean) {
     if (draftOwnerId) {
       setState((previous) => {
         const destination = locateDraft(previous.workspaces, draftOwnerId);
@@ -141,6 +148,12 @@ export function useOrganization(currentId: string | null) {
           assignments: { ...previous.assignments, [sessionId]: destination },
         };
       });
+    }
+    if (transferAttachment && location) {
+      const nextScope = JSON.stringify([sessionId, location]);
+      setPending((previous) =>
+        previous?.scope === scope ? { ...previous, scope: nextScope } : previous,
+      );
     }
   }
 
@@ -167,6 +180,15 @@ export function useOrganization(currentId: string | null) {
     promote,
     assign,
     created,
+    workspaceForSend: (sessionId: string) => {
+      const { assignments, workspaces } = latestState.current;
+      const destination = Object.hasOwn(assignments, sessionId)
+        ? assignments[sessionId]
+        : currentId
+          ? null
+          : locateDraft(workspaces, draftOwnerId);
+      return destination?.workspaceId;
+    },
     setDraftLocation: (destination: Destination | null) => {
       setDraftOwnerId(destination?.projectId ?? destination?.workspaceId ?? null);
       setPending(null);
@@ -177,14 +199,22 @@ export function useOrganization(currentId: string | null) {
     notes: workspace ? (state.notes[workspace.id] ?? []) : [],
     archive: project ? state.archives[project.id] : undefined,
     saveNote,
-    selectedNote,
+    selectedNote: selected?.note,
     attach: (note: MemoryNote) => {
-      if (workspace) setPending({ scope, workspaceId: workspace.id, note });
+      if (workspace) {
+        setPending({
+          scope,
+          note,
+          attachment: {
+            workspaceId: workspace.id,
+            text: `工作区参考资料（由用户选择附加）\n${note.title}\n来源：${note.source}\n${note.text}`,
+          },
+        });
+      }
     },
-    attachment: selectedNote
-      ? `工作区参考资料（由用户选择附加）\n${selectedNote.title}\n来源：${selectedNote.source}\n${selectedNote.text}`
-      : '',
-    clearAttachment: () => setPending((current) => (current === pending ? null : current)),
+    attachment: selected?.attachment,
+    clearAttachment: (attachment = selected?.attachment) =>
+      setPending((current) => (current?.attachment === attachment ? null : current)),
   };
 }
 

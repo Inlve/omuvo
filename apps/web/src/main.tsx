@@ -308,7 +308,6 @@ function App() {
     if (!value.trim() || running || !maySend) return;
     const version = selectionVersion.current;
     const attachment = organization.attachment;
-    const text = attachment ? value + '\n\n' + attachment : value;
     void withPending(key, async (retarget) => {
       let id = currentId;
       let revision = snapshot?.revision;
@@ -321,7 +320,8 @@ function App() {
             const target = receipt.details?.sessionId;
             if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
             createdId = target;
-            organization.created(target);
+            const stillSelected = selectionVersion.current === version;
+            organization.created(target, stillSelected);
             setDrafts((previous) => {
               const moved = new Map(previous);
               if (!moved.has(target)) moved.set(target, value);
@@ -329,7 +329,7 @@ function App() {
               return moved;
             });
             void list.loadPage(null);
-            if (selectionVersion.current === version) choose(target);
+            if (stillSelected) choose(target);
           },
         );
         if (!created || !createdId) return;
@@ -340,11 +340,16 @@ function App() {
       if (!revision) throw new Error('等待会话同步后再发送，草稿已保留。');
       const sessionId = id;
       const expectedRevision = revision;
+      const submittedAttachment =
+        attachment?.workspaceId === organization.workspaceForSend(sessionId)
+          ? attachment
+          : undefined;
+      const text = submittedAttachment ? value + '\n\n' + submittedAttachment.text : value;
       await write(
         sessionId,
         () => client.startTurn({ sessionId, expectedRevision, text }),
         (receipt) => {
-          if (attachment) organization.clearAttachment();
+          if (submittedAttachment) organization.clearAttachment(submittedAttachment);
           const turnId = receipt.details?.turnId;
           if (turnId)
             setSent((current) => new Map(current).set(sessionId, { turnId, text: value }));

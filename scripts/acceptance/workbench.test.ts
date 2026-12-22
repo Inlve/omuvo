@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { bootstrap, open, ready } from './fixture.ts';
 
@@ -153,5 +154,63 @@ test(
       });
       await sidebar.waitFor({ state: 'hidden' });
     }
+  },
+);
+
+test(
+  'workbench preserves a new session draft and its attached memory after a rejected first turn',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'scripted');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    const memory = page.locator('.composer-memory');
+    const prompt = 'Retry the first workspace turn';
+    const noteTitle = '重试验收约定';
+    const noteText = '记住最后确认的事件序号。';
+
+    await button('新建工作区').click();
+    await dialog.getByLabel('工作区名称').fill('重试验证');
+    await button('创建工作区').click();
+    await button('重试验证 操作').click();
+    await button('在这里新建对话').click();
+    await draft.fill(prompt);
+    await button('资料空间').click();
+    await button('新建记忆').click();
+    await dialog.getByLabel('标题').fill(noteTitle);
+    await dialog.getByLabel('内容').fill(noteText);
+    await button('保存到此工作区').click();
+    await dialog.getByText(noteTitle, { exact: true }).click();
+    await button('附加到这轮').click();
+    assert.equal(await memory.getAttribute('data-attached'), 'true');
+
+    const send = button('发送消息');
+    await send.click();
+    await page.getByRole('alert').waitFor();
+    const sessionId = new URL(page.url()).searchParams.get('session');
+    assert.ok(sessionId, 'Session.create did not select the new session');
+    assert.equal(await draft.inputValue(), prompt);
+    assert.equal(await memory.getAttribute('data-attached'), 'true');
+
+    await send.click();
+    await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
+    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    assert.equal(await draft.inputValue(), '');
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(new URL(page.url()).searchParams.get('session'), sessionId);
+
+    const actions = (await readFile(journal, 'utf8')).trim().split('\n');
+    assert.equal(actions.filter((action) => action === 'thread/start').length, 1);
+    const prefix = 'native/memory-turn:';
+    const payloads = actions
+      .filter((action) => action.startsWith(prefix))
+      .map((action) => JSON.parse(action.slice(prefix.length)) as string);
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[1], payloads[0]);
+    assert.ok(payloads[0].startsWith(prompt + '\n\n'));
+    assert.ok(payloads[0].includes(noteTitle));
+    assert.ok(payloads[0].includes(noteText));
   },
 );
