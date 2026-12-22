@@ -1,0 +1,21 @@
+[workspace]
+members = [
+  "crates/adapters/codex",
+  "crates/protocol",
+  "crates/runtime",
+  "crates/worker",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace.dependencies]
+omuvo-codex-adapter = { path = "crates/adapters/codex" }
+omuvo-protocol = { path = "crates/protocol" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

@@ -15,15 +15,15 @@
 
 Runtime 声明的有效会话方法能力只说明该方法在当前连接上可用。具体 Agent Profile 的原生适配能力仍由 Runtime 核实。Profile 能力探针及分页上限的发现方式留待设计。
 
-| 方法 | 参数和结果 | 行为 |
-|---|---|---|
-| `Session.list` | `{cursor?, archived?, limit?}` → `{sessions: SessionSummary[], nextCursor?}` | 只读分页。`archived` 为布尔值，默认 `false`。重复记录按 `sessionId` 归并。游标绑定筛选条件和当前可见范围，跨页原生历史更新可能改变结果 |
-| `Session.create` | `{profileId?, workspaceId?}` → 操作回执，资源身份 `{sessionId}` | 缺省 Profile 与工作区使用 Runtime 已配置的默认值。只有具备同一配置语义的候选可作为默认。受理时预留运行层会话 ID，原生新建确认并持久化映射后才在列表中显示 |
-| `Session.subscribe` | `{sessionId, cursor?}` → `{subscriptionId, epoch, seq, cursor, view}` | `view` 为 `{kind: "snapshot", snapshot: SessionSnapshot, resetReason?}` 或 `{kind: "resume"}`。先鉴权，再以原子边界连接当前投影与后续事件。重复订阅有独立观察资源，受连接与主体预算约束 |
-| `Session.unsubscribe` | `{subscriptionId}` → `{subscriptionId, closed: true}` | 退订绑定当前授权主体和连接。已释放和无法访问的订阅都不再可达，以相同结果确认且不影响其他订阅 |
-| `Turn.start` | `{sessionId, expectedRevision, text}` → 操作回执，资源身份 `{sessionId, turnId}` | `text` 非空白并受 UTF-8 字节预算约束。原子核对会话写入版本及活动轮次并预留唯一启动槽，再检查原生续接和工作区，最后提交原生启动 |
-| `Turn.stop` | `{sessionId, turnId}` → 操作回执，资源身份 `{sessionId, turnId}` | 只针对指定活动轮次。请求受理与执行已停止分别报告 |
-| `Interaction.respond` | `{sessionId, turnId, interactionId, response}` → 操作回执，资源身份 `{sessionId, turnId, interactionId}` | `response` 为 `{kind: "approval", decision}` 或 `{kind: "input", answers}`。仅首个有效决定消耗当前交互，派发结果未知时不自动重发 |
+| 方法                  | 参数和结果                                                                                               | 行为                                                                                                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Session.list`        | `{cursor?, archived?, limit?}` → `{sessions: SessionSummary[], nextCursor?}`                             | 只读分页。`archived` 为布尔值，默认 `false`。重复记录按 `sessionId` 归并。游标绑定筛选条件和当前可见范围，跨页原生历史更新可能改变结果                                                  |
+| `Session.create`      | `{profileId?, workspaceId?}` → 操作回执，资源身份 `{sessionId}`                                          | 缺省 Profile 与工作区使用 Runtime 已配置的默认值。只有具备同一配置语义的候选可作为默认。受理时预留运行层会话 ID，原生新建确认并持久化映射后才在列表中显示                               |
+| `Session.subscribe`   | `{sessionId, cursor?}` → `{subscriptionId, epoch, seq, cursor, view}`                                    | `view` 为 `{kind: "snapshot", snapshot: SessionSnapshot, resetReason?}` 或 `{kind: "resume"}`。先鉴权，再以原子边界连接当前投影与后续事件。重复订阅有独立观察资源，受连接与主体预算约束 |
+| `Session.unsubscribe` | `{subscriptionId}` → `{subscriptionId, closed: true}`                                                    | 退订绑定当前授权主体和连接。已释放和无法访问的订阅都不再可达，以相同结果确认且不影响其他订阅                                                                                            |
+| `Turn.start`          | `{sessionId, expectedRevision, text}` → 操作回执，资源身份 `{sessionId, turnId}`                         | `text` 非空白并受 UTF-8 字节预算约束。原子核对会话写入版本及活动轮次并预留唯一启动槽，再检查原生续接和工作区，最后提交原生启动                                                          |
+| `Turn.stop`           | `{sessionId, turnId}` → 操作回执，资源身份 `{sessionId, turnId}`                                         | 只针对指定活动轮次。请求受理与执行已停止分别报告                                                                                                                                        |
+| `Interaction.respond` | `{sessionId, turnId, interactionId, response}` → 操作回执，资源身份 `{sessionId, turnId, interactionId}` | `response` 为 `{kind: "approval", decision}` 或 `{kind: "input", answers}`。仅首个有效决定消耗当前交互，派发结果未知时不自动重发                                                        |
 
 `Session.create`、`Turn.start`、`Turn.stop`、`Interaction.respond` 在请求信封携带 `operationId`。它们共用 [操作回执与 Operation.get](core.md) 的生命周期。表中的资源身份在受理时确定，并出现在每个回执的 `result.details`。重查时资源身份保持一致。退订和订阅的生命周期限定在连接中。
 
@@ -46,62 +46,62 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 
 公共错误类别放在 `error.code`，下表细分码放在 `error.details.reason`。以下细分码只在调用方已有权限获知目标状态时返回。副作用的不确定状态通过操作回执表达。
 
-| 公共类别 | 细分码 | 含义 |
-|---|---|---|
-| `invalid_request` | `invalid_cursor` | 游标格式错误或与当前查询作用域不匹配 |
-| `invalid_request` | `invalid_answer` | 合法结构中的回答内容与当前提问不匹配 |
-| `not_found` | `session_missing` | 获准读取的会话找不到原生记录 |
-| `conflict` | `stale_revision` | 启动轮次的会话版本已经变化 |
-| `conflict` | `session_busy` | Runtime 持有轮次槽或等待原生租约确认 |
-| `conflict` | `native_session_occupied` | 原生端明确报告其他客户端持有写权 |
-| `conflict` | `workspace_missing` | 原工作区引用当前不可用 |
-| `conflict` | `workspace_changed` | 已核验工作区和会话绑定不符 |
-| `conflict` | `stale_turn` | 目标轮次已结束或与当前活动轮次不匹配 |
-| `conflict` | `turn_already_completed` | 已受理的停止未生效，轮次先正常完成 |
-| `conflict` | `interaction_closed` | 交互已结束、已经消费或不可与该轮次匹配 |
-| `conflict` | `interaction_expired` | 交互的受理时限已过 |
-| `forbidden` | `interaction_decision_denied` | 决定超出当前授权或当前交互允许范围 |
+| 公共类别             | 细分码                         | 含义                                       |
+| -------------------- | ------------------------------ | ------------------------------------------ |
+| `invalid_request`    | `invalid_cursor`               | 游标格式错误或与当前查询作用域不匹配       |
+| `invalid_request`    | `invalid_answer`               | 合法结构中的回答内容与当前提问不匹配       |
+| `not_found`          | `session_missing`              | 获准读取的会话找不到原生记录               |
+| `conflict`           | `stale_revision`               | 启动轮次的会话版本已经变化                 |
+| `conflict`           | `session_busy`                 | Runtime 持有轮次槽或等待原生租约确认       |
+| `conflict`           | `native_session_occupied`      | 原生端明确报告其他客户端持有写权           |
+| `conflict`           | `workspace_missing`            | 原工作区引用当前不可用                     |
+| `conflict`           | `workspace_changed`            | 已核验工作区和会话绑定不符                 |
+| `conflict`           | `stale_turn`                   | 目标轮次已结束或与当前活动轮次不匹配       |
+| `conflict`           | `turn_already_completed`       | 已受理的停止未生效，轮次先正常完成         |
+| `conflict`           | `interaction_closed`           | 交互已结束、已经消费或不可与该轮次匹配     |
+| `conflict`           | `interaction_expired`          | 交互的受理时限已过                         |
+| `forbidden`          | `interaction_decision_denied`  | 决定超出当前授权或当前交互允许范围         |
 | `unsupported_method` | `agent_capability_unavailable` | 适配器不支持或无法核实该方法要求的原生能力 |
-| `unavailable` | `agent_unavailable` | 已知支持的原生端当前不可达 |
+| `unavailable`        | `agent_unavailable`            | 已知支持的原生端当前不可达                 |
 
 ## 投影与增量
 
 快照使用以下对象。数组按权威投影顺序排列，空集合用空数组。初始没有轮次时可省略 `turn`，最近一个轮次将保留其最终状态以便重连判定。
 
-| 类型 | 字段 |
-|---|---|
-| `SessionSummary` | `{sessionId, profileId, agentKind, title, archived, createdAt?, updatedAt?, workspaceId?, workspaceLabel?}`。其中 `agentKind` 为展示用字符串，首个映射为 `"codex"`，不参与鉴权。工作目录显示名依当前查看权限提供 |
-| `SessionSnapshot` | `{session: SessionSummary, revision, turn?, interactions: Interaction[], timeline: Timeline}` |
-| `Turn` | `{turnId, status, failureCode?}`。只有明确失败且有公开稳定错误码时给出 `failureCode` |
-| `Timeline` | `{items: TimelineItem[], earlier}`。`earlier` 可为 `"none"`、`"omitted"` 或 `"unknown"`，分别表示目前窗口已包含所知历史、已知还有前文、当前原生记录不足以确认 |
-| `Interaction` | 共用 `{interactionId, turnId, kind, title, reason?, expiresAt?}`。审批追加 `{kind: "approval", allowedDecisions}`，提问追加 `{kind: "input", questions: Question[]}` |
-| `Question` | `{questionId, prompt, mode, options?}`。模式为 `"free_text"`、`"single_choice"` 或 `"multiple_choice"`。选择模式的 `options` 为 `[{value, label, description?}]`，输入值用选项 `value`。自由文本模式提交一条非空值 |
+| 类型              | 字段                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SessionSummary`  | `{sessionId, profileId, agentKind, title, archived, createdAt?, updatedAt?, workspaceId?, workspaceLabel?}`。其中 `agentKind` 为展示用字符串，首个映射为 `"codex"`，不参与鉴权。工作目录显示名依当前查看权限提供   |
+| `SessionSnapshot` | `{session: SessionSummary, revision, turn?, interactions: Interaction[], timeline: Timeline}`                                                                                                                      |
+| `Turn`            | `{turnId, status, failureCode?}`。只有明确失败且有公开稳定错误码时给出 `failureCode`                                                                                                                               |
+| `Timeline`        | `{items: TimelineItem[], earlier}`。`earlier` 可为 `"none"`、`"omitted"` 或 `"unknown"`，分别表示目前窗口已包含所知历史、已知还有前文、当前原生记录不足以确认                                                      |
+| `Interaction`     | 共用 `{interactionId, turnId, kind, title, reason?, expiresAt?}`。审批追加 `{kind: "approval", allowedDecisions}`，提问追加 `{kind: "input", questions: Question[]}`                                               |
+| `Question`        | `{questionId, prompt, mode, options?}`。模式为 `"free_text"`、`"single_choice"` 或 `"multiple_choice"`。选择模式的 `options` 为 `[{value, label, description?}]`，输入值用选项 `value`。自由文本模式提交一条非空值 |
 
 交互发布前，适配器把原生操作和当前授权允许的决定绑定到内部记录。公布的 `title` 和 `reason` 可供界面解释该意图，和原生结果、上下文凭证及批准条件分开保存。
 
 时间线项目共有 `{itemId, turnId, kind, status, truncated}`。状态 `status` 为 `"streaming"`、`"completed"`、`"failed"`、`"cancelled"` 或在无法确认原生状态时为 `"unknown"`。`truncated` 表示此项目有内容因字节上限而省略。窗口按有界预算取最近可见条目，省略更早项目时通过 `earlier` 如实标示。独立历史详情分页需扩展方法，当前七个方法仅支持列表分页和可重建的有界会话窗口。
 
-| `kind` | 附加字段 |
-|---|---|
-| `user` / `assistant` / `reasoning_summary` | `{text}`。推理只显示 Agent 公开摘要 |
-| `plan` | `{text, steps?}`，其中每步为 `{text, status}`，状态可为 `"pending"`、`"running"`、`"completed"` 或 `"unknown"` |
-| `tool` | `{title, toolKind, text?, exitCode?}`，`toolKind` 是已规范化字符串。退出码仅在原生提供可核对的应用退出值时发出 |
-| `diff` | `{text, pathLabel?}`，路径字段只在当前权限允许时发出 |
-| `attachment` | `{label, mediaType?}`，首版提供显示占位，无自动获取链接 |
-| `unknown` | `{label?}`，由适配器生成，安全展示占位 |
+| `kind`                                     | 附加字段                                                                                                       |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `user` / `assistant` / `reasoning_summary` | `{text}`。推理只显示 Agent 公开摘要                                                                            |
+| `plan`                                     | `{text, steps?}`，其中每步为 `{text, status}`，状态可为 `"pending"`、`"running"`、`"completed"` 或 `"unknown"` |
+| `tool`                                     | `{title, toolKind, text?, exitCode?}`，`toolKind` 是已规范化字符串。退出码仅在原生提供可核对的应用退出值时发出 |
+| `diff`                                     | `{text, pathLabel?}`，路径字段只在当前权限允许时发出                                                           |
+| `attachment`                               | `{label, mediaType?}`，首版提供显示占位，无自动获取链接                                                        |
+| `unknown`                                  | `{label?}`，由适配器生成，安全展示占位                                                                         |
 
 时间线窗口和实时流共用稳定项目 ID。对同一原生项目，历史和实时映射应一致。窗口、项目正文及输出增量均有 UTF-8 字节预算，只在 Unicode 标量边界截断。构建快照时先为会话、轮次和待处理交互保留预算，再填入时间线。如果最低必要状态仍超预算，返回 `resource_exhausted` 并释放订阅，不把待审批交互静默删掉。Markdown、命令、工具输出、差异和文件引用均是不可信展示数据。
 
 `Session.changed` 使用 `{kind: "event", event: "Session.changed", subscriptionId, epoch, seq, cursor, data: {sessionId, changes}}`。每个事件表示一次原子提交，`changes` 为由下列已知变体构成的非空数组。提交后游标对应整个数组，数组内变更按顺序应用或整体拒绝。
 
-| `changes[].kind` | 附加字段与投影效果 |
-|---|---|
-| `session_updated` | `{session: SessionSummary, revision}`，替换摘要及写入版本 |
-| `turn_set` | `{turn: Turn, revision}`，替换当前轮次及写入版本 |
-| `item_upserted` | `{item: TimelineItem}`，按 `itemId` 保留原位置并替换，或将此前不存在的项目追加到窗口末尾 |
-| `item_text_appended` | `{itemId, text, truncated}`，追加至当前已知且有文本字段的项目，随后更新该项目的截断标记。所指项目缺失时重同步 |
-| `timeline_trimmed` | `{itemIds: string[], earlier}`，删除被移出当前窗口的项目并更新历史覆盖标记。磁盘历史保留由原生层决定 |
-| `interaction_opened` | `{interaction: Interaction}`，在当前轮次添加待处理交互 |
+| `changes[].kind`     | 附加字段与投影效果                                                                                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_updated`    | `{session: SessionSummary, revision}`，替换摘要及写入版本                                                                                                                                           |
+| `turn_set`           | `{turn: Turn, revision}`，替换当前轮次及写入版本                                                                                                                                                    |
+| `item_upserted`      | `{item: TimelineItem}`，按 `itemId` 保留原位置并替换，或将此前不存在的项目追加到窗口末尾                                                                                                            |
+| `item_text_appended` | `{itemId, text, truncated}`，追加至当前已知且有文本字段的项目，随后更新该项目的截断标记。所指项目缺失时重同步                                                                                       |
+| `timeline_trimmed`   | `{itemIds: string[], earlier}`，删除被移出当前窗口的项目并更新历史覆盖标记。磁盘历史保留由原生层决定                                                                                                |
+| `interaction_opened` | `{interaction: Interaction}`，在当前轮次添加待处理交互                                                                                                                                              |
 | `interaction_closed` | `{interactionId, outcome, operationId?}`，从待处理集合移除。关闭原因是 `"responded"`、`"expired"`、`"withdrawn"` 或 `"unknown"`。`responded` 表示原生请求已经被处置，后续业务效果看轮次或执行端结果 |
 
 当关闭关联已受理的 `Interaction.respond` 时，实时和重放投影均仅向发起该操作的同一已验证主体且当前有权调用 `Operation.get` 查询该操作的订阅者公开 `operationId`。其他主体，以及查询授权缺失、撤销或过期的订阅者，只接收其当前获准查看的关闭状态。事件中始终省略审批决定和提问答案。
@@ -150,14 +150,16 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
         "interactions": [],
         "timeline": {
           "earlier": "none",
-          "items": [{
-            "itemId": "item-7",
-            "turnId": "turn-2",
-            "kind": "assistant",
-            "status": "streaming",
-            "truncated": false,
-            "text": "验证结果"
-          }]
+          "items": [
+            {
+              "itemId": "item-7",
+              "turnId": "turn-2",
+              "kind": "assistant",
+              "status": "streaming",
+              "truncated": false,
+              "text": "验证结果"
+            }
+          ]
         }
       }
     }
@@ -175,12 +177,14 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
   "cursor": "cursor-32",
   "data": {
     "sessionId": "session-a",
-    "changes": [{
-      "kind": "item_text_appended",
-      "itemId": "item-7",
-      "text": "已就绪。",
-      "truncated": false
-    }]
+    "changes": [
+      {
+        "kind": "item_text_appended",
+        "itemId": "item-7",
+        "text": "已就绪。",
+        "truncated": false
+      }
+    ]
   }
 }
 ```
@@ -197,16 +201,18 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
   "cursor": "cursor-33",
   "data": {
     "sessionId": "session-a",
-    "changes": [{
-      "kind": "interaction_opened",
-      "interaction": {
-        "kind": "approval",
-        "interactionId": "interaction-4",
-        "turnId": "turn-2",
-        "title": "允许执行本次命令？",
-        "allowedDecisions": ["acceptOnce", "decline", "cancel"]
+    "changes": [
+      {
+        "kind": "interaction_opened",
+        "interaction": {
+          "kind": "approval",
+          "interactionId": "interaction-4",
+          "turnId": "turn-2",
+          "title": "允许执行本次命令？",
+          "allowedDecisions": ["acceptOnce", "decline", "cancel"]
+        }
       }
-    }]
+    ]
   }
 }
 ```
@@ -255,12 +261,14 @@ Runtime 确认原生请求已处置后，向同一主体下有权查询该操作
   "cursor": "cursor-34",
   "data": {
     "sessionId": "session-a",
-    "changes": [{
-      "kind": "interaction_closed",
-      "interactionId": "interaction-4",
-      "outcome": "responded",
-      "operationId": "operation-1"
-    }]
+    "changes": [
+      {
+        "kind": "interaction_closed",
+        "interactionId": "interaction-4",
+        "outcome": "responded",
+        "operationId": "operation-1"
+      }
+    ]
   }
 }
 ```
