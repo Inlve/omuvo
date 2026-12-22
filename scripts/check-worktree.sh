@@ -21,4 +21,15 @@ if ! git check-ignore --quiet -- .codex/config.toml; then
   exit 1
 fi
 
+if [ "$(node -p 'process.versions.node')" != "$(cat .node-version)" ]; then
+  echo 'Select the Node.js version in .node-version before setup.' >&2
+  exit 1
+fi
+
+if [ "pnpm@$(pnpm --version)" != "$(node -p 'require("./package.json").packageManager')" ]; then
+  echo 'Install the pnpm version pinned by packageManager.' >&2
+  exit 1
+fi
+
+rustup show active-toolchain
 git status --short --branch

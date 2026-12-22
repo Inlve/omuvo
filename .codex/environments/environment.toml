@@ -3,7 +3,7 @@ version = 1
 name = "omuvo"
 
 [setup]
-script = "sh scripts/check-worktree.sh && npm ci --no-audit --no-fund"
+script = "sh scripts/check-worktree.sh && pnpm install --frozen-lockfile"
 
 [[actions]]
 name = "Check worktree"
@@ -13,9 +13,9 @@ command = "sh scripts/check-worktree.sh"
 [[actions]]
 name = "Start omuvo"
 icon = "run"
-command = "npm start"
+command = "pnpm dev"
 
 [[actions]]
-name = "Test omuvo"
+name = "Verify omuvo"
 icon = "run"
-command = "npm test && npm run check"
+command = "pnpm verify"

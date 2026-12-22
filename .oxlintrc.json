@@ -1,0 +1,12 @@
+{
+  "categories": {
+    "correctness": "error"
+  },
+  "plugins": ["typescript", "react", "oxc", "unicorn"],
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/ban-ts-comment": "error",
+    "react/rules-of-hooks": "error"
+  },
+  "ignorePatterns": ["**/dist/**", "target/**", ".worktrees/**", ".husky/_/**"]
+}

@@ -1,0 +1,5 @@
+set -eu
+if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+  exit 0
+fi
+node tooling/commit.ts file "$1"

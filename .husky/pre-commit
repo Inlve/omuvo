@@ -1,0 +1,11 @@
+set -eu
+if [ "$(git branch --show-current)" = main ]; then
+  echo 'Use a task worktree and open a pull request for main.' >&2
+  exit 1
+fi
+git diff --cached --check
+if ! git diff --quiet; then
+  echo 'Unstaged tracked changes detected. Stage or stash them so the checked files match the commit.' >&2
+  exit 1
+fi
+pnpm check
