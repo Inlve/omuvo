@@ -11,7 +11,7 @@ omuvo 是本地优先的 Agent 工作台。桌面和浏览器共用一套界面�
 - 查看消息、公开推理摘要、计划、工具调用和输出。Markdown 支持表格与代码高亮。
 - 浏览器连接中断后可重新订阅会话并读取最新状态。
 
-当前版本处于早期开发阶段。真实会话由本机 TypeScript Runtime 驱动，Rust Runtime 和 Worker 提供独立的自检入口。当前发布流程可产出 Web 静态资源，桌面安装包尚未提供。
+当前版本处于早期开发阶段。界面仍使用本机 TypeScript 服务。[Rust Runtime](crates/runtime/README.md) 另行提供连接本机 Codex 的 v1 会话接口。Worker 仍为自检入口。当前发布流程可产出 Web 静态资源，桌面安装包尚未提供。
 
 ## 文档
 
