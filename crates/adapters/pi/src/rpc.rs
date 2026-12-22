@@ -197,10 +197,6 @@ fn response(frame: &Value, command: &str) -> bool {
     frame["type"] == "response" && frame["id"] == command && frame["command"] == command
 }
 
-struct Ready {
-    previous: Option<String>,
-}
-
 pub(crate) struct Turn<'a> {
     session: Uuid,
     pub public_id: Id,
@@ -208,6 +204,7 @@ pub(crate) struct Turn<'a> {
     adapter: Weak<Inner>,
     native: Option<TurnIdentity>,
     streamed: usize,
+    projected: bool,
     outcome: TurnStatus,
     final_item: Option<omuvo_agent_core::NativeItem>,
 }
@@ -226,6 +223,7 @@ impl<'a> Turn<'a> {
             adapter,
             native: None,
             streamed: 0,
+            projected: false,
             outcome: TurnStatus::Unknown,
             final_item: None,
         }
@@ -236,6 +234,7 @@ impl<'a> Turn<'a> {
         mut child: Child,
         cwd: &Path,
         path: Option<&Path>,
+        previous: Option<&Id>,
         text: &str,
         cancelled: oneshot::Receiver<()>,
     ) -> (Option<TurnIdentity>, TurnStatus) {
@@ -243,8 +242,8 @@ impl<'a> Turn<'a> {
             return (None, TurnStatus::Failed);
         };
         let ready = timeout(START_TIMEOUT, self.preflight(&mut rpc, cwd, path)).await;
-        let mut result = if let Ok(Ok(ready)) = ready {
-            self.run(&mut rpc, ready, text, cancelled)
+        let mut result = if let Ok(Ok(())) = ready {
+            self.run(&mut rpc, previous, text, cancelled)
                 .await
                 .unwrap_or(TurnStatus::Unknown)
         } else {
@@ -283,12 +282,7 @@ impl<'a> Turn<'a> {
         (self.native.take(), result)
     }
 
-    async fn preflight(
-        &self,
-        rpc: &mut Rpc,
-        cwd: &Path,
-        path: Option<&Path>,
-    ) -> Result<Ready, Error> {
+    async fn preflight(&self, rpc: &mut Rpc, cwd: &Path, path: Option<&Path>) -> Result<(), Error> {
         let state = rpc
             .request("get_state", json!({"id":"get_state","type":"get_state"}))
             .await?;
@@ -322,29 +316,13 @@ impl<'a> Turn<'a> {
         {
             return Err(Error::Unavailable);
         }
-        let entries = rpc
-            .request(
-                "get_entries",
-                json!({"id":"get_entries","type":"get_entries"}),
-            )
-            .await?;
-        let previous = entries["data"]["entries"]
-            .as_array()
-            .ok_or(Error::Unavailable)?
-            .last()
-            .map(|entry| {
-                entry_id(entry)
-                    .map(|id| id.as_str().to_owned())
-                    .ok_or(Error::Unavailable)
-            })
-            .transpose()?;
-        Ok(Ready { previous })
+        Ok(())
     }
 
     async fn run(
         &mut self,
         rpc: &mut Rpc,
-        ready: Ready,
+        previous: Option<&Id>,
         text: &str,
         mut cancelled: oneshot::Receiver<()>,
     ) -> Result<TurnStatus, Error> {
@@ -394,8 +372,8 @@ impl<'a> Turn<'a> {
                     return Err(Error::OutcomeUnknown);
                 }
                 let mut query = json!({"id":"get_entries","type":"get_entries"});
-                if let Some(previous) = ready.previous.as_deref() {
-                    query["since"] = json!(previous);
+                if let Some(previous) = previous {
+                    query["since"] = json!(previous.as_str());
                 }
                 timeout_at(deadline, rpc.send(query))
                     .await
@@ -481,19 +459,23 @@ impl<'a> Turn<'a> {
                 }
                 return Ok(Some(self.outcome));
             }
-            Some("message_start") if frame["message"]["role"] == "assistant" => {
-                self.outcome = TurnStatus::Unknown;
-                self.streamed = 0;
-                return Ok(None);
-            }
+            Some("message_start" | "message_end") if frame["message"]["role"] == "assistant" => {}
             Some("message_update") => {}
-            Some("message_end") if frame["message"]["role"] == "assistant" => {}
             _ => return Ok(None),
         }
         let Some(native) = &self.native else {
             return Err(Error::OutcomeUnknown);
         };
         let native_id = Id::new(&native.native_id).map_err(|_| Error::OutcomeUnknown)?;
+        if frame["type"] == "message_start" {
+            self.outcome = TurnStatus::Unknown;
+            self.streamed = 0;
+            self.final_item = None;
+            if self.projected {
+                self.begin_assistant(native, &native_id).await?;
+            }
+            return Ok(None);
+        }
         let assistant = &frame["assistantMessageEvent"];
         if assistant["type"] == "text_delta"
             && let Some(delta) = assistant["delta"].as_str()
@@ -501,20 +483,9 @@ impl<'a> Turn<'a> {
             let remaining = TEXT_BYTES.saturating_sub(self.streamed);
             let delta = &delta[..delta.floor_char_boundary(remaining.min(delta.len()))];
             if !delta.is_empty() {
-                if self.streamed == 0 {
-                    self.events
-                        .send(Event::Item {
-                            session_id: self.session.to_string(),
-                            turn: native.clone(),
-                            item: item(
-                                &native_id,
-                                &self.public_id,
-                                "",
-                                Some(TextStatus::Streaming),
-                            ),
-                        })
-                        .await
-                        .map_err(|_| Error::OutcomeUnknown)?;
+                if !self.projected {
+                    self.begin_assistant(native, &native_id).await?;
+                    self.projected = true;
                 }
                 self.streamed += delta.len();
                 self.events
@@ -534,16 +505,27 @@ impl<'a> Turn<'a> {
         let message = &frame["message"];
         if frame["type"] == "message_end" && message["role"] == "assistant" {
             self.outcome = assistant_outcome(message);
-            if let Some(text) = public_text(&message["content"]) {
-                self.final_item = Some(item(
+            self.final_item = public_text(&message["content"]).map(|text| {
+                item(
                     &native_id,
                     &self.public_id,
                     &text,
                     Some(text_status(self.outcome)),
-                ));
-            }
+                )
+            });
         }
         Ok(None)
+    }
+
+    async fn begin_assistant(&self, turn: &TurnIdentity, native_id: &Id) -> Result<(), Error> {
+        self.events
+            .send(Event::Item {
+                session_id: self.session.to_string(),
+                turn: turn.clone(),
+                item: item(native_id, &self.public_id, "", Some(TextStatus::Streaming)),
+            })
+            .await
+            .map_err(|_| Error::OutcomeUnknown)
     }
 }
 
