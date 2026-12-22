@@ -2,7 +2,15 @@
 
 English · [简体中文](acceptance.md)
 
-These design scenarios are pending execution. Use the [session contract](sessions.en.md) as the source of expected behavior. For each case, record the test layer, dependency versions, observed state transitions, and side-effect counts. Keep the results of design review, adapter fixtures, and real Codex integration separate.
+Use the [session contract](sessions.en.md) as the source of expected behavior. For each case, record the test layer, dependency versions, observed state transitions, and side-effect counts. Keep the results of design review, adapter fixtures, and real Codex integration separate.
+
+## Local verification
+
+- `pnpm test:desktop-web` runs Electron, a Chrome controller, and a separate read-only browser context on one machine. The native Codex path uses a loopback model fixture. It checks one send, reload during an active turn, 72 output additions during disconnection, snapshot recovery after cursor expiry, and Markdown rendering. Expect one model request.
+- The [scripted adapter scenario](../../../scripts/acceptance/desktop-web.test.ts) in the same command controls message ordering. It exercises competing sends, isolated drafts, opposing approval decisions, replay of the approval closure, and a stop for a previous turn. The native call journal must show one approval dispatch and one interruption per turn.
+- `OMUVO_TEST_IDLE=1 pnpm test:runtime` uses temporary Codex directories to check a second turn after 65 seconds of inactivity, native history and stable identities after restart, and snapshot recovery from a previous epoch. `pnpm --filter @omuvo/client test` checks receipt lookup and subscription recovery under transport faults.
+
+These suites cover local flows and selected faults in the matrix. Cross-device revocation, actual tool execution after native approval, exhaustive crash timing, and compatibility between releases require separate verification.
 
 ## First end-to-end scenario
 

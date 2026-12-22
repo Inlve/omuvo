@@ -7,6 +7,7 @@
 - Add Simplified Chinese and English project documentation and English-language contribution and security review guidance.
 - Define the v1 wire contract in Rust, generate TypeScript and JSON Schema, and verify shared protocol fixtures and generated artifacts in CI.
 - Add a local Rust Runtime and Codex adapter with authenticated WebSocket sessions, durable operation receipts and resumable subscriptions.
+- Connect Electron and Web to the Rust Runtime through one client SDK and exercise both interfaces against a shared session.
 
 ## 0.1.0
 

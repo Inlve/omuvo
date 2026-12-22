@@ -5,6 +5,7 @@ import { app, BrowserWindow, session } from 'electron';
 import type { Session } from 'electron';
 
 const configuredUrl = process.env.OMUVO_URL;
+delete process.env.OMUVO_URL;
 if (!configuredUrl) throw new Error('omuvo Desktop requires an explicit loopback HTTP endpoint');
 const endpoint = new URL(configuredUrl);
 if (
@@ -45,8 +46,8 @@ app.on('window-all-closed', () => {
 void app
   .whenReady()
   .then(startWorkbench)
-  .catch((error) => {
-    console.error('omuvo desktop:', error instanceof Error ? error.message : String(error));
+  .catch(() => {
+    console.error('omuvo desktop: cannot open the workbench');
     app.exit(1);
   });
 
@@ -57,7 +58,16 @@ function configureSession() {
   workbenchSession.on('will-download', (event) => event.preventDefault());
   workbenchSession.webRequest.onBeforeRequest((request, reply) => {
     const requested = new URL(request.url);
-    reply({ cancel: requested.origin !== endpoint.origin });
+    const localHttp = requested.protocol === 'http:' && requested.origin === endpoint.origin;
+    const localWebSocket =
+      requested.protocol === 'ws:' &&
+      requested.host === endpoint.host &&
+      requested.pathname === '/v1' &&
+      !requested.search &&
+      !requested.hash;
+    reply({
+      cancel: Boolean(requested.username || requested.password) || (!localHttp && !localWebSocket),
+    });
   });
   return workbenchSession;
 }
@@ -80,7 +90,9 @@ async function showWorkbench(url: string, workbenchSession: Session) {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, destination) => {
-    if (new URL(event.url ?? destination).origin !== endpoint.origin) event.preventDefault();
+    const requested = new URL(event.url ?? destination);
+    if (requested.protocol !== 'http:' || requested.origin !== endpoint.origin)
+      event.preventDefault();
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     console.error('omuvo renderer exited:', details.reason);
@@ -99,8 +111,8 @@ async function startWorkbench() {
     return showWorkbench(endpoint.origin, workbenchSession);
   };
   app.on('activate', () => {
-    void reopenWorkbench().catch((error) => {
-      console.error(error instanceof Error ? error.message : String(error));
+    void reopenWorkbench().catch(() => {
+      console.error('omuvo desktop: cannot reopen the workbench');
       app.exit(1);
     });
   });
@@ -120,8 +132,7 @@ async function verifyWorkbench(
     const check = () => {
       const status = document.querySelector('[data-runtime-state]')?.getAttribute('data-runtime-state');
       if (status === 'connected') resolve();
-      else if (status === 'unavailable') reject(new Error('Workbench Runtime is unavailable'));
-      else if (performance.now() > deadline) reject(new Error('React mount timed out'));
+      else if (performance.now() > deadline) reject(new Error('Workbench Runtime did not become available'));
       else setTimeout(check, 40);
     };
     check();

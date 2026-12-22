@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { MessageSquare, PanelLeftClose, Plus, Search } from 'lucide-react';
-import type { SessionSummary } from '@omuvo/protocol';
+import type { SessionSummary } from '@omuvo/protocol/v1';
 import { BrandMark } from '@omuvo/ui';
 import { translate } from './i18n';
 
@@ -68,10 +68,10 @@ export function Sidebar({
           visible.map((session) => (
             <button
               type="button"
-              key={session.id}
-              className={`session-entry ${currentId === session.id ? 'active' : ''}`}
-              onClick={() => onSelect(session.id)}
-              aria-current={currentId === session.id ? 'page' : undefined}
+              key={session.sessionId}
+              className={`session-entry ${currentId === session.sessionId ? 'active' : ''}`}
+              onClick={() => onSelect(session.sessionId)}
+              aria-current={currentId === session.sessionId ? 'page' : undefined}
               title={session.title}
             >
               <MessageSquare size={15} />
