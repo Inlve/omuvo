@@ -106,7 +106,7 @@ async fn stop_waits_for_settled_and_releases_the_exact_turn() {
     assert!(!adapter.is_loaded(&session.id).await.unwrap());
     assert_eq!(
         fixture.commands(),
-        ["get_state", "get_entries", "prompt", "get_entries", "abort"]
+        ["get_state", "prompt", "get_entries", "abort"]
     );
 }
 
@@ -130,10 +130,134 @@ async fn premature_eof_is_unknown_and_never_reissues_the_prompt() {
         Event::Finished { turn: observed, status: TurnStatus::Unknown, .. } if observed == turn
     ));
     assert!(!adapter.is_loaded(&session.id).await.unwrap());
+    assert_eq!(fixture.commands(), ["get_state", "prompt", "get_entries"]);
+}
+
+#[tokio::test]
+async fn resumes_using_the_tail_cursor_even_when_history_exceeds_the_rpc_frame_limit() {
+    let fixture = Fixture::new();
+    let (adapter, mut events) = fixture.open().await;
+    let cwd = fixture.cwd.canonicalize().unwrap();
+    let id = Uuid::new_v4();
+    let text = "x".repeat(1024 * 1024);
+    let entries = (1..=9)
+        .map(|index| {
+            json!({"type":"custom", "id":format!("{index:08x}"),
+            "parentId": if index > 1 { Some(format!("{:08x}", index - 1)) } else { None },
+            "customType":"fixture", "data":text})
+        })
+        .collect::<Vec<_>>();
+    let path = fixture.write(id, &cwd, &entries);
+    assert!(path.metadata().unwrap().len() > 8 * 1024 * 1024);
+    let id = id.to_string();
+    adapter
+        .start_turn(
+            &id,
+            &Id::new("large-history").unwrap(),
+            "wait for stop",
+            &cwd,
+        )
+        .await
+        .unwrap();
+    let Event::Started { turn, .. } = event(&mut events).await else {
+        panic!("expected a confirmed turn after large history");
+    };
+    adapter.interrupt(&id, &turn.native_id).await.unwrap();
+    assert!(matches!(
+        event(&mut events).await,
+        Event::Finished {
+            status: TurnStatus::Stopped,
+            ..
+        }
+    ));
     assert_eq!(
         fixture.commands(),
-        ["get_state", "get_entries", "prompt", "get_entries"]
+        ["get_state", "prompt", "get_entries:00000009", "abort"]
     );
+}
+
+#[tokio::test]
+async fn retry_disconnect_preserves_only_the_latest_partial_reply() {
+    let fixture = Fixture::new();
+    let (adapter, mut events) = fixture.open().await;
+    let session = adapter.create(&fixture.cwd).await.unwrap().unwrap();
+    adapter
+        .start_turn(
+            &session.id,
+            &Id::new("retry").unwrap(),
+            "retry then disconnect",
+            &session.directory.unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut text = String::new();
+    loop {
+        match event(&mut events).await {
+            Event::Started { .. } => {}
+            Event::Item { item, .. } => {
+                let TimelineItem::Assistant {
+                    text: replacement, ..
+                } = item.projection
+                else {
+                    panic!("expected assistant item");
+                };
+                text = replacement;
+            }
+            Event::Text { text: delta, .. } => text.push_str(&delta),
+            Event::Finished { status, .. } => {
+                assert_eq!(status, TurnStatus::Unknown);
+                break;
+            }
+            _ => panic!("unexpected retry event"),
+        }
+    }
+    assert_eq!(text, "latest attempt");
+    assert_eq!(fixture.commands(), ["get_state", "prompt", "get_entries"]);
+}
+
+#[test]
+fn tail_accepts_header_only_history_and_rejects_an_incomplete_last_entry() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    let path = fixture.write(id, &fixture.cwd, &[]);
+    let directory = fixture.directory();
+    assert!(
+        directory
+            .locate(id)
+            .unwrap()
+            .last_entry()
+            .unwrap()
+            .is_none()
+    );
+    use std::io::Write as _;
+    write!(
+        fs::OpenOptions::new().append(true).open(path).unwrap(),
+        "{{\"id\":\"deadbeef\""
+    )
+    .unwrap();
+    assert!(matches!(
+        directory.locate(id).unwrap().last_entry(),
+        Err(Error::Unavailable)
+    ));
+}
+
+#[test]
+fn history_drops_failed_reply_when_the_last_retry_has_no_public_text() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    fixture.write(id, &fixture.cwd, &[
+        json!({"type":"message","id":"00000001","parentId":null,"message":{"role":"user","content":"ask"}}),
+        json!({"type":"message","id":"00000002","parentId":"00000001","message":{"role":"assistant","stopReason":"error","content":"failed attempt"}}),
+        json!({"type":"message","id":"00000003","parentId":"00000002","message":{"role":"assistant","stopReason":"stop","content":[]}}),
+    ]);
+    let history = fixture.directory().read(id).unwrap();
+    let turn = &history.turns[0];
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.items.len(), 1);
+    assert!(matches!(
+        turn.items[0].projection,
+        TimelineItem::User { .. }
+    ));
 }
 
 impl Drop for Fixture {

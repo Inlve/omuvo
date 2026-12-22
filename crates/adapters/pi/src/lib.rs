@@ -182,17 +182,22 @@ impl PiAdapter {
             return Err(Error::InvalidRequest);
         }
         let directory = self.0.history.clone();
-        let existing = tokio::task::spawn_blocking(move || directory.locate(session))
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let existing = tokio::task::spawn_blocking(move || {
+            let mut record = directory.locate(session)?;
+            let previous = record.last_entry()?;
+            Ok((record, previous))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
         if state.active.contains_key(&session) || state.active.len() >= MAX_ACTIVE {
             return Err(Error::Busy);
         }
-        let (cwd, path) = match existing {
-            Ok(record) => (
+        let (cwd, path, previous) = match existing {
+            Ok((record, previous)) => (
                 record.session.directory.ok_or(Error::InvalidRequest)?,
                 Some(record.path),
+                previous,
             ),
             Err(Error::Missing) => (
                 state
@@ -200,6 +205,7 @@ impl PiAdapter {
                     .get(&session)
                     .cloned()
                     .ok_or(Error::Missing)?,
+                None,
                 None,
             ),
             Err(error) => return Err(error),
@@ -230,7 +236,14 @@ impl PiAdapter {
         tokio::spawn(async move {
             let mut run = rpc::Turn::new(session, turn, &events, adapter.clone());
             let (native, status) = run
-                .drive(child, &cwd, path.as_deref(), &text, cancelled)
+                .drive(
+                    child,
+                    &cwd,
+                    path.as_deref(),
+                    previous.as_ref(),
+                    &text,
+                    cancelled,
+                )
                 .await;
             if let Some(adapter) = adapter.upgrade()
                 && let Ok(mut state) = adapter.sessions.lock()

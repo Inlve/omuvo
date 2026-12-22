@@ -34,6 +34,43 @@ pub(crate) struct Record {
     file: File,
 }
 
+impl Record {
+    pub fn last_entry(&mut self) -> Result<Option<Id>, Error> {
+        let size = self.file.metadata().map_err(|_| Error::Unavailable)?.len();
+        let offset = size.saturating_sub(HISTORY_BYTES);
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|_| Error::Unavailable)?;
+        let mut tail = Vec::new();
+        (&mut self.file)
+            .take(size - offset)
+            .read_to_end(&mut tail)
+            .map_err(|_| Error::Unavailable)?;
+        if tail.len() as u64 != size - offset
+            || tail.last() != Some(&b'\n')
+            || self.file.metadata().map_err(|_| Error::Unavailable)?.len() != size
+        {
+            return Err(Error::Unavailable);
+        }
+        tail.pop();
+        let line_start = match tail.iter().rposition(|byte| *byte == b'\n') {
+            Some(index) => index + 1,
+            None if offset == 0 => 0,
+            None => return Err(Error::Capacity),
+        };
+        let entry: Value =
+            serde_json::from_slice(&tail[line_start..]).map_err(|_| Error::Unavailable)?;
+        if entry["type"] == "session" {
+            return if offset == 0 && line_start == 0 {
+                Ok(None)
+            } else {
+                Err(Error::Unavailable)
+            };
+        }
+        entry_id(&entry).map(Some).ok_or(Error::Unavailable)
+    }
+}
+
 impl Directory {
     pub fn new(config: &Path, sessions: Option<PathBuf>, workspace: &Path) -> Result<Self, Error> {
         let workspace = workspace
@@ -354,8 +391,8 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                     TurnStatus::Failed => TextStatus::Failed,
                     _ => TextStatus::Unknown,
                 };
+                turn.items.retain(|old| old.key.domain != "pi-assistant");
                 if let Some(text) = public_text(&message["content"]) {
-                    turn.items.retain(|old| old.key.domain != "pi-assistant");
                     turn.items.push(item(&user, &user, &text, Some(status)));
                 }
             }
