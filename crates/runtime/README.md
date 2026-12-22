@@ -16,6 +16,6 @@ Rust Runtime 复用一个本机 Codex `app-server` 进程。Claude Code 首轮�
 
 私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。
 
-默认尝试发现 PATH 中的 `codex` 和 `claude`。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code。显式配置可执行文件时，只加载已指定的适配器。仅加载 Claude 的 Runtime 要求客户端请求 Profile 发现才能新建会话。Claude 默认提供文本流、停止和工作区内的历史。启动和验证命令见[开发指南](../../docs/development.md)。
+默认尝试发现 PATH 中的 `codex`、`claude` 和 `pi`。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code，通过 `--pi PATH` 或 `OMUVO_PI_EXECUTABLE` 指定 Pi。显式配置可执行文件时，只加载已指定的适配器。未加载默认 Codex Profile 时，客户端须请求 Profile 发现才能新建会话。Claude 和 Pi 适配器提供工作区内的历史、流式文本和停止，当前文本模式关闭原生工具和审批。Pi 使用原生 RPC 与会话文件，并沿用本机的模型配置。启动和验证命令见[开发指南](../../docs/development.md)。
 
 在 Unix 的 Runtime 主机上配合 Claude Code 2.1.352 使用时，将 `OMUVO_CLAUDE_CONTROLS` 指向内容为 `{"read":true}` 的可信本地 JSON 文件的绝对路径，可启用 Claude 的 `Read` 审批。通过 Runtime 环境设置 `ANTHROPIC_BASE_URL` 和模型供应商所需凭据。审批模式每轮使用独立进程，通过运行层环境路由模型，并关闭用户和项目设置加载。逐次审批仅适用于当前工作区内符合条件的普通文件。只读客户端可以查看请求，控制端才可以提交审批。获准读取的内容进入 Claude 的原生模型上下文，交互层仅接收审批和工具状态。技能和 MCP 仍处于关闭状态。

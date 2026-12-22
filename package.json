@@ -35,6 +35,7 @@
     "test:web:ollama": "pnpm build:runtime && node --test scripts/acceptance/ollama-web.test.ts",
     "test:claude": "pnpm build && node --test scripts/acceptance/claude.test.ts",
     "test:claude-controls": "pnpm build && node --test scripts/acceptance/claude-controls.test.ts",
+    "test:pi": "pnpm build && node --test scripts/acceptance/pi.test.ts",
     "test:runtime": "cargo build --locked -p omuvo-runtime && node --test crates/runtime/tests/loopback.test.ts",
     "test:tooling": "node --test tooling/commit.test.ts tooling/version.test.ts",
     "verify": "pnpm check:full && pnpm test && pnpm build",

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add Runtime-host opt-in to Claude Code approvals for workspace file reads, with native outcome confirmation and tool status in the workbench.
+- Discover local Pi alongside Codex and Claude Code, stream text through native RPC, and resume the same Pi conversation across clients and Runtime restarts.
 - Discover local Claude Code alongside Codex, choose an Agent when starting a conversation and resume native text sessions using their original Profile.
 - Reuse a Claude Code stream-json process for consecutive turns in one session and resume its native history after Runtime restart.
 - Route Codex and Claude Code through a shared Runtime lifecycle that keeps native turn identity and write receipts aligned, rejects late events from previous turns, and preserves unknown outcomes after an unconfirmed dispatch.

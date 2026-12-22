@@ -13,6 +13,7 @@ use std::{
 use omuvo_agent_core::{Action, Profile};
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
+use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{
     AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed, ErrorCode, ErrorDetails,
     ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method, NegotiationError,
@@ -95,6 +96,13 @@ pub struct Connection {
     id: ConnectionID,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AgentExecutables<'a> {
+    pub codex: Option<&'a Path>,
+    pub claude: Option<&'a Path>,
+    pub pi: Option<&'a Path>,
+}
+
 impl Runtime {
     pub async fn open(
         executable: &Path,
@@ -110,12 +118,29 @@ impl Runtime {
         workspace: &Path,
         state_directory: &Path,
     ) -> std::result::Result<Self, StartupError> {
+        Self::open_configured_agents(
+            AgentExecutables {
+                codex,
+                claude,
+                ..AgentExecutables::default()
+            },
+            workspace,
+            state_directory,
+        )
+        .await
+    }
+
+    pub async fn open_configured_agents(
+        executables: AgentExecutables<'_>,
+        workspace: &Path,
+        state_directory: &Path,
+    ) -> std::result::Result<Self, StartupError> {
         let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
         let store = Store::open(state_directory)?;
         let state = State::new(store).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
         let mut event_streams = Vec::new();
-        if let Some(executable) = codex
+        if let Some(executable) = executables.codex
             && let Ok((adapter, events)) = CodexAdapter::spawn(executable).await
         {
             let profile = omuvo_codex_adapter::default_profile();
@@ -125,7 +150,7 @@ impl Runtime {
                 backend: Backend::Codex(adapter),
             });
         }
-        if let Some(executable) = claude
+        if let Some(executable) = executables.claude
             && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
         {
             let profile = adapter.profile();
@@ -133,6 +158,16 @@ impl Runtime {
             agents.push(Agent {
                 profile,
                 backend: Backend::Claude(adapter),
+            });
+        }
+        if let Some(executable) = executables.pi
+            && let Ok((adapter, events)) = PiAdapter::open(executable, &workspace.path).await
+        {
+            let profile = omuvo_pi_adapter::default_profile();
+            event_streams.push((profile.id.clone(), events));
+            agents.push(Agent {
+                profile,
+                backend: Backend::Pi(adapter),
             });
         }
         if agents.is_empty() {

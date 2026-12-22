@@ -2,13 +2,14 @@
 
 简体中文 · [English](README.en.md)
 
-omuvo 是本地优先的 Agent 工作台。桌面和浏览器共用一套界面，集中管理本机 Codex 和 Claude Code 会话。
+omuvo 是本地优先的 Agent 工作台。桌面和浏览器共用一套界面，集中管理本机 Codex、Claude Code 和 Pi 会话。
 
 ## 当前能力
 
 - 新建对话时选择可用的 Agent。打开历史对话时继续使用原来的 Agent。搜索范围为已加载的会话。
 - [Claude Code](crates/adapters/claude/README.md) 支持当前运行目录及子目录内的原生对话历史、流式文本、停止与续接。默认使用文本模式。Runtime 主机可单独启用工作区文件读取审批。
 - [Codex](crates/adapters/codex/README.md) 支持对话、停止、审批、回答请求以及查看公开推理摘要、计划和工具输出。
+- [Pi](crates/adapters/pi/README.md) 使用本机 Pi 的模型配置，支持当前工作区内的原生会话历史、流式文本、停止与续接。此版本关闭 Pi 的工具、技能、MCP 和扩展。
 - 两端的 Markdown 均支持表格与代码高亮。
 - 浏览器连接中断后可重新订阅会话并读取最新状态。
 
