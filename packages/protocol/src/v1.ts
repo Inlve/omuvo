@@ -206,9 +206,13 @@ function validMessage(message: Message): boolean {
       );
     }
     if ('capabilities' in message.result) {
-      const { capabilities } = message.result;
+      const { capabilities, profiles } = message.result;
       return (
         distinct(capabilities) &&
+        (profiles === undefined ||
+          (profiles.length > 0 &&
+            distinct(profiles.map(({ profileId }) => profileId)) &&
+            profiles.every(({ agentKind, label }) => agentKind.length > 0 && label.length > 0))) &&
         (capabilities.includes('Operation.get') ||
           !capabilities.some((capability) =>
             ['Session.create', 'Turn.start', 'Turn.stop', 'Interaction.respond'].includes(

@@ -13,6 +13,7 @@ use omuvo_protocol::{
 
 use crate::{
     ConnectionID, Runtime, Workspace,
+    agents::{CLAUDE, Error as AgentError},
     native::{failure_code, interaction_id, is_terminal, native_error},
     new_id, public_error, reason,
     state::{ActiveTurn, Operation, Result, Session, State},
@@ -25,7 +26,7 @@ const MAX_FRESH_SESSIONS: usize = 16;
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Dispatch {
-    Create,
+    Create(Id),
     Start(String),
     Stop,
     Interaction(RequestId, NativeResponse),
@@ -72,7 +73,8 @@ impl Runtime {
 
         let (details, dispatch) = match request {
             Request::SessionCreate { params, .. } => {
-                self.require_action(params.profile_id.as_ref(), Action::CreateSession)?;
+                let agent =
+                    self.require_action(params.profile_id.as_ref(), Action::CreateSession)?;
                 let fresh = state
                     .sessions
                     .values()
@@ -90,7 +92,10 @@ impl Runtime {
                 }
                 self.0.workspace.verify()?;
                 state.cache_slot()?;
-                (details(new_id(), None, None), Dispatch::Create)
+                (
+                    details(new_id(), None, None),
+                    Dispatch::Create(agent.profile.id.clone()),
+                )
             }
             Request::TurnStart { params, .. } => {
                 if params.text.as_str().len() > MAX_PROMPT_BYTES {
@@ -199,10 +204,12 @@ impl Runtime {
         };
         let runtime = self.clone();
         match dispatch {
-            Dispatch::Create => {
+            Dispatch::Create(profile) => {
                 state.creating += 1;
                 tokio::spawn(async move {
-                    runtime.create_native(details.session_id, operation).await;
+                    runtime
+                        .create_native(profile, details.session_id, operation)
+                        .await;
                 });
             }
             Dispatch::Start(text) => {
@@ -231,6 +238,9 @@ impl Runtime {
                     start: operation,
                     stop: None,
                     dispatched: false,
+                    launched: false,
+                    prompt: (session.snapshot.session.profile_id.as_str() == CLAUDE)
+                        .then(|| text.clone()),
                 });
                 session.generation += 1;
                 let changed = session.set_turn(Turn {
@@ -292,7 +302,8 @@ impl Runtime {
         Ok(receipt)
     }
 
-    async fn create_native(&self, session_id: Id, mut operation: Operation) {
+    async fn create_native(&self, profile: Id, session_id: Id, mut operation: Operation) {
+        let agent = self.require_action(Some(&profile), Action::CreateSession);
         {
             let mut state = self.state();
             if let Err(error) = self.0.workspace.verify() {
@@ -305,7 +316,10 @@ impl Runtime {
                 return;
             }
         }
-        let result = self.0.adapter.create(&self.0.workspace.path).await;
+        let result = match &agent {
+            Ok(agent) => agent.backend.create(&self.0.workspace.path).await,
+            Err(error) => Err(AgentError::Failed(error.clone())),
+        };
         let mut state = self.state();
         state.creating -= 1;
         match result {
@@ -317,7 +331,7 @@ impl Runtime {
                 if workspace.as_ref() != Some(&self.0.workspace)
                     || state
                         .store
-                        .session(&native.id, Some(&session_id))
+                        .session(&profile, &native.id, Some(&session_id))
                         .ok()
                         .as_ref()
                         != Some(&session_id)
@@ -336,7 +350,14 @@ impl Runtime {
                 }
                 let mut session = Session::new(
                     native.id.clone(),
-                    self.summary(session_id.clone(), &native, false),
+                    self.summary(
+                        &agent
+                            .expect("a returned session belongs to an Agent")
+                            .profile,
+                        session_id.clone(),
+                        &native,
+                        false,
+                    ),
                     workspace,
                 );
                 session.loaded = true;
@@ -345,13 +366,15 @@ impl Runtime {
                 state.sessions.insert(session_id, session);
                 finish(&state, &mut operation, OperationStatus::Succeeded, None);
             }
-            Ok(None) => finish(
+            Ok(None) | Err(AgentError::OutcomeUnknown) => finish(
                 &state,
                 &mut operation,
                 OperationStatus::OutcomeUnknown,
                 None,
             ),
-            Err(error) => finish_error(&state, &mut operation, error),
+            Err(AgentError::Failed(error)) => {
+                finish(&state, &mut operation, OperationStatus::Failed, Some(error))
+            }
         }
     }
 
@@ -421,17 +444,40 @@ impl Runtime {
             active.start = start;
         }
 
-        match self.0.adapter.start_turn(&native, &text).await {
+        let result = match self.require_action(Some(&profile_id), Action::StartTurn) {
+            Ok(agent) => {
+                agent
+                    .backend
+                    .start_turn(&native, turn_id.as_str(), &text, &workspace.path)
+                    .await
+            }
+            Err(error) => Err(AgentError::Failed(error)),
+        };
+        match result {
+            Ok(Some(turn))
+                if profile_id.as_str() == CLAUDE && turn.status == Some(TurnStatus::Starting) =>
+            {
+                let mut state = self.state();
+                if let Some(active) = state
+                    .sessions
+                    .get_mut(&session_id)
+                    .and_then(|session| session.active.as_mut())
+                    .filter(|active| active.id == turn_id)
+                {
+                    active.launched = true;
+                    self.schedule_stop(&mut state, &session_id);
+                }
+            }
             Ok(Some(turn)) => {
                 self.confirm_start_for(&session_id, &turn.id, Some(&turn_id));
                 if let Some(status) = turn.status.filter(|status| is_terminal(*status)) {
                     self.complete_turn(&session_id, &turn.id, status);
                 }
             }
-            Ok(None) | Err(NativeError::OutcomeUnknown) => {
+            Ok(None) | Err(AgentError::OutcomeUnknown) => {
                 self.lose_turn_for(&session_id, Some(&turn_id))
             }
-            Err(error) => {
+            Err(AgentError::Failed(error)) => {
                 let mut state = self.state();
                 if state
                     .sessions
@@ -439,12 +485,7 @@ impl Runtime {
                     .and_then(|session| session.active.as_ref())
                     .is_some_and(|turn| turn.id == turn_id && turn.native.is_none())
                 {
-                    self.close_turn(
-                        &mut state,
-                        &session_id,
-                        TurnStatus::Failed,
-                        Some(native_error(error)),
-                    );
+                    self.close_turn(&mut state, &session_id, TurnStatus::Failed, Some(error));
                 }
             }
         }
@@ -462,13 +503,12 @@ impl Runtime {
         if loaded {
             return Ok(());
         }
-        self.require_action(Some(profile_id), Action::ResumeSession)?;
-        let record = self
-            .0
-            .adapter
+        let agent = self.require_action(Some(profile_id), Action::ResumeSession)?;
+        let record = agent
+            .backend
             .resume(native, &workspace.path)
             .await
-            .map_err(native_error)?
+            .map_err(AgentError::wire)?
             .filter(|record| record.id == native)
             .ok_or_else(|| reason(ErrorReason::WorkspaceChanged))?;
         if record
@@ -487,7 +527,7 @@ impl Runtime {
         self.confirm_start_for(session_id, native, None);
     }
 
-    fn confirm_start_for(&self, session_id: &Id, native: &str, expected: Option<&Id>) {
+    pub(crate) fn confirm_start_for(&self, session_id: &Id, native: &str, expected: Option<&Id>) {
         let mut state = self.state();
         let Some(active) = state
             .sessions
@@ -525,12 +565,20 @@ impl Runtime {
             TurnStatus::Running
         };
         let id = active.id.clone();
+        let user = active
+            .prompt
+            .take()
+            .map(|text| self.claude_user_item(session_id, &id, &text));
         let changed = session.set_turn(Turn {
             turn_id: id,
             status,
             failure_code: None,
         });
-        state.commit(session_id, vec![changed], None);
+        let mut changes = vec![changed];
+        if let Some(user) = user {
+            changes.push(session.upsert(user));
+        }
+        state.commit(session_id, changes, None);
         self.schedule_stop(&mut state, session_id);
     }
 
@@ -559,6 +607,24 @@ impl Runtime {
         self.lose_turn_for(session_id, None);
     }
 
+    pub(crate) fn unconfirmed_turn(&self, session_id: &Id, turn_id: &Id, status: TurnStatus) {
+        let mut state = self.state();
+        if !state
+            .sessions
+            .get(session_id)
+            .and_then(|session| session.active.as_ref())
+            .is_some_and(|turn| turn.id == *turn_id && turn.dispatched && turn.native.is_none())
+        {
+            return;
+        }
+        let error = match status {
+            TurnStatus::Stopped => Some(reason(ErrorReason::StaleTurn)),
+            TurnStatus::Failed => Some(reason(ErrorReason::AgentUnavailable)),
+            _ => None,
+        };
+        self.close_turn(&mut state, session_id, status, error);
+    }
+
     fn lose_turn_for(&self, session_id: &Id, expected: Option<&Id>) {
         let mut state = self.state();
         if expected.is_none_or(|id| {
@@ -585,17 +651,32 @@ impl Runtime {
         let Some(mut turn) = session.active.take() else {
             return;
         };
-        let status =
-            if status != TurnStatus::Unknown && state.store.release_turn(session_id).is_err() {
-                TurnStatus::Unknown
-            } else {
-                status
+        let claude = session.snapshot.session.profile_id.as_str() == CLAUDE;
+        let status = if status == TurnStatus::Unknown {
+            status
+        } else {
+            let finalized = match (claude, turn.native.as_deref()) {
+                (true, Some(native)) => {
+                    state.store.finalize_claude_turn(session_id, native, status)
+                }
+                _ => state.store.release_turn(session_id),
             };
+            if finalized.is_ok() {
+                status
+            } else {
+                TurnStatus::Unknown
+            }
+        };
         let mut changes = vec![session.set_turn(Turn {
             turn_id: turn.id.clone(),
             status,
             failure_code: failure_code(status),
         })];
+        if session.snapshot.session.profile_id.as_str() == CLAUDE
+            && let Some(change) = Self::settle_claude_text(session, session_id, &turn.id, status)
+        {
+            changes.push(change);
+        }
         let pending = std::mem::take(&mut session.interactions);
         session.snapshot.interactions.clear();
         session.last_write = Some(Instant::now());
@@ -649,7 +730,13 @@ impl Runtime {
         let Some(active) = session.active.as_ref() else {
             return;
         };
-        let Some(native_turn) = active.native.clone() else {
+        let claude_launched =
+            session.snapshot.session.profile_id.as_str() == CLAUDE && active.launched;
+        let native_turn = active
+            .native
+            .clone()
+            .or_else(|| claude_launched.then(|| active.id.as_str().to_owned()));
+        let Some(native_turn) = native_turn else {
             return;
         };
         let Some(mut stop) = active
@@ -663,6 +750,7 @@ impl Runtime {
             return;
         }
         let native_session = session.native.clone();
+        let profile_id = session.snapshot.session.profile_id.clone();
         if let Some(active) = state
             .sessions
             .get_mut(session_id)
@@ -673,11 +761,10 @@ impl Runtime {
         let runtime = self.clone();
         let session_id = session_id.clone();
         tokio::spawn(async move {
-            let result = runtime
-                .0
-                .adapter
-                .interrupt(&native_session, &native_turn)
-                .await;
+            let result = match runtime.require_action(Some(&profile_id), Action::StopTurn) {
+                Ok(agent) => agent.backend.interrupt(&native_session, &native_turn).await,
+                Err(error) => Err(AgentError::Failed(error)),
+            };
             match result {
                 Ok(_) => {
                     let core = std::sync::Arc::downgrade(&runtime.0);
@@ -688,11 +775,9 @@ impl Runtime {
                         }
                     });
                 }
-                Err(NativeError::OutcomeUnknown) => {
-                    runtime.pending_stop_unknown(&session_id, &stop)
-                }
-                Err(error) => {
-                    runtime.interrupt_failed(&session_id, &stop, native_error(error));
+                Err(AgentError::OutcomeUnknown) => runtime.pending_stop_unknown(&session_id, &stop),
+                Err(AgentError::Failed(error)) => {
+                    runtime.interrupt_failed(&session_id, &stop, error);
                 }
             }
         });
@@ -784,7 +869,10 @@ impl Runtime {
             }
             operation
         };
-        let result = self.0.adapter.respond(&native, response).await;
+        let result = match self.codex() {
+            Some(adapter) => adapter.respond(&native, response).await,
+            None => Err(NativeError::Unavailable),
+        };
         if result.is_ok() {
             let core = std::sync::Arc::downgrade(&self.0);
             tokio::spawn(async move {

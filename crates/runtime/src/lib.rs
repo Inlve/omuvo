@@ -1,3 +1,4 @@
+mod agents;
 mod native;
 mod state;
 mod store;
@@ -10,14 +11,17 @@ use std::{
 };
 
 use omuvo_agent_core::{Action, Profile};
-use omuvo_codex_adapter::{CodexAdapter, default_profile};
+use omuvo_claude_adapter::ClaudeAdapter;
+use omuvo_codex_adapter::CodexAdapter;
 use omuvo_protocol::{
-    Capability, Closed, ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id,
-    Limits, Message, Method, NegotiationError, PositiveSafeInteger, Request, Response,
-    ResponseKind, ResponseResult, SessionUnsubscribeResult, Version, WireError, negotiate_v1,
+    AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed, ErrorCode, ErrorDetails,
+    ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method, NegotiationError,
+    PositiveSafeInteger, Request, Response, ResponseKind, ResponseResult, SessionUnsubscribeResult,
+    Version, WireError, negotiate_v1,
 };
 use tokio::sync::mpsc;
 
+use agents::{Agent, Backend, CLAUDE, CODEX};
 use state::{Result, State, success, within_message_budget};
 use store::Store;
 
@@ -67,7 +71,7 @@ pub enum StartupError {
 impl fmt::Display for StartupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Adapter => "Codex app-server is unavailable",
+            Self::Adapter => "no configured Agent adapter is available",
             Self::InvalidWorkspace => "workspace cannot be verified",
             Self::State => "private runtime state is unavailable",
             Self::StateInUse => "another runtime is using this state directory",
@@ -82,8 +86,7 @@ pub struct Runtime(Arc<Core>);
 
 struct Core {
     state: Mutex<State>,
-    profile: Profile,
-    adapter: CodexAdapter,
+    agents: Vec<Agent>,
     workspace: Workspace,
 }
 
@@ -98,54 +101,113 @@ impl Runtime {
         workspace: &Path,
         state_directory: &Path,
     ) -> std::result::Result<Self, StartupError> {
+        Self::open_agents(Some(executable), None, workspace, state_directory).await
+    }
+
+    pub async fn open_agents(
+        codex: Option<&Path>,
+        claude: Option<&Path>,
+        workspace: &Path,
+        state_directory: &Path,
+    ) -> std::result::Result<Self, StartupError> {
         let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
-        let profile = default_profile();
         let store = Store::open(state_directory)?;
-        store
-            .bind_profile(&profile)
-            .map_err(|_| StartupError::State)?;
         let state = State::new(store).map_err(|_| StartupError::State)?;
-        let (adapter, mut events) = CodexAdapter::spawn(executable)
-            .await
-            .map_err(|_| StartupError::Adapter)?;
+        let mut agents = Vec::new();
+        let mut codex_events = None;
+        let mut claude_events = None;
+        if let Some(executable) = codex
+            && let Ok((adapter, events)) = CodexAdapter::spawn(executable).await
+        {
+            agents.push(Agent {
+                profile: omuvo_codex_adapter::default_profile(),
+                backend: Backend::Codex(adapter),
+            });
+            codex_events = Some(events);
+        }
+        if let Some(executable) = claude
+            && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
+        {
+            agents.push(Agent {
+                profile: omuvo_claude_adapter::default_profile(),
+                backend: Backend::Claude(adapter),
+            });
+            claude_events = Some(events);
+        }
+        if agents.is_empty() {
+            return Err(StartupError::Adapter);
+        }
         let runtime = Self(Arc::new(Core {
             state: Mutex::new(state),
-            profile,
-            adapter,
+            agents,
             workspace,
         }));
+        if let Some(mut events) = codex_events {
+            let core = Arc::downgrade(&runtime.0);
+            tokio::spawn(async move {
+                loop {
+                    let event = events.recv().await;
+                    let Some(core) = core.upgrade() else { break };
+                    let runtime = Self(core);
+                    if let Some(event) = event {
+                        runtime.native_event(event).await;
+                    } else {
+                        runtime.native_disconnected(CODEX);
+                        break;
+                    }
+                }
+            });
+        }
+        if let Some(mut events) = claude_events {
+            let core = Arc::downgrade(&runtime.0);
+            tokio::spawn(async move {
+                loop {
+                    let event = events.recv().await;
+                    let Some(core) = core.upgrade() else { break };
+                    let runtime = Self(core);
+                    if let Some(event) = event {
+                        runtime.claude_event(event);
+                    } else {
+                        runtime.native_disconnected(CLAUDE);
+                        break;
+                    }
+                }
+            });
+        }
         let core = Arc::downgrade(&runtime.0);
         tokio::spawn(async move {
             let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(1));
             loop {
-                tokio::select! {
-                    event = events.recv() => {
-                        let Some(core) = core.upgrade() else { break; };
-                        let runtime = Self(core);
-                        if let Some(event) = event {
-                            runtime.native_event(event).await;
-                        } else {
-                            runtime.native_disconnected();
-                            break;
-                        }
-                    }
-                    _ = maintenance.tick() => {
-                        let Some(core) = core.upgrade() else { break; };
-                        Self(core).reap_leases();
-                    }
-                }
+                maintenance.tick().await;
+                let Some(core) = core.upgrade() else { break };
+                Self(core).reap_leases();
             }
         });
         Ok(runtime)
     }
 
-    fn require_action(&self, profile_id: Option<&Id>, action: Action) -> Result<()> {
-        let profile = &self.0.profile;
-        if profile.accepts(profile_id) && profile.supports(action) {
-            Ok(())
-        } else {
-            Err(reason(ErrorReason::AgentCapabilityUnavailable))
-        }
+    fn agent(&self, profile: &str) -> Option<&Agent> {
+        self.0
+            .agents
+            .iter()
+            .find(|agent| agent.profile.id.as_str() == profile)
+    }
+
+    fn codex(&self) -> Option<&CodexAdapter> {
+        self.agent(CODEX).and_then(|agent| match &agent.backend {
+            Backend::Codex(adapter) => Some(adapter),
+            Backend::Claude(_) => None,
+        })
+    }
+
+    fn require_action(&self, profile_id: Option<&Id>, action: Action) -> Result<&Agent> {
+        let agent = match profile_id {
+            Some(id) => self.agent(id.as_str()),
+            None => self.0.agents.first(),
+        };
+        agent
+            .filter(|agent| agent.profile.supports(action))
+            .ok_or_else(|| reason(ErrorReason::AgentCapabilityUnavailable))
     }
 
     pub fn connect(
@@ -184,10 +246,24 @@ impl Runtime {
                 Access::Control => CONTROL_METHODS,
                 Access::Observe => READ_METHODS,
             };
+            let discovers_profiles = params
+                .requested_capabilities
+                .iter()
+                .any(|capability| capability.as_str() == AGENT_PROFILES_CAPABILITY);
             let allowed = allowed
                 .iter()
                 .copied()
-                .filter(|method| profile_supports_method(&self.0.profile, *method))
+                .filter(|method| {
+                    *method != Method::SessionCreate
+                        || discovers_profiles
+                        || self.agent(CODEX).is_some()
+                })
+                .filter(|method| {
+                    self.0
+                        .agents
+                        .iter()
+                        .any(|agent| profile_supports_method(&agent.profile, *method))
+                })
                 .collect::<Vec<_>>();
             let selected = negotiate_v1(
                 &params
@@ -213,6 +289,17 @@ impl Runtime {
             return Ok(Some(ResponseResult::Hello(HelloResult {
                 version: Version::V1,
                 capabilities,
+                profiles: discovers_profiles.then(|| {
+                    self.0
+                        .agents
+                        .iter()
+                        .map(|agent| AgentProfile {
+                            profile_id: agent.profile.id.clone(),
+                            agent_kind: agent.profile.agent_kind.into(),
+                            label: agent.profile.label.into(),
+                        })
+                        .collect()
+                }),
                 limits: Limits {
                     max_control_message_bytes: PositiveSafeInteger::new(
                         omuvo_protocol::MAX_CONTROL_MESSAGE_BYTES as u64,
@@ -259,7 +346,6 @@ impl Runtime {
             Request::SessionSubscribe {
                 request_id, params, ..
             } => {
-                self.require_action(None, Action::ReadHistory)?;
                 if let Some(cursor) = params.cursor.as_ref() {
                     self.state()
                         .validate_cursor(peer, &params.session_id, cursor)?;

@@ -1,0 +1,17 @@
+[package]
+name = "omuvo-claude-adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+omuvo-agent-core.workspace = true
+omuvo-protocol.workspace = true
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[lints]
+workspace = true

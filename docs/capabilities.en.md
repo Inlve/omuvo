@@ -39,4 +39,4 @@ Future file reads should distinguish picking and reading a file, reopening a pre
 - Render the same code in basic and enhanced hosts. Removing a provider must prevent a stale button from invoking it.
 - Test cancellation, revoked authority, invalid inputs and repeated execution. Automated checks use simulated selection and temporary files.
 - Preserve the session Profile across clients. Observers cannot write. A display label cannot enable an unsupported action.
-- The Runtime still binds one Codex Profile. Declared adapter support cannot prove compatibility with every native version. Validate native history, resume, authorization and error recovery for each new Agent.
+- The Runtime can offer Codex and Claude Code together. Clients request `Agent.profiles` during the handshake, select a Profile for new conversations and rely on the persisted mapping for existing sessions. Probing Claude CLI options cannot confirm model or account availability.

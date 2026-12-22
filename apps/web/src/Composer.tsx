@@ -1,9 +1,17 @@
 import { useEffect, useRef } from 'react';
 import { ArrowUp, BookOpen, Folder, Square, Terminal } from 'lucide-react';
+import type { AgentProfile } from '@omuvo/protocol/v1';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 interface ComposerProps {
   agentName: string;
+  agentSelection?: {
+    selectedId: string;
+    options: readonly Readonly<AgentProfile>[];
+    unavailable: boolean;
+    disabled: boolean;
+    onSelect: (id: string) => void;
+  };
   value: string;
   onChange: (text: string) => void;
   onSend: () => void;
@@ -20,6 +28,7 @@ interface ComposerProps {
 
 export function Composer({
   agentName,
+  agentSelection,
   value,
   onChange,
   onSend,
@@ -68,7 +77,29 @@ export function Composer({
       <div className="composer-footer">
         <div className="composer-context">
           <span className="provider">
-            <Terminal size={15} /> {agentName}
+            <Terminal size={15} aria-hidden="true" />
+            {agentSelection ? (
+              <select
+                className="agent-select"
+                aria-label={labels.selectAgent}
+                value={agentSelection.unavailable ? '' : agentSelection.selectedId}
+                disabled={agentSelection.disabled}
+                onChange={(event) => agentSelection.onSelect(event.target.value)}
+              >
+                {agentSelection.unavailable && (
+                  <option value="" disabled>
+                    {agentName}
+                  </option>
+                )}
+                {agentSelection.options.map(({ profileId, label }) => (
+                  <option key={profileId} value={profileId}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              agentName
+            )}
           </span>
           {projectName && (
             <span className="composer-directory" title={labels.localDirectory}>

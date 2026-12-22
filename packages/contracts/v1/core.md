@@ -23,6 +23,8 @@
 
 ### Protocol.hello
 
+客户端可在 `requestedCapabilities` 中加入 `Agent.profiles` 标记请求可选的 `result.profiles`。该标记不属于可调用方法，也不会进入响应的能力列表。旧服务端可省略该字段。服务端仅在收到标记时返回此字段。列表出现时不能为空，各项包含唯一的 `profileId`、非空 `agentKind` 和非空显示名称 `label`。第一项是新会话的默认 Profile。客户端可通过 `Session.create` 指定 Profile。已绑定的会话继续使用原 Profile。这些字段用于发现配置，不授予操作权限。
+
 - `params.supportedVersions` 是非空、不重复的协议版本字符串数组，本草案版本为 `"1"`。`params.requestedCapabilities` 是不重复的方法全名数组，可为空。版本和方法全名区分大小写，例如 `Turn.stop` 和 `Operation.get`。`Protocol.hello` 是预协商入口，其他方法均须逐项申请和启用。支持某个版本或同域的另一方法不会自动启用该方法。
 - `result.version` 是服务器选择的公共版本。`result.capabilities` 是已请求且在所选版本启用的方法全名子集，元素不重复。只有客户端同时申请某个写方法和 `Operation.get`，且服务端在所选版本均能启用时，服务端才返回该写方法。缺少 `Operation.get` 时，返回列表排除所有写方法。调用未启用的方法返回 `unsupported_method`，不进入业务处理。已启用的方法仍须通过每次请求的权限检查。
 - `result.limits.maxControlMessageBytes` 给出接收端未压缩控制 JSON 的 UTF-8 字节上限，为正的安全整数。

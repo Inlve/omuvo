@@ -11,6 +11,7 @@ import {
 import { RequestError, RuntimeClient } from '@omuvo/client';
 import { createPlatformActions } from '@omuvo/platform';
 import type {
+  AgentProfile,
   ErrorReason,
   InteractionResponse,
   OperationReceipt,
@@ -82,6 +83,7 @@ type Notice = {
 };
 
 const conflictMessages: Partial<Record<ErrorReason, string>> = {
+  agent_capability_unavailable: labels.agentUnavailable,
   stale_revision: '会话已在另一端更新。请核对最新状态后再发送，草稿已保留。',
   session_busy: '会话正在执行任务。任务结束后可以继续发送，草稿已保留。',
   native_session_occupied: '会话正在被其他客户端使用，草稿已保留。',
@@ -105,6 +107,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const organization = useOrganization(currentId);
   const [selectedChange, selectChange] = useState<{ sessionId: string | null; itemId: string }>();
   const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [draftProfiles, setDraftProfiles] = useState(new Map<string, Readonly<AgentProfile>>());
   const [notices, setNotices] = useState(new Map<string, Notice>());
   const [pending, setPending] = useState(new Set<string>());
   const [sent, setSent] = useState(new Map<string, { turnId: string; text: string }>());
@@ -141,7 +144,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const currentSession =
     snapshot?.session ?? list.sessions.find((session) => session.sessionId === currentId);
-  const agentName = describeAgent(currentId ? currentSession : defaultAgent, localModelFixture);
+  const profiles = connected ? (connection.profiles ?? legacyProfiles) : [];
+  const availableProfiles = localModelFixture
+    ? profiles.filter(({ profileId }) => profileId === 'codex')
+    : profiles;
+  const pinnedProfile = draftProfiles.get(organization.draftKey);
+  const draftProfile = pinnedProfile ?? availableProfiles[0];
+  const agentAvailable = draftProfile
+    ? availableProfiles.some(
+        ({ profileId, agentKind }) =>
+          profileId === draftProfile.profileId && agentKind === draftProfile.agentKind,
+      )
+    : false;
+  const agentName = currentId
+    ? describeAgent(currentSession, localModelFixture)
+    : localModelFixture
+      ? describeAgent(draftProfile, true)
+      : (draftProfile?.label ?? labels.agent);
   const title = currentSession?.title || translate('session.new');
 
   useEffect(() => {
@@ -194,6 +213,16 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
 
   function changeDraft(text: string) {
     setDrafts((previous) => new Map(previous).set(key, text));
+    if (!currentId && text.trim() && draftProfile && !pinnedProfile) {
+      setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
+    }
+  }
+
+  function selectAgent(id: string) {
+    const profile = availableProfiles.find(({ profileId }) => profileId === id);
+    if (!currentId && !inflight.current.has(key) && profile && !locked) {
+      setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, profile));
+    }
   }
 
   function setNotice(id: string, next?: Notice) {
@@ -305,9 +334,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   }
 
   function send() {
-    if (!value.trim() || running || !maySend) return;
+    if (!value.trim() || running || !maySend || inflight.current.has(key)) return;
+    if (!currentId && (!draftProfile || !agentAvailable)) return;
     const version = selectionVersion.current;
     const attachment = organization.attachment;
+    const profileId = draftProfile?.profileId;
+    if (!currentId && draftProfile && !pinnedProfile) {
+      setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
+    }
     void withPending(key, async (retarget) => {
       let id = currentId;
       let revision = snapshot?.revision;
@@ -315,7 +349,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         let createdId: string | undefined;
         const created = await write(
           key,
-          () => client.create(organization.projectName ? { workspaceId: 'local' } : {}),
+          () =>
+            client.create({
+              ...(organization.projectName ? { workspaceId: 'local' } : {}),
+              ...(profileId ? { profileId } : {}),
+            }),
           (receipt) => {
             const target = receipt.details?.sessionId;
             if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
@@ -561,6 +599,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
               )}
               <Composer
                 agentName={agentName}
+                agentSelection={
+                  !currentId &&
+                  !localModelFixture &&
+                  draftProfile &&
+                  (availableProfiles.length > 1 || (connected && !agentAvailable))
+                    ? {
+                        selectedId: draftProfile.profileId,
+                        options: availableProfiles,
+                        unavailable: !agentAvailable,
+                        disabled:
+                          pending.has(key) ||
+                          locked ||
+                          !hasRuntimeCapability(connection, 'Session.create'),
+                        onSelect: selectAgent,
+                      }
+                    : undefined
+                }
                 value={value}
                 onChange={changeDraft}
                 onSend={send}
@@ -570,7 +625,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                   }
                 }}
                 running={running}
-                canSend={maySend}
+                canSend={maySend && (currentId !== null || agentAvailable)}
                 canStop={mayStop}
                 busy={pending.has(key)}
                 focusVersion={focusVersion}
@@ -578,6 +633,9 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 onMemory={organization.openMemory}
                 memoryAttached={Boolean(organization.attachment)}
               />
+              {!currentId && connected && !agentAvailable && (
+                <p className="compose-hint">{labels.agentUnavailable}</p>
+              )}
               {localModelFixture && <p className="compose-hint">{labels.localModel}</p>}
             </div>
           </div>
@@ -596,7 +654,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   );
 }
 
-const defaultAgent = { agentKind: 'codex', profileId: 'codex' };
+const legacyProfiles = [{ agentKind: 'codex', profileId: 'codex', label: 'Codex' }] as const;
 const localModelFixture = import.meta.env.VITE_OMUVO_DEV_AGENT === 'ollama';
 const platformActions = createPlatformActions();
 const root = document.getElementById('root');

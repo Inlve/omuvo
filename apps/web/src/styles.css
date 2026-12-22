@@ -696,6 +696,15 @@ svg {
 .provider svg {
   color: var(--accent);
 }
+.agent-select {
+  max-width: min(184px, 34vw);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 5px;
+}
 .composer-context,
 .composer-directory {
   display: flex;

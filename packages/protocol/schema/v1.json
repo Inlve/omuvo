@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "AgentProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "agentKind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "profileId",
+        "agentKind",
+        "label"
+      ],
+      "type": "object"
+    },
     "Answer": {
       "additionalProperties": false,
       "properties": {
@@ -401,6 +421,12 @@
         },
         "limits": {
           "$ref": "#/$defs/Limits"
+        },
+        "profiles": {
+          "items": {
+            "$ref": "#/$defs/AgentProfile"
+          },
+          "type": "array"
         },
         "version": {
           "$ref": "#/$defs/Version"

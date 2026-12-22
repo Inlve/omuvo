@@ -10,13 +10,14 @@ use std::{
 use omuvo_runtime::Runtime;
 
 const USAGE: &str = "Usage: omuvo-runtime [--version | --help]
-       omuvo-runtime [--workspace PATH] [--state-dir PATH] [--codex PATH]
+       omuvo-runtime [--workspace PATH] [--state-dir PATH] [--codex PATH] [--claude PATH]
                      [--web-root PATH] [--ready-json]";
 
 struct Options {
     workspace: PathBuf,
     state_directory: PathBuf,
-    codex: PathBuf,
+    codex: Option<PathBuf>,
+    claude: Option<PathBuf>,
     web_root: PathBuf,
     ready_json: bool,
 }
@@ -26,6 +27,7 @@ impl Options {
         let mut workspace = env::var_os("OMUVO_RUNTIME_WORKSPACE").map(PathBuf::from);
         let mut state_directory = env::var_os("OMUVO_RUNTIME_STATE_DIR").map(PathBuf::from);
         let mut codex = env::var_os("OMUVO_CODEX_EXECUTABLE").map(PathBuf::from);
+        let mut claude = env::var_os("OMUVO_CLAUDE_EXECUTABLE").map(PathBuf::from);
         let mut web_root = env::var_os("OMUVO_WEB_ROOT").map(PathBuf::from);
         let mut ready_json = false;
         while let Some(flag) = args.next() {
@@ -33,6 +35,7 @@ impl Options {
                 Some("--workspace") => &mut workspace,
                 Some("--state-dir") => &mut state_directory,
                 Some("--codex") => &mut codex,
+                Some("--claude") => &mut claude,
                 Some("--web-root") => &mut web_root,
                 Some("--ready-json") => {
                     ready_json = true;
@@ -43,6 +46,10 @@ impl Options {
             *target = Some(PathBuf::from(
                 args.next().ok_or("A Runtime option is missing its path.")?,
             ));
+        }
+        if codex.is_none() && claude.is_none() {
+            codex = Some(PathBuf::from("codex"));
+            claude = Some(PathBuf::from("claude"));
         }
         Ok(Self {
             workspace: match workspace {
@@ -57,7 +64,8 @@ impl Options {
                     .ok_or("Cannot determine the Runtime state directory.")?
                     .join(".omuvo/runtime-v1"),
             },
-            codex: codex.unwrap_or_else(|| PathBuf::from("codex")),
+            codex,
+            claude,
             web_root: web_root.unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist")
             }),
@@ -129,9 +137,14 @@ async fn run(options: Options) -> Result<(), &'static str> {
         .workspace
         .canonicalize()
         .map_err(|_| "Cannot access the workspace.")?;
-    let runtime = Runtime::open(&options.codex, &workspace, &state_directory)
-        .await
-        .map_err(|_| "Cannot initialize the Runtime or Codex Adapter.")?;
+    let runtime = Runtime::open_agents(
+        options.codex.as_deref(),
+        options.claude.as_deref(),
+        &workspace,
+        &state_directory,
+    )
+    .await
+    .map_err(|_| "Cannot initialize the Runtime or find an available Agent adapter.")?;
     let server = server::prepare(runtime, &options.web_root)
         .await
         .map_err(|_| "Cannot start the loopback Runtime. Check the built web assets.")?;

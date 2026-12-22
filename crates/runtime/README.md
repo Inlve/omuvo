@@ -4,12 +4,14 @@
 
 Runtime 管理会话、Agent Profile、审批、订阅和 Harness 适配。协议边界参见 [v1 会话契约](../../packages/contracts/v1/sessions.md)。
 
-连接协商取 [Agent Profile](../agent-core/README.md) 支持的动作与连接权限的交集。Runtime 在受理写入时检查 Profile 归属及会话状态，需要重新载入会话时独立检查续接能力。状态库记录 Profile ID 和 Agent 类型。已有历史或回执的旧状态库归属默认 Codex Profile，原有会话标识保持稳定。
+连接协商汇总可用 [Agent Profile](../agent-core/README.md) 支持的动作，再与连接权限求交。支持发现 Profile 的客户端可在握手时获取可用列表。Runtime 按会话原有 Profile 路由读取和写入，独立校验权限、会话状态和续接能力。数据库按 Profile 和原生会话 ID 建立映射，旧版 Codex 会话的公开 ID 和回执保持稳定。
 
-Rust Runtime 为当前配置的 Profile 复用一个本机 Codex `app-server` 进程。打开历史会话只读取原生记录。发送草稿时，Runtime 先检查会话写入版本和工作区，保留唯一的写入槽位，再按需续接原生会话。空闲写入租约一分钟后或者达到空闲租约容量时释放。再次续接同一会话前，Runtime 等待原生卸载确认。Codex 在首轮前可能只将空会话保存在内存中，因此 Runtime 为最多 16 个空会话单独保留容量，同时为历史保留其余投影缓存。
+Rust Runtime 复用一个本机 Codex `app-server` 进程。Claude Code 每轮使用一个进程，首轮使用预留的会话 UUID，后续调用原生 `--resume`。打开历史会话只读取原生记录。发送草稿先校验写入版本和工作区，保留会话的写入槽位，再按需续接。Codex 空闲写入租约一分钟后或者达到容量时释放，续接前等待原生卸载确认。Runtime 为最多 16 个空会话保留容量。Claude 空会话在原生 CLI 写入记录之前仅在本次 Runtime 进程中存在。
 
 每条已认证连接共用一个有界队列传输响应和会话事件。订阅在同一个提交点接收快照和序列位置。重连时，客户端可凭绑定到调用方、会话和回执查看权限的游标重放最近 64 次变更。权限变化、游标过期、Runtime 重启或投影被淘汰后，客户端收到新快照。关闭客户端时，观察资源与原生任务各自独立管理。
 
 操作回执可查询 24 小时。过期后仍保留主体和操作 ID，防止重复执行。每个数据库最多保留 65,536 个操作 ID，包含过期记录。到达上限后，已有记录仍可按有效期查询，新操作返回 `resource_exhausted`。当前版本尚无安全轮换机制。请勿通过删除数据库重试结果不明的操作。
 
-私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。会话历史由 Codex 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。本阶段支持一个配置的工作区根目录和一个 Codex Profile。启动和验证命令见[开发指南](../../docs/development.md)。
+私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。
+
+默认尝试发现 PATH 中的 `codex` 和 `claude`。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code。显式配置可执行文件时，只加载已指定的适配器。仅加载 Claude 的 Runtime 要求客户端请求 Profile 发现才能新建会话。Claude 适配支持文本流、停止和项目目录内的历史，无工具执行和审批。启动和验证命令见[开发指南](../../docs/development.md)。

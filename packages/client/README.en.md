@@ -2,6 +2,8 @@
 
 English · [简体中文](README.md)
 
+The SDK requests `Agent.profiles` metadata in the handshake. A Runtime that supports it provides a `profiles` list on the ready connection state and refreshes the list on reconnect. Clients can pass a `profileId` when creating a session. Later operations use the session ID.
+
 The Web app and Electron renderer use this SDK to connect to the Rust Runtime. It opens a same-origin WebSocket at /v1 using the browser's authenticated session cookie. It validates v1 control messages with @omuvo/protocol/v1 and enables only negotiated methods. See the [session contract](../contracts/v1/sessions.en.md) and [local transport](../contracts/v1/transport.en.md).
 
 Create a RuntimeClient, watch its connection state, and call connect(). Subscribe with a session ID and a listener. Release the listener when its view is removed and call close() at application shutdown. The last listener releases its server subscription. On reconnect, the SDK negotiates again and reestablishes each subscription from its last applied cursor. It applies each event as one update and requests recovery when sequence, epoch, or projection checks fail. Views may display the previous snapshot during recovery and should wait for both connection and subscription readiness before enabling writes.

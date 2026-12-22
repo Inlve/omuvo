@@ -44,7 +44,7 @@ pub(crate) struct Page {
     pub cursor: Id,
     pub principal: String,
     pub archived: bool,
-    pub native: Option<String>,
+    pub sources: VecDeque<(Id, Option<String>)>,
     pub fresh: Vec<Id>,
 }
 
@@ -76,6 +76,8 @@ pub(crate) struct ActiveTurn {
     pub start: Operation,
     pub stop: Option<Operation>,
     pub dispatched: bool,
+    pub launched: bool,
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone)]
