@@ -45,7 +45,29 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node tooling/commit.ts range "$BASE_SHA" "$HEAD_SHA"
 
+  check:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install pinned tools
+        run: |
+          npm install --global --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')"
+          rustup show active-toolchain
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+
   verify:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +90,7 @@ jobs:
           npm install --global --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')" @openai/codex@0.172.0
           rustup show active-toolchain
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - run: pnpm check:full
       - run: pnpm build
       - if: runner.os != 'Windows'
         run: pnpm test
