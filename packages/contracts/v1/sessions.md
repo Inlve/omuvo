@@ -1,5 +1,7 @@
 # v1 会话行为契约
 
+[English](sessions.en.md) · 简体中文
+
 状态为设计评审。信封、错误分类和操作查验见 [公共契约](core.md)。现行接口见 [本机会话接口](../conversations.md)。
 
 ## 会话与权威来源

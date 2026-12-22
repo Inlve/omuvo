@@ -1,22 +1,36 @@
-# omuvo 工程协作
+# omuvo engineering collaboration
 
-## Worktree
+## Worktrees
 
-- 开工前用 `git rev-parse --show-toplevel` 和 `git status --short --branch` 核对 Git 根目录、当前分支或 detached HEAD 状态与任务范围。检查已有改动，避免覆盖其他工作。
-- 仅在分配的 worktree 内修改。每个阶段使用一个 worktree、一个任务分支和一个面向 `main` 的 PR。阶段内可以按逻辑分成多个提交，后续修复继续推送到该 PR 的分支。
-- 私有配置和凭据留在本机。禁止复制到其他 worktree 或纳入版本控制，示例使用占位值。
-- 引入或调整依赖、构建产物、缓存、环境变量或开发命令时，同步检查并按需更新 `.gitignore`、Codex 环境配置、初始化脚本和相关文档。在干净的 worktree 中验证受影响的流程，确认私有文件被忽略、必要文件可检出。
+- Before starting, use `git rev-parse --show-toplevel` and `git status --short --branch` to verify the Git root, branch or detached HEAD state, and task scope. Inspect existing changes and preserve other work.
+- Make changes only in the assigned worktree. Each phase uses one worktree, one task branch, and one PR. Split the work into logical commits as needed and push follow-up fixes to the same PR branch.
+- Name branches `<type>/<kebab-case>` using the [commit types](CONTRIBUTING.md#commit-format-and-checks). Use lowercase ASCII letters and digits separated by hyphens, as in `docs/community-guidelines`.
+- PRs target `main` by default. A phase that depends on unmerged work may temporarily target its dependency branch. Verify the PR base and diff after the dependency merges and before continuing review.
+- Keep private configuration and credentials on their original host. Never copy them to another worktree or add them to version control. Use placeholders in examples.
+- When changing dependencies, build artifacts, caches, environment variables, or developer commands, review and update `.gitignore`, the Codex environment configuration, setup scripts, and related docs as needed. Validate affected workflows in a clean worktree to ensure that private files are ignored and required files can be checked out.
+- Keep `main` as the integration baseline. Code and documentation changes use separate task branches and worktrees and land through PRs.
+- In a new worktree, run `sh scripts/check-worktree.sh` and `pnpm install --frozen-lockfile`. Run `pnpm check` before committing and `pnpm verify` before delivery. Follow the [release workflow](docs/releases.md) for version changes. Tagging and publishing require authorization.
 
-- `main` 只作同步基线，开发和文档使用独立任务分支与 worktree，通过 PR 合入。
-- 新工作树执行 `sh scripts/check-worktree.sh` 和 `pnpm install --frozen-lockfile`。提交前执行 `pnpm check`，交付前执行 `pnpm verify`。涉及版本变更时按 [发布流程](docs/releases.md) 检查，未经授权不得打标签或发布。
+## Phase delivery
 
-## 阶段交付
+- Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first. Merging and publishing each require their own authorization.
+- Use Conventional Commits, for example `feat(ui): add message catalogs` or `fix(runtime)!: require a single conversation owner`. Local hooks and CI validate commit messages and quality checks.
 
-- 阶段验证完成后，先汇报本地检查和结果，再按已授权范围签名提交、普通推送并创建 PR。已有授权时直接完成相应步骤，其余操作先确认。合并与发布各自按相应授权执行。
-- 提交消息使用 Conventional Commits，例如 `feat(ui): add message catalogs` 或 `fix(runtime)!: require a single conversation owner`。提交消息与质量检查由本地钩子和 CI 校验。
+## Responsibility and acceptance
 
-## 分工与验收
+- For complex tasks, the lead agent defines scope, dependencies, and acceptance criteria before delegating. Execution agents implement and validate within scope. Independent tasks may run in parallel, and simple tasks can be handled directly.
+- If the same validation step fails twice in a row, the real interface or code structure diverges substantially from the plan, or an unaddressed architecture decision or change to an agreed design is required, the execution agent pauses the affected work and returns the decision to the lead agent.
+- When changing a module, extension, or plugin, review related documentation, interface contracts, behavior specifications, and tests. Report the checks run, their results, and coverage gaps at delivery. The lead agent verifies against the acceptance criteria.
+- Maintain Simplified Chinese and English versions of the product README, module, extension, and plugin documentation, and contracts and their acceptance documents. Keep the `*.md` and `*.en.md` counterparts in the same directory with links between them. Keep development and release guides, the changelog, community documents, and templates in one English version.
 
-- 复杂任务由主代理先明确范围、依赖和验收标准，再委派执行。执行代理负责范围内的实现与验证。互不冲突的任务可以并行，简单任务可直接处理。
-- 同一验证步骤连续失败两次、实际接口或代码结构明显偏离计划、出现未覆盖的架构决策或需要改变既定方案时，执行代理暂停相关改动，向主代理报告并交还决策。
-- 模块、扩展或插件发生变更时，同步检查相关文档、接口契约、行为规范和验证。交付时说明执行过的检查、结果和未覆盖项，由主代理依据验收标准复核。
+## Review guidelines
+
+These guidelines apply to GitHub code review agents and human reviewers.
+
+- Review changes actually introduced by the PR against its target branch. Trace affected normal entry points, protocol boundaries, and call paths. Report only issues supported by evidence from the diff and existing behavior. Skip unrelated existing problems, unverified speculation, and style covered by formatting tools.
+- Sort findings by severity. P0 findings must block merging immediately, such as broad unauthorized access or irreversible data loss. P1 findings cause material security, correctness, or availability regressions under identifiable conditions. Report lower-priority findings only when they have a concrete consequence worth fixing. State when there are no substantiated findings.
+- For each finding, give its priority, the most relevant changed file and line, the impact, the triggering conditions or reproduction steps, and an actionable fix. Cite test results or code evidence. For missing tests, identify the specific case and expected assertion. Distinguish checks actually run, conclusions drawn from static review, and unverified scenarios.
+- Review product data egress, local log redaction, the default network binding, and resource attribution and enforcement for Agents, subprocesses, and omuvo itself. Check concurrent writes to the same session, reconnect behavior, native write locks, and retries of unconfirmed side effects.
+- Verify independent Runtime and Worker authorization and resource checks. Client claims must never widen permissions. Check protocol fields, error codes, event ordering, and recovery semantics against the contracts, and verify compatibility with existing data and older clients.
+- Review dependency provenance, lockfiles, CI permissions, and release entry points. Check that changes to behavior, contracts, commands, or verification requirements update the affected documentation. For documents maintained in both languages, check both versions.
+- For identity, networking, credentials, sandboxing, resources, and releases, use the [security review checklist](SECURITY.md#security-review-checklist). Keep credentials, session contents, and other sensitive data out of review comments. Follow the security reporting process to share potential vulnerability details privately.

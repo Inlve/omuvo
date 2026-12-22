@@ -1,5 +1,7 @@
 # omuvo v1 契约设计
 
+[English](README.en.md) · 简体中文
+
 状态为工程设计评审。首版采用独立 Rust 协议 crate 定义传输类型，生成 TypeScript 和 JSON Schema，控制消息使用严格 JSON。同机及跨机交互共享调用与事件语义。第一条正式交付以本机 Codex 为样板，覆盖一个会话、一个 Agent Profile，以及跨客户端观察和控制同一会话。
 
 - [公共契约](core.md)定义层间权威、请求和事件信封、版本、身份、幂等和资源边界。

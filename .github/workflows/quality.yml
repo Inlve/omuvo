@@ -2,7 +2,6 @@ name: Quality and release
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -33,6 +32,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Validate task branch name
+        if: >-
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.user.type != 'Bot'
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node tooling/commit.ts branch "$HEAD_REF"
       - name: Validate commit subjects
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

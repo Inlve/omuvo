@@ -1,14 +1,28 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const conventionalHeader =
-  /^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([a-z0-9@][a-z0-9@./_-]*\))?!?: \S.*$/u;
+const conventionalType = '(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)';
+const conventionalHeader = new RegExp(
+  `^${conventionalType}(?:\\([a-z0-9@][a-z0-9@./_-]*\\))?!?: \\S.*$`,
+  'u',
+);
+const branchName = new RegExp(`^${conventionalType}/[a-z0-9]+(?:-[a-z0-9]+)*$`, 'u');
 const fullObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const expectedHeader = 'Expected type(scope)!: description (scope and ! are optional).';
 
 export function hasConventionalHeader(message: string): boolean {
   const header = message.replace(/^(?:[ \t]*\r?\n)*/u, '').split(/\r?\n/u, 1)[0] ?? '';
   return conventionalHeader.test(header);
+}
+
+export function hasConventionalBranch(ref: string): boolean {
+  return branchName.test(ref);
+}
+
+function checkBranch(ref: string): void {
+  if (!hasConventionalBranch(ref)) {
+    throw new Error('Expected a task branch named type/lowercase-kebab-case (e.g. docs/setup).');
+  }
 }
 
 function checkFile(path: string): void {
@@ -55,14 +69,18 @@ function checkRange(base: string, head: string): void {
 }
 
 if (import.meta.main) {
-  const [mode, first, second] = process.argv.slice(2);
+  const [mode, first, second, ...extra] = process.argv.slice(2);
   try {
-    if (mode === 'file' && first && !second) {
+    if (mode === 'branch' && first !== undefined && second === undefined) {
+      checkBranch(first);
+    } else if (mode === 'file' && first && second === undefined) {
       checkFile(first);
-    } else if (mode === 'range' && first && second) {
+    } else if (mode === 'range' && first && second && extra.length === 0) {
       checkRange(first, second);
     } else {
-      throw new Error('Usage: node tooling/commit.ts file <path> | range <base-sha> <head-sha>');
+      throw new Error(
+        'Usage: node tooling/commit.ts branch <ref> | file <path> | range <base-sha> <head-sha>',
+      );
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { hasConventionalHeader } from './commit.ts';
+import { hasConventionalBranch, hasConventionalHeader } from './commit.ts';
 
 test('accepts scopes, breaking changes, localized subjects and message bodies', () => {
   for (const message of [
@@ -29,5 +29,36 @@ test('rejects free-form subjects, invalid scopes and missing descriptions', () =
     'Revert "feat: add a workspace"',
   ]) {
     assert.equal(hasConventionalHeader(message), false, message);
+  }
+});
+
+test('accepts task branches with a known type and lowercase kebab case', () => {
+  for (const ref of [
+    'docs/community-guidelines',
+    'feat/v2-session-list',
+    'fix/pagination',
+    'revert/build-cache',
+  ]) {
+    assert.equal(hasConventionalBranch(ref), true, ref);
+  }
+});
+
+test('rejects branch names outside the task convention', () => {
+  for (const ref of [
+    '',
+    'main',
+    'codex/community-guidelines',
+    'unknown/scope',
+    'docs/',
+    'docs/Community-guidelines',
+    'docs/community_guidelines',
+    'docs/community//guidelines',
+    'docs/community--guidelines',
+    'docs/-community',
+    'docs/community-',
+    'docs/community\n',
+    'refs/heads/docs/community-guidelines',
+  ]) {
+    assert.equal(hasConventionalBranch(ref), false, ref);
   }
 });

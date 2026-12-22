@@ -1,18 +1,18 @@
-# 版本与发布
+# Versioning and releases
 
-产品采用统一的 SemVer。根 package.json 的 version 是产品版本，所有私有 workspace 包和 Cargo workspace.package.version 与它同步。协议版本由 crates/protocol 单独协商。产品升级不自动调整协议号。0.1.0 是已有工程的基线。
+The product uses a single SemVer version. The root `package.json` version is the product version. All private workspace packages and Cargo's `workspace.package.version` stay in sync with it. The `crates/protocol` crate negotiates the protocol version independently. A product version bump leaves the protocol version unchanged. Version 0.1.0 is the current engineering baseline.
 
-## 准备版本
+## Prepare a version
 
-1. 从最新 main 创建任务工作树，在 CHANGELOG.md 的 Unreleased 下记录用户可见的变化。
-2. 运行 `pnpm version:bump patch`，也可用 minor、major 或显式版本（如 0.2.0-rc.1）。新版本必须大于当前版本。工具同步包清单、Cargo.lock 和更新日志，不提交、不创建标签。
-3. 检查完整差异，运行 `pnpm install --frozen-lockfile`、`pnpm verify` 和 `pnpm release:check v0.1.1`（按实际版本替换）。若更新了依赖，先重新生成相应锁文件。
-4. 将版本准备工作作为一个阶段交付。验证后签名提交、推送任务分支并创建一个 PR，审核修复继续推送到同一分支。版本准备 PR 和 main 推送会触发检查与构建，发布则通过下述流程执行。
+1. Create a task worktree from the latest `main`. Record user-visible changes in the Unreleased section of [CHANGELOG.md](../CHANGELOG.md).
+2. Run `pnpm version:bump patch`, or pass `minor`, `major`, or an explicit version such as `0.2.0-rc.1`. The new version must be greater than the current one. The tool synchronizes package manifests, `Cargo.lock`, and `CHANGELOG.md`. Commit and tag creation are manual.
+3. Review the full diff. Run `pnpm install --frozen-lockfile`, `pnpm verify`, and `pnpm release:check v0.1.1`, substituting the actual tag. The release check validates and prints the notes for that version. Regenerate affected lockfiles first if dependencies changed.
+4. Deliver version preparation as one stage following the [contributing guide](../CONTRIBUTING.md). After verification, sign the commits, push the branch, and open one PR. Push review fixes to the same branch. The release-preparation PR and pushes to `main` run checks and builds. Publishing uses the workflow below.
 
-## 演练与发布
+## Dry run and publish
 
-从 GitHub Actions 的 Quality and release 选择 main，输入与产品版本一致的 v 标签。默认关闭 publish，演练只保存构建产物。核验后由有权限的人显式开启 publish 再运行。发布任务只在三平台验证均通过、main 仍指向受验提交且标签未被占用时创建 GitHub Release。带连字符的版本发布为预发布版。失败时先检查已有标签及草稿，禁止覆盖已发布标签。
+In GitHub Actions, select `main` in **Quality and release** and enter a v-prefixed tag matching the product version. Leave `publish` disabled for a dry run that saves only the build artifacts. After checking the artifacts, an authorized maintainer can run the workflow again with `publish` enabled. Publishing creates a GitHub Release only when all three verification jobs pass, `main` still points to the verified revision, and the tag is unused. A version with a prerelease suffix creates a prerelease. If publishing fails, check for existing tags and draft releases before retrying. Do not overwrite an existing release.
 
-当前交付包含 GitHub 源码、Web 静态资源压缩包与 SHA256SUMS。Web 资源需要配套 Runtime。桌面安装包签名、自动更新、对外发布 npm 包和 crate 不在本阶段范围内。验证任务只读仓库，发布任务独立获得写权限。
+The release includes GitHub source archives, a Web static asset archive, and `SHA256SUMS`. The Web assets require a matching Runtime. Desktop installer signing, automatic updates, and publishing npm packages or crates are outside this stage. Verification uses read-only repository permissions. The publish job receives write access separately.
 
-Linux 和 macOS 在回环地址运行真实 Codex 进程和隔离模型夹具。Windows 运行构建、静态检查、版本和 Rust 测试，原生进程接入另行验收。
+Linux and macOS run a real Codex process against an isolated model fixture on the loopback interface. Windows runs builds, static analysis, and tooling, language, and Rust tests. Windows native process integration is validated separately.

@@ -1,6 +1,8 @@
 # 交互层
 
-桌面窗口和浏览器使用同一份 React 与 TypeScript 界面。Vite 将交互层构建到 `apps/web/dist`。从根目录运行 `pnpm --filter @omuvo/web build` 构建，或运行 `pnpm --filter @omuvo/web typecheck` 检查交互层和共享包的类型。
+简体中文 · [English](README.en.md)
+
+桌面窗口和浏览器使用同一份 React 与 TypeScript 界面。Vite 将交互层构建到 `apps/web/dist`。构建和类型检查命令见[开发指南](../../docs/development.md)。
 
 - 会话栏分页读取本机 Codex 会话摘要。搜索范围是已加载的会话。预览会话只读取会话状态；发出消息时才请求运行层续接。
 - 时间线呈现用户与 Agent 消息、公开推理摘要、计划、工具调用和工具输出。Markdown 支持表格与代码高亮。生成内容中的图片以文本占位，链接仅显示链接文字，以免加载外部资源。
