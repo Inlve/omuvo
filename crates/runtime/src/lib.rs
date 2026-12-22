@@ -1,0 +1,400 @@
+mod native;
+mod state;
+mod store;
+mod writes;
+
+use std::{
+    fmt, fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use omuvo_codex_adapter::CodexAdapter;
+use omuvo_protocol::{
+    Capability, Closed, ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id,
+    Limits, Message, Method, NegotiationError, PositiveSafeInteger, Request, Response,
+    ResponseKind, ResponseResult, SessionUnsubscribeResult, Version, WireError, negotiate_v1,
+};
+use tokio::sync::mpsc;
+
+use state::{Result, State, success, within_message_budget};
+use store::Store;
+
+const READ_METHODS: &[Method] = &[
+    Method::SessionList,
+    Method::SessionSubscribe,
+    Method::SessionUnsubscribe,
+];
+const CONTROL_METHODS: &[Method] = &[
+    Method::SessionList,
+    Method::SessionSubscribe,
+    Method::SessionUnsubscribe,
+    Method::OperationGet,
+    Method::SessionCreate,
+    Method::TurnStart,
+    Method::TurnStop,
+    Method::InteractionRespond,
+];
+type ConnectionID = Id;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Control,
+    Observe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupError {
+    Adapter,
+    InvalidWorkspace,
+    State,
+    StateInUse,
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Adapter => "Codex app-server is unavailable",
+            Self::InvalidWorkspace => "workspace cannot be verified",
+            Self::State => "private runtime state is unavailable",
+            Self::StateInUse => "another runtime is using this state directory",
+        })
+    }
+}
+
+impl std::error::Error for StartupError {}
+
+#[derive(Clone)]
+pub struct Runtime(Arc<Core>);
+
+struct Core {
+    state: Mutex<State>,
+    adapter: CodexAdapter,
+    workspace: Workspace,
+}
+
+pub struct Connection {
+    runtime: Runtime,
+    id: ConnectionID,
+}
+
+impl Runtime {
+    pub async fn open(
+        executable: &Path,
+        workspace: &Path,
+        state_directory: &Path,
+    ) -> std::result::Result<Self, StartupError> {
+        let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
+        let store = Store::open(state_directory)?;
+        let state = State::new(store).map_err(|_| StartupError::State)?;
+        let (adapter, mut events) = CodexAdapter::spawn(executable)
+            .await
+            .map_err(|_| StartupError::Adapter)?;
+        let runtime = Self(Arc::new(Core {
+            state: Mutex::new(state),
+            adapter,
+            workspace,
+        }));
+        let core = Arc::downgrade(&runtime.0);
+        tokio::spawn(async move {
+            let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    event = events.recv() => {
+                        let Some(core) = core.upgrade() else { break; };
+                        let runtime = Self(core);
+                        if let Some(event) = event {
+                            runtime.native_event(event).await;
+                        } else {
+                            runtime.native_disconnected();
+                            break;
+                        }
+                    }
+                    _ = maintenance.tick() => {
+                        let Some(core) = core.upgrade() else { break; };
+                        Self(core).reap_leases();
+                    }
+                }
+            }
+        });
+        Ok(runtime)
+    }
+
+    pub fn connect(
+        &self,
+        principal: &str,
+        access: Access,
+    ) -> std::result::Result<(Connection, mpsc::Receiver<Message>), ErrorCode> {
+        let (id, receiver) = self.state().connect(principal, access)?;
+        Ok((
+            Connection {
+                runtime: self.clone(),
+                id,
+            },
+            receiver,
+        ))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0
+            .state
+            .lock()
+            .expect("runtime state mutex is not poisoned")
+    }
+
+    async fn route(&self, peer: &ConnectionID, request: Request) -> Result<Option<ResponseResult>> {
+        if let Request::Hello { params, .. } = request {
+            let mut state = self.state();
+            let client = state
+                .peers
+                .get_mut(peer)
+                .ok_or_else(|| public_error(ErrorCode::Unauthenticated))?;
+            if client.methods.is_some() {
+                return Err(public_error(ErrorCode::Conflict));
+            }
+            let allowed = match client.access {
+                Access::Control => CONTROL_METHODS,
+                Access::Observe => READ_METHODS,
+            };
+            let selected = negotiate_v1(
+                &params
+                    .supported_versions
+                    .iter()
+                    .map(Id::as_str)
+                    .collect::<Vec<_>>(),
+                &params
+                    .requested_capabilities
+                    .iter()
+                    .map(Id::as_str)
+                    .collect::<Vec<_>>(),
+                allowed,
+            )
+            .map_err(|error| {
+                public_error(match error {
+                    NegotiationError::InvalidRequest => ErrorCode::InvalidRequest,
+                    NegotiationError::IncompatibleVersion => ErrorCode::IncompatibleVersion,
+                })
+            })?;
+            let capabilities = selected.iter().copied().map(capability).collect();
+            client.methods = Some(selected);
+            return Ok(Some(ResponseResult::Hello(HelloResult {
+                version: Version::V1,
+                capabilities,
+                limits: Limits {
+                    max_control_message_bytes: PositiveSafeInteger::new(
+                        omuvo_protocol::MAX_CONTROL_MESSAGE_BYTES as u64,
+                    )
+                    .expect("control message budget is a safe integer"),
+                },
+            })));
+        }
+        let principal = {
+            let state = self.state();
+            let client = state
+                .peers
+                .get(peer)
+                .ok_or_else(|| public_error(ErrorCode::Unauthenticated))?;
+            let methods = client
+                .methods
+                .as_ref()
+                .ok_or_else(|| public_error(ErrorCode::HandshakeRequired))?;
+            if !request
+                .method()
+                .is_some_and(|method| methods.contains(&method))
+            {
+                return Err(public_error(ErrorCode::UnsupportedMethod));
+            }
+            client.principal.clone()
+        };
+        match request {
+            Request::OperationGet { params, .. } => {
+                let state = self.state();
+                let record = state
+                    .store
+                    .get(&principal, &params.operation_id)
+                    .map_err(storage_error)?
+                    .ok_or_else(|| public_error(ErrorCode::NotFound))?;
+                if record.expired() {
+                    return Err(public_error(ErrorCode::OperationExpired));
+                }
+                Ok(Some(ResponseResult::Receipt(record.receipt)))
+            }
+            Request::SessionList { params, .. } => self
+                .list(&principal, params)
+                .await
+                .map(|result| Some(ResponseResult::SessionList(result))),
+            Request::SessionSubscribe {
+                request_id, params, ..
+            } => {
+                if let Some(cursor) = params.cursor.as_ref() {
+                    self.state()
+                        .validate_cursor(peer, &params.session_id, cursor)?;
+                }
+                self.load(&params.session_id).await?;
+                self.state().subscribe(
+                    peer,
+                    request_id,
+                    &params.session_id,
+                    params.cursor.as_ref(),
+                )?;
+                Ok(None)
+            }
+            Request::SessionUnsubscribe { params, .. } => {
+                self.state().unsubscribe(peer, &params.subscription_id);
+                Ok(Some(ResponseResult::Unsubscribe(
+                    SessionUnsubscribeResult {
+                        subscription_id: params.subscription_id,
+                        closed: Closed,
+                    },
+                )))
+            }
+            request => self
+                .write(peer, &principal, request)
+                .await
+                .map(|receipt| Some(ResponseResult::Receipt(receipt))),
+        }
+    }
+}
+
+impl Connection {
+    pub async fn request(&mut self, request: Request) -> bool {
+        let request_id = request.request_id().clone();
+        let response = match self.runtime.route(&self.id, request).await {
+            Ok(Some(result)) => success(request_id.clone(), result),
+            Ok(None) => return self.runtime.state().peers.contains_key(&self.id),
+            Err(error) => failure(request_id.clone(), error),
+        };
+        let response = if within_message_budget(&response) {
+            response
+        } else {
+            failure(request_id, public_error(ErrorCode::ResourceExhausted))
+        };
+        self.runtime.state().deliver(&self.id, response)
+    }
+
+    pub fn revoke(&self) {
+        self.runtime.state().peers.remove(&self.id);
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Workspace {
+    path: PathBuf,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl Workspace {
+    fn pin(path: &Path) -> Option<Self> {
+        let path = path.canonicalize().ok()?;
+        let metadata = fs::metadata(&path).ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            path,
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+
+    fn verify(&self) -> Result<()> {
+        let current = Self::pin(&self.path).ok_or_else(|| reason(ErrorReason::WorkspaceMissing))?;
+        if &current == self {
+            Ok(())
+        } else {
+            Err(reason(ErrorReason::WorkspaceChanged))
+        }
+    }
+
+    fn identity(&self) -> String {
+        #[cfg(unix)]
+        return format!("{}:{}:{}", self.device, self.inode, self.path.display());
+        #[cfg(not(unix))]
+        self.path.display().to_string()
+    }
+}
+
+fn capability(method: Method) -> Capability {
+    match method {
+        Method::OperationGet => Capability::OperationGet,
+        Method::SessionList => Capability::SessionList,
+        Method::SessionCreate => Capability::SessionCreate,
+        Method::SessionSubscribe => Capability::SessionSubscribe,
+        Method::SessionUnsubscribe => Capability::SessionUnsubscribe,
+        Method::TurnStart => Capability::TurnStart,
+        Method::TurnStop => Capability::TurnStop,
+        Method::InteractionRespond => Capability::InteractionRespond,
+    }
+}
+
+fn new_id() -> Id {
+    Id::new(uuid::Uuid::new_v4().to_string()).expect("UUID is nonempty")
+}
+
+fn public_error(code: ErrorCode) -> WireError {
+    WireError {
+        code,
+        message: None,
+        details: None,
+    }
+}
+
+fn reason(reason: ErrorReason) -> WireError {
+    WireError {
+        code: reason.category(),
+        message: None,
+        details: Some(ErrorDetails { reason }),
+    }
+}
+
+fn storage_error(error: rusqlite::Error) -> WireError {
+    public_error(match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DiskFull) => ErrorCode::ResourceExhausted,
+        _ => ErrorCode::InternalError,
+    })
+}
+
+fn failure(request_id: Id, error: WireError) -> Message {
+    Message::Response(Response::Error(ErrorResponse {
+        kind: ResponseKind::Response,
+        request_id,
+        error,
+    }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_replacement_fails_the_original_binding() {
+        let root = std::env::temp_dir().join(format!("omuvo-workspace-{}", new_id().as_str()));
+        let path = root.join("workspace");
+        fs::create_dir_all(&path).unwrap();
+        let bound = Workspace::pin(&path).unwrap();
+        fs::rename(&path, root.join("former-workspace")).unwrap();
+        assert_eq!(
+            bound.verify().unwrap_err().details.unwrap().reason,
+            ErrorReason::WorkspaceMissing
+        );
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            bound.verify().unwrap_err().details.unwrap().reason,
+            ErrorReason::WorkspaceChanged
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -8,6 +8,7 @@ The behavior described here is the target for the Rust Runtime. The first produc
 
 - The [common contract](core.en.md) defines authority across layers, request and event envelopes, versioning, identity, idempotency, and resource boundaries.
 - The [session contract](sessions.en.md) defines session identity, turns, interactions, snapshots and deltas, and state recovery between the Runtime and native Agent.
+- The [local transport contract](transport.en.md) defines loopback access, launcher output, WebSocket framing, and reconnect behavior.
 - The [execution and authorization boundaries](execution.en.md) define which decisions belong to the Runtime, Worker, and native adapters, along with execution paths and recovery responsibilities.
 - The [acceptance matrix](acceptance.en.md) defines observable results when two clients race to write or approve, disconnect, or move between turns in the same session. It also defines fault injection and pass criteria.
 
@@ -24,4 +25,4 @@ The running Node Runtime continues to follow the [local session interface](../co
 | `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                          | Identify the expected turn explicitly and distinguish acceptance of the stop request from confirmation that execution stopped                                                       |
 | `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                                | Explicitly bind the session, turn, and interaction IDs. Consume each approval once and omit answers from closure broadcasts                                                         |
 
-The next milestone implements session operations and event projection in the Rust Runtime and adapts native Codex. The desktop and Web then connect through the same client SDK for verification against the acceptance matrix. Enable cross-device capabilities once they pass separate identity, network, and recovery checks.
+The local [Rust Runtime](../../../crates/runtime/README.en.md) exposes v1 session operations over the [loopback transport](transport.en.md). Desktop and Web will share a client SDK for session acceptance. Cross-device use requires separate identity, network, and recovery checks.

@@ -8,6 +8,7 @@
 
 - [公共契约](core.md)定义层间权威、请求和事件信封、版本、身份、幂等和资源边界。
 - [会话契约](sessions.md)定义会话身份、轮次、交互、快照增量，以及运行层与原生 Agent 之间的状态恢复。
+- [本地传输契约](transport.md)定义环回访问、启动器输出、WebSocket 分帧与重连行为。
 - [执行与授权边界](execution.md)定义 Runtime、Worker 和原生适配器的裁决职责、执行路径及恢复责任。
 - [验收矩阵](acceptance.md)定义同一会话在双端争写、审批、断线和换轮次时的可观察结果，以及故障注入和通过条件。
 
@@ -24,4 +25,4 @@
 | `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                   | 明确指定预期轮次，区分停止已受理与执行已停止                                               |
 | `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                         | 明确绑定会话、轮次与交互标识。审批只消费一次，提问答案不随关闭事件广播                     |
 
-下一阶段在 Rust Runtime 中实现会话操作与事件投影，适配原生 Codex。随后由同一客户端 SDK 连接桌面和 Web，以验收矩阵验证行为。跨设备能力需通过独立的身份、网络和恢复验收后开放。
+本机 [Rust Runtime](../../../crates/runtime/README.md) 通过[回环传输](transport.md)提供 v1 会话接口。桌面和 Web 将通过同一客户端 SDK 验证会话行为。跨设备能力需通过独立的身份、网络和恢复验收后开放。

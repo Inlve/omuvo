@@ -1,12 +1,13 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2023"],
+    "lib": ["ES2024"],
+    "resolveJsonModule": true,
     "types": ["node"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["tooling/**/*.ts", "scripts/**/*.ts"]
+  "include": ["tooling/**/*.ts", "scripts/**/*.ts", "crates/runtime/tests/**/*.ts"]
 }

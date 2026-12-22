@@ -6,6 +6,7 @@
 - Add buildable Rust entry points for protocol negotiation, the Runtime, and the Worker, along with version checks and the release workflow.
 - Add Simplified Chinese and English project documentation and English-language contribution and security review guidance.
 - Define the v1 wire contract in Rust, generate TypeScript and JSON Schema, and verify shared protocol fixtures and generated artifacts in CI.
+- Add a local Rust Runtime and Codex adapter with authenticated WebSocket sessions, durable operation receipts and resumable subscriptions.
 
 ## 0.1.0
 

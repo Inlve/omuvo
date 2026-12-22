@@ -1,0 +1,514 @@
+use std::{
+    cell::Cell,
+    fs::{self, File, OpenOptions},
+    path::Path,
+};
+
+use chrono::{SecondsFormat, Utc};
+use omuvo_protocol::{Id, OperationDetails, OperationReceipt, OperationStatus, UtcTimestamp};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::{StartupError, new_id};
+
+const QUERY_SECONDS: i64 = 24 * 60 * 60;
+const MAX_OPERATION_IDS: u32 = 65_536;
+
+pub(crate) struct Store {
+    db: Connection,
+    operation_count: Cell<u32>,
+    _lock: File,
+}
+
+pub(crate) struct Record {
+    pub intent: Vec<u8>,
+    pub deadline: i64,
+    pub receipt: OperationReceipt,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, StartupError> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path).map_err(|_| StartupError::State)?;
+        secure_directory(path)?;
+
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options
+            .open(path.join("runtime.lock"))
+            .map_err(|_| StartupError::State)?;
+        lock.try_lock().map_err(|_| StartupError::StateInUse)?;
+
+        let db = Connection::open(path.join("runtime.sqlite3")).map_err(|_| StartupError::State)?;
+        db.execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE);
+             CREATE TABLE IF NOT EXISTS active_turns (session TEXT PRIMARY KEY, turn TEXT NOT NULL, native TEXT);
+             CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, native TEXT NOT NULL, public TEXT NOT NULL,
+                PRIMARY KEY (session, native));
+             CREATE TABLE IF NOT EXISTS workspaces (session TEXT PRIMARY KEY, identity TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS operations (
+                principal TEXT NOT NULL, id TEXT NOT NULL, intent BLOB NOT NULL,
+                deadline INTEGER NOT NULL, receipt TEXT, PRIMARY KEY (principal, id)
+             );
+             CREATE INDEX IF NOT EXISTS operations_live_deadline ON operations (deadline)
+                WHERE receipt IS NOT NULL;",
+        ).map_err(|_| StartupError::State)?;
+
+        let operation_count = db
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM operations LIMIT ?1)",
+                [MAX_OPERATION_IDS + 1],
+                |row| row.get::<_, u32>(0),
+            )
+            .map_err(|_| StartupError::State)?;
+        if operation_count > MAX_OPERATION_IDS {
+            return Err(StartupError::State);
+        }
+        let mut store = Self {
+            db,
+            operation_count: Cell::new(operation_count),
+            _lock: lock,
+        };
+        store.recover().map_err(|_| StartupError::State)?;
+        Ok(store)
+    }
+
+    pub fn cursor_key(&self) -> rusqlite::Result<String> {
+        let generated = format!("{}{}", Uuid::new_v4(), Uuid::new_v4());
+        self.db.execute(
+            "INSERT OR IGNORE INTO metadata VALUES ('cursor-key', ?1)",
+            [&generated],
+        )?;
+        self.db.query_row(
+            "SELECT value FROM metadata WHERE name='cursor-key'",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn session(&self, native: &str, assigned: Option<&Id>) -> rusqlite::Result<Id> {
+        let id = assigned.cloned().unwrap_or_else(new_id);
+        self.db.execute(
+            "INSERT OR IGNORE INTO sessions VALUES (?1, ?2)",
+            params![id.as_str(), native],
+        )?;
+        self.db
+            .query_row("SELECT id FROM sessions WHERE native=?1", [native], |row| {
+                row.get::<_, String>(0)
+            })
+            .and_then(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
+    }
+
+    pub fn native(&self, session: &Id) -> rusqlite::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT native FROM sessions WHERE id=?1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn reserve_turn(&self, session: &Id, turn: &Id) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO active_turns VALUES (?1, ?2, NULL)",
+            params![session.as_str(), turn.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn bind_turn(&self, session: &Id, turn: &Id, native: &str) -> rusqlite::Result<()> {
+        let transaction = self.db.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO turns VALUES (?1, ?2, ?3)",
+            params![session.as_str(), native, turn.as_str()],
+        )?;
+        transaction.execute(
+            "UPDATE active_turns SET native=?2 WHERE session=?1",
+            params![session.as_str(), native],
+        )?;
+        transaction.commit()
+    }
+
+    pub fn turn_id(&self, session: &Id, native: &str) -> rusqlite::Result<Option<Id>> {
+        self.db
+            .query_row(
+                "SELECT public FROM turns WHERE session=?1 AND native=?2",
+                params![session.as_str(), native],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()
+    }
+
+    pub fn bind_workspace(&self, session: &Id, identity: &str) -> rusqlite::Result<bool> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO workspaces VALUES (?1, ?2)",
+            params![session.as_str(), identity],
+        )?;
+        let bound = self.db.query_row(
+            "SELECT identity FROM workspaces WHERE session=?1",
+            [session.as_str()],
+            |row| row.get::<_, String>(0),
+        )?;
+        Ok(bound == identity)
+    }
+
+    pub fn release_turn(&self, session: &Id) -> rusqlite::Result<()> {
+        self.db.execute(
+            "DELETE FROM active_turns WHERE session=?1",
+            [session.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn active_turn(&self, session: &Id) -> rusqlite::Result<Option<(String, Option<String>)>> {
+        self.db
+            .query_row(
+                "SELECT turn, native FROM active_turns WHERE session=?1",
+                [session.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+    }
+
+    pub fn get(&self, principal: &str, operation: &Id) -> rusqlite::Result<Option<Record>> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT intent, deadline, receipt FROM operations WHERE principal=?1 AND id=?2",
+                params![principal, operation.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(intent, deadline, body)| {
+            if deadline <= Utc::now().timestamp() || body.is_none() {
+                if body.is_some() {
+                    self.db.execute(
+                        "UPDATE operations SET intent=X'', deadline=0, receipt=NULL
+                         WHERE principal=?1 AND id=?2",
+                        params![principal, operation.as_str()],
+                    )?;
+                }
+                return Ok(Record {
+                    intent: Vec::new(),
+                    deadline: 0,
+                    receipt: OperationReceipt {
+                        operation_id: operation.clone(),
+                        status: OperationStatus::OutcomeUnknown,
+                        query_until: query_until(0)?,
+                        details: None,
+                        error: None,
+                    },
+                });
+            }
+            let body = body.ok_or(rusqlite::Error::InvalidQuery)?;
+            let receipt = serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(Record {
+                intent,
+                deadline,
+                receipt,
+            })
+        })
+        .transpose()
+    }
+
+    pub fn accept(
+        &self,
+        principal: &str,
+        operation: Id,
+        intent: &[u8],
+        details: OperationDetails,
+    ) -> rusqlite::Result<OperationReceipt> {
+        let now = Utc::now().timestamp();
+        compact_expired(&self.db, now)?;
+        let count = self.operation_count.get();
+        if count >= MAX_OPERATION_IDS {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                None,
+            ));
+        }
+        let deadline = now + QUERY_SECONDS;
+        let receipt = OperationReceipt {
+            operation_id: operation,
+            status: OperationStatus::Accepted,
+            query_until: query_until(deadline)?,
+            details: Some(details),
+            error: None,
+        };
+        self.db.execute(
+            "INSERT INTO operations VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                principal,
+                receipt.operation_id.as_str(),
+                intent,
+                deadline,
+                encode_receipt(&receipt)?
+            ],
+        )?;
+        self.operation_count.set(count + 1);
+        Ok(receipt)
+    }
+
+    pub fn update(&self, principal: &str, receipt: &OperationReceipt) -> rusqlite::Result<()> {
+        if self.db.execute(
+            "UPDATE operations SET receipt=?1 WHERE principal=?2 AND id=?3 AND receipt IS NOT NULL",
+            params![
+                encode_receipt(receipt)?,
+                principal,
+                receipt.operation_id.as_str()
+            ],
+        )? != 1
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    fn recover(&mut self) -> rusqlite::Result<()> {
+        let transaction = self.db.transaction()?;
+        compact_expired(&transaction, Utc::now().timestamp())?;
+        {
+            let mut statement = transaction
+                .prepare("SELECT principal, receipt FROM operations WHERE receipt IS NOT NULL")?;
+            let records = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for record in records {
+                let (principal, body) = record?;
+                let mut receipt: OperationReceipt =
+                    serde_json::from_str(&body).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if matches!(
+                    receipt.status,
+                    OperationStatus::Accepted | OperationStatus::InProgress
+                ) {
+                    receipt.status = OperationStatus::OutcomeUnknown;
+                    transaction.execute(
+                        "UPDATE operations SET receipt=?1 WHERE principal=?2 AND id=?3",
+                        params![
+                            encode_receipt(&receipt)?,
+                            principal,
+                            receipt.operation_id.as_str()
+                        ],
+                    )?;
+                }
+            }
+        }
+        transaction.commit()
+    }
+}
+
+pub(crate) fn intent(value: &serde_json::Value) -> Vec<u8> {
+    Sha256::digest(value.to_string().as_bytes()).to_vec()
+}
+
+impl Record {
+    pub fn expired(&self) -> bool {
+        self.deadline == 0 || self.deadline <= Utc::now().timestamp()
+    }
+}
+
+fn compact_expired(db: &Connection, now: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE operations SET intent=X'', deadline=0, receipt=NULL
+         WHERE receipt IS NOT NULL AND deadline<=?1",
+        [now],
+    )?;
+    Ok(())
+}
+
+fn query_until(deadline: i64) -> rusqlite::Result<UtcTimestamp> {
+    let until =
+        chrono::DateTime::from_timestamp(deadline, 0).ok_or(rusqlite::Error::InvalidQuery)?;
+    UtcTimestamp::new(until.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn encode_receipt(receipt: &OperationReceipt) -> rusqlite::Result<String> {
+    serde_json::to_string(receipt).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn secure_directory(path: &Path) -> Result<(), StartupError> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| StartupError::State)?;
+    if !metadata.is_dir() {
+        return Err(StartupError::State);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 {
+            return Err(StartupError::State);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_receipts_compact_without_allowing_reuse() {
+        let path = std::env::temp_dir().join(format!("omuvo-ledger-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        let operation = new_id();
+        let details = OperationDetails {
+            session_id: new_id(),
+            turn_id: None,
+            interaction_id: None,
+        };
+        let receipt = store
+            .accept(
+                "owner",
+                operation.clone(),
+                b"private intent",
+                details.clone(),
+            )
+            .unwrap();
+        store
+            .db
+            .execute("UPDATE operations SET deadline=1", [])
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let record = store.get("owner", &operation).unwrap().unwrap();
+        assert!(record.expired());
+        assert!(record.intent.is_empty());
+        assert!(record.receipt.details.is_none());
+        assert!(store.update("owner", &receipt).is_err());
+        assert!(
+            store
+                .accept(
+                    "owner",
+                    operation.clone(),
+                    b"different intent",
+                    details.clone()
+                )
+                .is_err()
+        );
+        assert!(store.get("observer", &operation).unwrap().is_none());
+        assert!(
+            store
+                .accept("observer", operation, b"separate owner", details)
+                .is_ok()
+        );
+        drop(store);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn tombstones_count_toward_the_durable_capacity() {
+        let path = std::env::temp_dir().join(format!("omuvo-ledger-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        store
+            .db
+            .execute(
+                "WITH RECURSIVE ids(value) AS (
+                    VALUES (1) UNION ALL SELECT value+1 FROM ids WHERE value<?1
+                 ) INSERT INTO operations SELECT 'owner', value, X'', 0, NULL FROM ids",
+                [MAX_OPERATION_IDS],
+            )
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let error = store
+            .accept(
+                "owner",
+                new_id(),
+                b"intent",
+                OperationDetails {
+                    session_id: new_id(),
+                    turn_id: None,
+                    interaction_id: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DiskFull)
+        );
+        assert!(
+            store
+                .get("owner", &Id::new("1").unwrap())
+                .unwrap()
+                .unwrap()
+                .expired()
+        );
+        drop(store);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn unfinished_dispatch_is_preserved_as_unknown_under_original_principal() {
+        let path = std::env::temp_dir().join(format!("omuvo-ledger-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        assert!(matches!(Store::open(&path), Err(StartupError::StateInUse)));
+        let operation = new_id();
+        let session = new_id();
+        let turn = new_id();
+        let mut receipt = store
+            .accept(
+                "control",
+                operation.clone(),
+                b"intent",
+                OperationDetails {
+                    session_id: session.clone(),
+                    turn_id: Some(turn.clone()),
+                    interaction_id: None,
+                },
+            )
+            .unwrap();
+        receipt.status = OperationStatus::InProgress;
+        store.reserve_turn(&session, &turn).unwrap();
+        store.update("control", &receipt).unwrap();
+        drop(store);
+
+        let recovered = Store::open(&path).unwrap();
+        let saved = recovered.get("control", &operation).unwrap().unwrap();
+        assert_eq!(saved.receipt.status, OperationStatus::OutcomeUnknown);
+        assert_eq!(saved.receipt.details, receipt.details);
+        assert_eq!(saved.intent, b"intent");
+        assert!(recovered.get("other", &operation).unwrap().is_none());
+        assert!(
+            recovered
+                .accept(
+                    "control",
+                    operation,
+                    b"new intent",
+                    receipt.details.unwrap()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            recovered.active_turn(&session).unwrap(),
+            Some((turn.as_str().into(), None))
+        );
+        drop(recovered);
+        fs::remove_dir_all(path).unwrap();
+    }
+}
