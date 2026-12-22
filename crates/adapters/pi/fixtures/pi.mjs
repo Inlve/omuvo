@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -22,19 +22,42 @@ const output = (frame) => process.stdout.write(JSON.stringify(frame) + '\n');
 const reply = (command, data) =>
   output({ type: 'response', command: command.type, id: command.id, success: true, data });
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+appendFileSync(join(option('--agent-dir'), 'rpc-processes'), process.pid + '\n');
+const persist = (entry) => {
+  if (!existsSync(sessionFile)) {
+    appendFileSync(
+      sessionFile,
+      JSON.stringify({ type: 'session', version: 3, id: sessionId, cwd: process.cwd() }) + '\n',
+    );
+  }
+  appendFileSync(sessionFile, JSON.stringify(entry) + '\n');
+  records.push(entry);
+};
+const nextId = () => (0x10000000 + records.length).toString(16);
 let user;
+let settled;
 for await (const line of lines) {
   const command = JSON.parse(line);
   appendFileSync(journal, command.type + (command.since ? ':' + command.since : '') + '\n');
   switch (command.type) {
     case 'get_state':
-      reply(command, { sessionId, sessionFile, isStreaming: false, isCompacting: false });
-      break;
-    case 'get_entries':
-      if (command.since && records.at(-1)?.id !== command.since) process.exit(2);
       reply(command, {
-        entries: [...(command.since ? [] : records), ...(user ? [user] : [])],
-        leafId: user?.id ?? records.at(-1)?.id ?? null,
+        sessionId,
+        sessionFile,
+        isStreaming: false,
+        isCompacting: false,
+        pendingMessageCount: 0,
+      });
+      break;
+    case 'get_entries': {
+      const index = command.since ? records.findIndex((entry) => entry.id === command.since) : -1;
+      if (command.since && index === -1) {
+        output({ type: 'response', command: command.type, id: command.id, success: false });
+        break;
+      }
+      reply(command, {
+        entries: records.slice(index + 1),
+        leafId: records.at(-1)?.id ?? null,
       });
       if (user?.message.content === 'retry then disconnect') {
         output({ type: 'message_start', message: { role: 'assistant' } });
@@ -60,20 +83,36 @@ for await (const line of lines) {
         process.exit(0);
       }
       if (user) output({ type: 'agent_end', willRetry: true });
+      if (user?.message.content.startsWith('complete ')) {
+        const message = { role: 'assistant', stopReason: 'stop', content: user.message.content };
+        persist({ id: nextId(), parentId: user.id, type: 'message', message });
+        output({ type: 'message_start', message });
+        output({ type: 'message_end', message });
+        output({ type: 'agent_settled', aborted: false });
+        settled = command;
+        user = undefined;
+      }
       break;
+    }
     case 'prompt':
+      if (settled) {
+        reply(settled, { entries: [], leafId: null });
+      }
       user = {
-        id: '10000000',
+        id: nextId(),
         parentId: records.at(-1)?.id ?? null,
         type: 'message',
         message: { role: 'user', content: command.message },
       };
+      persist(user);
       reply(command, { disposition: 'started' });
+      if (settled) output({ type: 'agent_settled', aborted: false });
       output({ type: 'message_end', message: user.message });
       break;
     case 'abort':
       reply(command, {});
       output({ type: 'agent_settled', aborted: true });
+      user = undefined;
       break;
     default:
       process.exit(2);

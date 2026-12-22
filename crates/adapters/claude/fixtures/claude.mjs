@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers/promises';
 
 const args = process.argv.slice(2);
 const options = [
@@ -94,7 +95,15 @@ async function turn(frame) {
   record({ type: 'user', uuid: frame.uuid, message: frame.message });
   emit(frame);
   if (prompt === 'wait') {
-    await new Promise((resolve) => setTimeout(resolve, 30_000));
+    await setTimeout(30_000);
+  }
+  if (prompt === 'conformance wait') {
+    const gate = join(process.env.CLAUDE_CONFIG_DIR, 'conformance-continue');
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(gate)) {
+      assert.ok(Date.now() < deadline, 'conformance gate was never opened');
+      await setTimeout(10);
+    }
   }
   const text = count > 0 ? 'reused turn' : resume ? 'resumed turn' : 'new turn';
   emit({

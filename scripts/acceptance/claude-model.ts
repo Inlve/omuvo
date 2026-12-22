@@ -4,25 +4,6 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export async function installClaudePidWrapper(executable: string) {
-  await writeFile(
-    executable,
-    [
-      '#!/bin/sh',
-      'for arg do',
-      '  case "$arg" in',
-      '    --print|-p)',
-      '      printf \'%s\\n\' "$$" >> "$OMUVO_TEST_CLAUDE_PIDS" || exit 1',
-      '      break ;;',
-      '  esac',
-      'done',
-      'exec "$OMUVO_TEST_CLAUDE_REAL" "$@"',
-      '',
-    ].join('\n'),
-    { mode: 0o700 },
-  );
-}
-
 export async function installClaudeFixture(home: string, cleanup: Array<() => Promise<unknown>>) {
   let requests = 0;
   const server = createServer((request, response) => {

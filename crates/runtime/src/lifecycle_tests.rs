@@ -2,6 +2,7 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use omuvo_agent_core::{Event, ItemKey, NativeItem, TimelineUpdate, TurnIdentity};
@@ -543,6 +544,62 @@ async fn release_notification_never_settles_a_newer_resource_probe() {
         .runtime
         .apply_release_outcome(&session, &current, true);
     assert!(!fixture.runtime.state().sessions[&session].loaded);
+}
+
+#[tokio::test]
+async fn idle_leases_expire_and_evict_in_least_recently_used_order() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let idle = (0..9)
+        .map(|_| fixture.session(&profile))
+        .collect::<Vec<_>>();
+    let active = fixture.session(&profile);
+    fixture.reserve(&active, true, false);
+    let unknown = fixture.session(&profile);
+    let now = Instant::now();
+    {
+        let mut state = fixture.runtime.state();
+        for (index, id) in idle.iter().enumerate() {
+            let session = state.sessions.get_mut(id).unwrap();
+            session.loaded = true;
+            session.last_write = Some(now - Duration::from_secs(9 - index as u64));
+        }
+        for id in [&active, &unknown] {
+            let session = state.sessions.get_mut(id).unwrap();
+            session.loaded = true;
+            session.last_write = Some(now - Duration::from_secs(120));
+        }
+        state.sessions.get_mut(&unknown).unwrap().set_turn(Turn {
+            turn_id: new_id(),
+            status: TurnStatus::Unknown,
+            failure_code: None,
+        });
+    }
+
+    fixture.runtime.reap_leases();
+    {
+        let mut state = fixture.runtime.state();
+        assert!(state.sessions[&idle[0]].lease_releasing);
+        assert!(
+            idle[1..]
+                .iter()
+                .all(|id| !state.sessions[id].lease_releasing)
+        );
+        assert!(!state.sessions[&active].lease_releasing);
+        assert!(!state.sessions[&unknown].lease_releasing);
+        state.sessions.get_mut(&idle[8]).unwrap().last_write = Some(now - Duration::from_secs(61));
+    }
+
+    fixture.runtime.reap_leases();
+    let state = fixture.runtime.state();
+    assert!(state.sessions[&idle[8]].lease_releasing);
+    assert!(
+        idle[1..8]
+            .iter()
+            .all(|id| !state.sessions[id].lease_releasing)
+    );
+    assert!(!state.sessions[&active].lease_releasing);
+    assert!(!state.sessions[&unknown].lease_releasing);
 }
 
 #[test]

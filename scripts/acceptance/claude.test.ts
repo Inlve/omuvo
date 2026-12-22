@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
 import { bootstrap, open, ready } from './fixture.ts';
+import { alive, readPids, waitForExit } from './native-process.ts';
 
 async function send(page: Page, text: string, expectedTurns: number) {
   const input = page.getByRole('textbox', { name: '消息', exact: true });
@@ -32,28 +32,6 @@ async function transcript(home: string) {
   return join(directory, files[0]);
 }
 
-async function printPids(journal: string) {
-  const entries = (await readFile(journal, 'utf8')).trim().split('\n');
-  assert.ok(entries.every((entry) => /^[1-9][0-9]*$/u.test(entry)));
-  return entries.map(Number);
-}
-
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
-    throw error;
-  }
-}
-
-async function waitForExit(pid: number) {
-  const deadline = Date.now() + 5_000;
-  while (alive(pid) && Date.now() < deadline) await delay(25);
-  assert.equal(alive(pid), false, 'Runtime shutdown must leave no Claude print process');
-}
-
 test(
   'Claude reuses its native process before restart and resumes its history afterward',
   { timeout: 230_000, skip: process.platform === 'win32' },
@@ -73,7 +51,7 @@ test(
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
     assert.ok(publicId);
     const original = await transcript(claudeHome);
-    const [firstPid, ...otherPids] = await printPids(claudePids);
+    const [firstPid, ...otherPids] = await readPids(claudePids);
     assert.deepEqual(otherPids, []);
     assert.equal(alive(firstPid), true);
     await desktopPage.reload();
@@ -82,7 +60,7 @@ test(
     await desktopPage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
     assert.equal(new URL(desktopPage.url()).searchParams.get('session'), publicId);
     await send(desktopPage, secondPrompt, 2);
-    assert.deepEqual(await printPids(claudePids), [firstPid]);
+    assert.deepEqual(await readPids(claudePids), [firstPid]);
     assert.equal(alive(firstPid), true);
     assert.equal(await transcript(claudeHome), original);
     await desktopPage.getByRole('button', { name: 'Existing history', exact: true }).click();
@@ -109,7 +87,7 @@ test(
     assert.equal(new URL(chromePage.url()).searchParams.get('session'), publicId);
     await send(chromePage, thirdPrompt, 3);
     assert.ok(deltas > 0, 'Claude text must stream through the shared client');
-    const respawned = await printPids(claudePids);
+    const respawned = await readPids(claudePids);
     assert.equal(respawned.length, 2);
     assert.equal(respawned[0], firstPid);
     const nextPid = respawned[1];
