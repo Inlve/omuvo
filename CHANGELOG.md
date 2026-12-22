@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Discover local Claude Code alongside Codex, choose an Agent when starting a conversation and resume native text sessions using their original Profile.
+- Reuse a Claude Code stream-json process for consecutive turns in one session and resume its native history after Runtime restart.
 - Route Codex and Claude Code through a shared Runtime lifecycle that keeps native turn identity and write receipts aligned, rejects late events from previous turns, and preserves unknown outcomes after an unconfirmed dispatch.
 - Document shared Agent lifecycle acceptance cases for adapter integration, event ordering, unknown outcomes, and authorization.
 
