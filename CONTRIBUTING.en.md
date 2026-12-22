@@ -1,0 +1,27 @@
+# Contributing
+
+[简体中文](CONTRIBUTING.md) · English
+
+See [support](SUPPORT.en.md) for general questions and the [security policy](SECURITY.en.md) for reporting suspected vulnerabilities. Follow the [code of conduct](CODE_OF_CONDUCT.en.md) when collaborating.
+
+## Branches and stage delivery
+
+- Start each stage in a task branch and a separate Git worktree, using the latest `main` by default. The protected `main` is the synchronization baseline. Changes land through PRs.
+- Use `<type>/<kebab-case>` for branch names. Choose a type from the commit types below and describe the work with lowercase letters, digits, and hyphens, such as `docs/community-guidelines` or `fix/session-reconnect`.
+- Open one PR per stage. The PR may contain one or more commits. After local verification, sign the commits, push normally, and open the PR. Push review fixes to the same branch.
+- Target `main` by default. A stage that depends on an earlier unmerged stage can temporarily target its dependency branch. Once the dependency lands, check the PR target and diff before submitting it for merge review.
+- Describe the purpose, behavior changes, verification commands and results, and any remaining gaps in the PR. Call out impacts and migration requirements for permissions, privacy, protocols, or versions.
+
+## Commit format and checks
+
+Use the Conventional Commits subject format `type(scope)!: description`. The scope and `!` are optional. For example, `fix(web): preserve drafts when switching sessions`.
+
+Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`. Git merge commits are exempt. For `git revert`, change the generated subject to `revert: <description>`.
+
+Installing dependencies in each worktree registers the Husky `pre-commit` and `commit-msg` hooks. The former blocks direct commits to `main`, checks task branch names, staged whitespace, and unstaged changes to tracked files, and runs `pnpm check`. The latter validates commit subjects. CI checks branch names on same-repository PRs opened by non-bot accounts. PRs from forks or opened by bots skip the branch name check. Every PR still checks all new non-merge commits. Run `pnpm check` before committing and `pnpm verify` before handing off the stage.
+
+## Documentation and versions
+
+Maintain Simplified Chinese and English versions of each document. Keep the original filename and its `*.en.md` counterpart in the same directory with language links near the top. Update both versions when behavior, contracts, commands, or requirements change. State which capabilities are implemented and which are drafts.
+
+See the [development guide](docs/development.en.md) for setup, running the app, and testing. See [versioning and releases](docs/releases.en.md) for version changes, dry runs, and publishing.

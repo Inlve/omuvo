@@ -1,0 +1,38 @@
+# omuvo engineering collaboration
+
+English · [简体中文](AGENTS.md)
+
+## Worktrees
+
+- Before starting, use `git rev-parse --show-toplevel` and `git status --short --branch` to verify the Git root, branch or detached HEAD state, and task scope. Inspect existing changes and preserve other work.
+- Make changes only in the assigned worktree. Each phase uses one worktree, one task branch, and one PR. Split the work into logical commits as needed and push follow-up fixes to the same PR branch.
+- Name branches `<type>/<kebab-case>` using the [commit types](CONTRIBUTING.en.md#commit-format-and-checks). Use lowercase ASCII letters and digits separated by hyphens, as in `docs/community-guidelines`.
+- PRs target `main` by default. A phase that depends on unmerged work may temporarily target its dependency branch. Verify the PR base and diff after the dependency merges and before continuing review.
+- Keep private configuration and credentials on their original host. Never copy them to another worktree or add them to version control. Use placeholders in examples.
+- When changing dependencies, build artifacts, caches, environment variables, or developer commands, review and update `.gitignore`, the Codex environment configuration, setup scripts, and related docs as needed. Validate affected workflows in a clean worktree to ensure that private files are ignored and required files can be checked out.
+- Keep `main` as the integration baseline. Code and documentation changes use separate task branches and worktrees and land through PRs.
+- In a new worktree, run `sh scripts/check-worktree.sh` and `pnpm install --frozen-lockfile`. Run `pnpm check` before committing and `pnpm verify` before delivery. Follow the [release workflow](docs/releases.en.md) for version changes. Tagging and publishing require authorization.
+
+## Phase delivery
+
+- Report local checks and results before delivery. Sign commits, push normally, and open a PR within the authorized scope. Proceed with actions already authorized and confirm other actions first. Merging and publishing each require their own authorization.
+- Use Conventional Commits, for example `feat(ui): add message catalogs` or `fix(runtime)!: require a single conversation owner`. Local hooks and CI validate commit messages and quality checks.
+
+## Responsibility and acceptance
+
+- For complex tasks, the lead agent defines scope, dependencies, and acceptance criteria before delegating. Execution agents implement and validate within scope. Independent tasks may run in parallel, and simple tasks can be handled directly.
+- If the same validation step fails twice in a row, the real interface or code structure diverges substantially from the plan, or an unaddressed architecture decision or change to an agreed design is required, the execution agent pauses the affected work and returns the decision to the lead agent.
+- When changing a module, extension, or plugin, review related documentation, interface contracts, behavior specifications, and tests. Report the checks run, their results, and coverage gaps at delivery. The lead agent verifies against the acceptance criteria.
+- Maintain both language versions of each document. When behavior, commands, contracts, or acceptance criteria change, update the matching `*.md` and `*.en.md` files and preserve links between them.
+
+## Review guidelines
+
+These guidelines apply to GitHub code review agents and human reviewers.
+
+- Review changes actually introduced by the PR against its target branch. Trace affected normal entry points, protocol boundaries, and call paths. Report only issues supported by evidence from the diff and existing behavior. Skip unrelated existing problems, unverified speculation, and style covered by formatting tools.
+- Sort findings by severity. P0 findings must block merging immediately, such as broad unauthorized access or irreversible data loss. P1 findings cause material security, correctness, or availability regressions under identifiable conditions. Report lower-priority findings only when they have a concrete consequence worth fixing. State when there are no substantiated findings.
+- For each finding, give its priority, the most relevant changed file and line, the impact, the triggering conditions or reproduction steps, and an actionable fix. Cite test results or code evidence. For missing tests, identify the specific case and expected assertion. Distinguish checks actually run, conclusions drawn from static review, and unverified scenarios.
+- Review product data egress, local log redaction, the default network binding, and resource attribution and enforcement for Agents, subprocesses, and omuvo itself. Check concurrent writes to the same session, reconnect behavior, native write locks, and retries of unconfirmed side effects.
+- Verify independent Runtime and Worker authorization and resource checks. Client claims must never widen permissions. Check protocol fields, error codes, event ordering, and recovery semantics against the contracts, and verify compatibility with existing data and older clients.
+- Review dependency provenance, lockfiles, CI permissions, and release entry points. Check that changes to behavior, contracts, commands, or verification requirements update both Simplified Chinese and English documentation.
+- For identity, networking, credentials, sandboxing, resources, and releases, use the [security review checklist](SECURITY.en.md#security-review-checklist). Keep credentials, session contents, and other sensitive data out of review comments. Follow the security reporting process to share potential vulnerability details privately.
