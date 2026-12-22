@@ -4,14 +4,9 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023", "ES2024.String", "DOM", "DOM.Iterable"],
+    "allowImportingTsExtensions": true,
     "types": ["vite/client"]
   },
-  "include": [
-    "src",
-    "vite.config.ts",
-    "../../packages/client/src",
-    "../../packages/protocol/src",
-    "../../packages/ui/src"
-  ]
+  "include": ["src", "vite.config.ts", "../../packages/client/src", "../../packages/ui/src"]
 }

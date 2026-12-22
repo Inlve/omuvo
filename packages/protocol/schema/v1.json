@@ -1,0 +1,1733 @@
+{
+  "$defs": {
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "questionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "values": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "questionId",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ApprovalDecision": {
+      "enum": [
+        "acceptOnce",
+        "decline",
+        "cancel"
+      ],
+      "type": "string"
+    },
+    "Capability": {
+      "enum": [
+        "Operation.get",
+        "Session.list",
+        "Session.create",
+        "Session.subscribe",
+        "Session.unsubscribe",
+        "Turn.start",
+        "Turn.stop",
+        "Interaction.respond"
+      ],
+      "type": "string"
+    },
+    "Change": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "session_updated",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Id"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionSummary"
+            }
+          },
+          "required": [
+            "kind",
+            "session",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "turn_set",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Id"
+            },
+            "turn": {
+              "$ref": "#/$defs/Turn"
+            }
+          },
+          "required": [
+            "kind",
+            "turn",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/TimelineItem"
+            },
+            "kind": {
+              "const": "item_upserted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "item_text_appended",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "text",
+            "truncated"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "earlier": {
+              "$ref": "#/$defs/Earlier"
+            },
+            "itemIds": {
+              "items": {
+                "$ref": "#/$defs/Id"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "timeline_trimmed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemIds",
+            "earlier"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "interaction": {
+              "$ref": "#/$defs/Interaction"
+            },
+            "kind": {
+              "const": "interaction_opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "interaction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "interactionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "interaction_closed",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ClosureOutcome"
+            }
+          },
+          "required": [
+            "kind",
+            "interactionId",
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChangeData": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "ChoiceOption": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "Closed": {
+      "const": true
+    },
+    "ClosureOutcome": {
+      "enum": [
+        "responded",
+        "expired",
+        "withdrawn",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Earlier": {
+      "enum": [
+        "none",
+        "omitted",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ErrorCode": {
+      "enum": [
+        "invalid_request",
+        "handshake_required",
+        "incompatible_version",
+        "unsupported_method",
+        "unauthenticated",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "resource_exhausted",
+        "unavailable",
+        "internal_error",
+        "operation_expired"
+      ],
+      "type": "string"
+    },
+    "ErrorDetails": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ErrorReason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ErrorReason": {
+      "enum": [
+        "invalid_cursor",
+        "invalid_answer",
+        "session_missing",
+        "stale_revision",
+        "session_busy",
+        "native_session_occupied",
+        "workspace_missing",
+        "workspace_changed",
+        "stale_turn",
+        "turn_already_completed",
+        "interaction_closed",
+        "interaction_expired",
+        "interaction_decision_denied",
+        "agent_capability_unavailable",
+        "agent_unavailable"
+      ],
+      "type": "string"
+    },
+    "ErrorResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/WireError"
+        },
+        "kind": {
+          "$ref": "#/$defs/ResponseKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "kind",
+        "requestId",
+        "error"
+      ],
+      "type": "object"
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/Id"
+        },
+        "data": {
+          "$ref": "#/$defs/ChangeData"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Id"
+        },
+        "event": {
+          "$ref": "#/$defs/EventName"
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        },
+        "seq": {
+          "$ref": "#/$defs/Sequence"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "kind",
+        "event",
+        "subscriptionId",
+        "epoch",
+        "seq",
+        "cursor",
+        "data"
+      ],
+      "type": "object"
+    },
+    "EventKind": {
+      "enum": [
+        "event"
+      ],
+      "type": "string"
+    },
+    "EventName": {
+      "enum": [
+        "Session.changed"
+      ],
+      "type": "string"
+    },
+    "HelloParams": {
+      "additionalProperties": false,
+      "properties": {
+        "requestedCapabilities": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "supportedVersions": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "supportedVersions",
+        "requestedCapabilities"
+      ],
+      "type": "object"
+    },
+    "HelloResult": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "version",
+        "capabilities",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "Id": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "Interaction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "allowedDecisions": {
+              "items": {
+                "$ref": "#/$defs/ApprovalDecision"
+              },
+              "type": "array"
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "interactionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "approval",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "interactionId",
+            "turnId",
+            "title",
+            "allowedDecisions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expiresAt": {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            "interactionId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "input",
+              "type": "string"
+            },
+            "questions": {
+              "items": {
+                "$ref": "#/$defs/Question"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "interactionId",
+            "turnId",
+            "title",
+            "questions"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InteractionRespondParams": {
+      "additionalProperties": false,
+      "properties": {
+        "interactionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "response": {
+          "$ref": "#/$defs/InteractionResponse"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "turnId",
+        "interactionId",
+        "response"
+      ],
+      "type": "object"
+    },
+    "InteractionResponse": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/ApprovalDecision"
+            },
+            "kind": {
+              "const": "approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "answers": {
+              "items": {
+                "$ref": "#/$defs/Answer"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answers"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "properties": {
+        "maxControlMessageBytes": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      },
+      "required": [
+        "maxControlMessageBytes"
+      ],
+      "type": "object"
+    },
+    "OperationDetails": {
+      "additionalProperties": false,
+      "properties": {
+        "interactionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "OperationGetParams": {
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "operationId"
+      ],
+      "type": "object"
+    },
+    "OperationReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "details": {
+          "$ref": "#/$defs/OperationDetails"
+        },
+        "error": {
+          "$ref": "#/$defs/WireError"
+        },
+        "operationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "queryUntil": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "status": {
+          "$ref": "#/$defs/OperationStatus"
+        }
+      },
+      "required": [
+        "operationId",
+        "status",
+        "queryUntil"
+      ],
+      "type": "object"
+    },
+    "OperationStatus": {
+      "enum": [
+        "accepted",
+        "inProgress",
+        "succeeded",
+        "failed",
+        "outcomeUnknown"
+      ],
+      "type": "string"
+    },
+    "PlanStep": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PositiveSafeInteger": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "Prompt": {
+      "pattern": "[^\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]",
+      "type": "string"
+    },
+    "Question": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "free_text",
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "questionId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "mode",
+            "questionId",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "single_choice",
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/ChoiceOption"
+              },
+              "type": "array"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "questionId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "mode",
+            "questionId",
+            "prompt",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "multiple_choice",
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/ChoiceOption"
+              },
+              "type": "array"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "questionId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "mode",
+            "questionId",
+            "prompt",
+            "options"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Protocol.hello",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/HelloParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Operation.get",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/OperationGetParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Session.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionListParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Session.create",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionCreateParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Session.subscribe",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionSubscribeParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Session.unsubscribe",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionUnsubscribeParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Turn.start",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/TurnStartParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Turn.stop",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/TurnStopParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Interaction.respond",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/InteractionRespondParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RequestKind": {
+      "enum": [
+        "request"
+      ],
+      "type": "string"
+    },
+    "ResetReason": {
+      "enum": [
+        "cursor_expired",
+        "epoch_changed",
+        "view_changed"
+      ],
+      "type": "string"
+    },
+    "Response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SuccessResponse"
+        },
+        {
+          "$ref": "#/$defs/ErrorResponse"
+        }
+      ]
+    },
+    "ResponseKind": {
+      "enum": [
+        "response"
+      ],
+      "type": "string"
+    },
+    "ResponseResult": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HelloResult"
+        },
+        {
+          "$ref": "#/$defs/SessionListResult"
+        },
+        {
+          "$ref": "#/$defs/SessionSubscribeResult"
+        },
+        {
+          "$ref": "#/$defs/SessionUnsubscribeResult"
+        },
+        {
+          "$ref": "#/$defs/OperationReceipt"
+        }
+      ]
+    },
+    "SafeInteger": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "Sequence": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "SessionCreateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "type": "object"
+    },
+    "SessionListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Id"
+        },
+        "limit": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      },
+      "type": "object"
+    },
+    "SessionListResult": {
+      "additionalProperties": false,
+      "properties": {
+        "nextCursor": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "interactions": {
+          "items": {
+            "$ref": "#/$defs/Interaction"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/Id"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionSummary"
+        },
+        "timeline": {
+          "$ref": "#/$defs/Timeline"
+        },
+        "turn": {
+          "$ref": "#/$defs/Turn"
+        }
+      },
+      "required": [
+        "session",
+        "revision",
+        "interactions",
+        "timeline"
+      ],
+      "type": "object"
+    },
+    "SessionSubscribeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionSubscribeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Id"
+        },
+        "seq": {
+          "$ref": "#/$defs/Sequence"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "view": {
+          "$ref": "#/$defs/SubscriptionView"
+        }
+      },
+      "required": [
+        "subscriptionId",
+        "epoch",
+        "seq",
+        "cursor",
+        "view"
+      ],
+      "type": "object"
+    },
+    "SessionSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "agentKind": {
+          "type": "string"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Id"
+        },
+        "workspaceLabel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "profileId",
+        "agentKind",
+        "title",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "SessionUnsubscribeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "subscriptionId"
+      ],
+      "type": "object"
+    },
+    "SessionUnsubscribeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "$ref": "#/$defs/Closed"
+        },
+        "subscriptionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "subscriptionId",
+        "closed"
+      ],
+      "type": "object"
+    },
+    "StepStatus": {
+      "enum": [
+        "pending",
+        "running",
+        "completed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "SubscriptionView": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "snapshot",
+              "type": "string"
+            },
+            "resetReason": {
+              "$ref": "#/$defs/ResetReason"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SessionSnapshot"
+            }
+          },
+          "required": [
+            "kind",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resume",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SuccessResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ResponseKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "result": {
+          "$ref": "#/$defs/ResponseResult"
+        }
+      },
+      "required": [
+        "kind",
+        "requestId",
+        "result"
+      ],
+      "type": "object"
+    },
+    "TextStatus": {
+      "enum": [
+        "streaming",
+        "completed",
+        "failed",
+        "cancelled",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "Timeline": {
+      "additionalProperties": false,
+      "properties": {
+        "earlier": {
+          "$ref": "#/$defs/Earlier"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TimelineItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items",
+        "earlier"
+      ],
+      "type": "object"
+    },
+    "TimelineItem": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "assistant",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "reasoning_summary",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "plan",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "steps": {
+              "items": {
+                "$ref": "#/$defs/PlanStep"
+              },
+              "type": "array"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "exitCode": {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "tool",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "toolKind": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "title",
+            "toolKind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "diff",
+              "type": "string"
+            },
+            "pathLabel": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "attachment",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "mediaType": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/TextStatus"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "turnId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "turnId",
+            "status",
+            "truncated"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Turn": {
+      "additionalProperties": false,
+      "properties": {
+        "failureCode": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "status": {
+          "$ref": "#/$defs/TurnStatus"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "turnId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "TurnStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/Prompt"
+        }
+      },
+      "required": [
+        "sessionId",
+        "expectedRevision",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TurnStatus": {
+      "enum": [
+        "starting",
+        "running",
+        "stopping",
+        "completed",
+        "stopped",
+        "failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "TurnStopParams": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "turnId"
+      ],
+      "type": "object"
+    },
+    "UtcTimestamp": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$",
+      "type": "string"
+    },
+    "Version": {
+      "enum": [
+        "1"
+      ],
+      "type": "string"
+    },
+    "WireError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "$ref": "#/$defs/ErrorDetails"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Response"
+    },
+    {
+      "$ref": "#/$defs/Event"
+    }
+  ],
+  "title": "Message"
+}

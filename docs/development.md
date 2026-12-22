@@ -18,22 +18,25 @@ pnpm dev
 
 ## Commands
 
-| Command                                                                                               | Purpose                                                                            |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `pnpm dev:web`                                                                                        | Build Web, start the local Runtime, and print a single-use local access link       |
-| `pnpm dev:desktop`                                                                                    | Launch Electron and the local Runtime                                              |
-| `pnpm dev:runtime`                                                                                    | Start the TypeScript session service on its own                                    |
-| `pnpm dev:runtime:rust`, `pnpm dev:worker`                                                            | Run the Rust entry points, print capability status, and exit                       |
-| `cargo run --locked -p omuvo-runtime -- --version`, `cargo run --locked -p omuvo-worker -- --version` | Print the Rust binaries' product version                                           |
-| `cargo test --locked -p omuvo-protocol`                                                               | Run the Rust protocol crate's unit tests                                           |
-| `pnpm --filter @omuvo/web build`, `pnpm --filter @omuvo/web typecheck`                                | Build Web or type-check the UI and shared packages in isolation                    |
-| `pnpm format`                                                                                         | Format the project and Rust source                                                 |
-| `pnpm check`                                                                                          | Check versions, formatting, static analysis, types, and Rust compilation readiness |
-| `pnpm test`                                                                                           | Run tooling, language fallback, Codex loopback integration, and Cargo tests        |
-| `pnpm build`                                                                                          | Build Web, the Electron main process, and the Rust workspace                       |
-| `pnpm verify`                                                                                         | Run checks, tests, and builds in sequence                                          |
+| Command                                                                                               | Purpose                                                                                                       |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev:web`                                                                                        | Build Web, start the local Runtime, and print a single-use local access link                                  |
+| `pnpm dev:desktop`                                                                                    | Launch Electron and the local Runtime                                                                         |
+| `pnpm dev:runtime`                                                                                    | Start the TypeScript session service on its own                                                               |
+| `pnpm dev:runtime:rust`, `pnpm dev:worker`                                                            | Run the Rust entry points, print capability status, and exit                                                  |
+| `cargo run --locked -p omuvo-runtime -- --version`, `cargo run --locked -p omuvo-worker -- --version` | Print the Rust binaries' product version                                                                      |
+| `cargo test --locked -p omuvo-protocol`                                                               | Run Rust protocol unit and shared fixture tests                                                               |
+| `pnpm --filter @omuvo/protocol test`                                                                  | Run TypeScript-side protocol fixture validation                                                               |
+| `pnpm protocol:generate`                                                                              | Regenerate the checked-in v1 TypeScript types and JSON Schema from Rust                                       |
+| `pnpm protocol:check`                                                                                 | Fail if the checked-in protocol artifacts differ from the generator output                                    |
+| `pnpm --filter @omuvo/web build`, `pnpm --filter @omuvo/web typecheck`                                | Build Web or type-check the UI and shared packages in isolation                                               |
+| `pnpm format`                                                                                         | Format the project and Rust source                                                                            |
+| `pnpm check`                                                                                          | Check versions, protocol generation drift, formatting, static analysis, types, and Rust compilation readiness |
+| `pnpm test`                                                                                           | Run tooling, protocol, language fallback, Codex loopback integration, and Cargo tests                         |
+| `pnpm build`                                                                                          | Build Web, the Electron main process, and the Rust workspace                                                  |
+| `pnpm verify`                                                                                         | Run checks, tests, and builds in sequence                                                                     |
 
-Both lockfiles are tracked. CI uses isolated directories and runs the real Codex CLI against a local loopback model fixture on Linux and macOS, with no account or live model calls. Windows covers builds, static checks, tooling, language, and Rust tests.
+Both lockfiles are tracked. The first Rust build downloads the dependencies pinned in `Cargo.lock`. Before working offline, run `cargo fetch --locked` to populate the local Cargo cache. CI checks protocol generation drift and both language test suites on Linux, macOS, and Windows. It also runs the real Codex CLI against a loopback model fixture in isolated directories on Linux and macOS, with no account or live model calls.
 
 ## Workspaces and boundaries
 
@@ -43,7 +46,7 @@ Both lockfiles are tracked. CI uses isolated directories and runs the real Codex
 | `packages/ui`, `packages/client`, `packages/protocol`                                                            | Shared components, the local HTTP/SSE client, and types and response validation for the [current protocol](../packages/contracts/conversations.en.md) |
 | `apps/runtime`, `packages/host`                                                                                  | Existing session service, Codex process adapter, local configuration, and authentication                                                              |
 | [crates/runtime](../crates/runtime/README.en.md), [crates/adapters/codex](../crates/adapters/codex/README.en.md) | Rust runtime and Codex adapter boundaries                                                                                                             |
-| [crates/worker](../crates/worker/README.en.md), [crates/protocol](../crates/protocol/README.en.md)               | Execution entry point and v1 method negotiation                                                                                                       |
+| [crates/worker](../crates/worker/README.en.md), [crates/protocol](../crates/protocol/README.en.md)               | Execution entry point and v1 wire types, generation, decoding, and method negotiation                                                                 |
 | [packages/contracts/v1](../packages/contracts/v1/README.en.md)                                                   | Draft protocol and acceptance examples                                                                                                                |
 | `tooling`, `.github/workflows`                                                                                   | Versioning, quality checks, and the [release workflow](releases.md)                                                                                   |
 

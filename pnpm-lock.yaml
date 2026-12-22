@@ -288,7 +288,11 @@ importers:
         specifier: 24.19.5
         version: 24.19.5
 
-  packages/protocol: {}
+  packages/protocol:
+    dependencies:
+      '@cfworker/json-schema':
+        specifier: 4.1.8
+        version: 4.1.8
 
   packages/ui:
     dependencies:
@@ -301,6 +305,9 @@ importers:
         version: 19.3.4
 
 packages:
+
+  '@cfworker/json-schema@4.1.8':
+    resolution: {integrity: sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q==}
 
   '@electron-internal/extract-zip@1.0.11':
     resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
@@ -1263,6 +1270,8 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@cfworker/json-schema@4.1.8': {}
 
   '@electron-internal/extract-zip@1.0.11': {}
 

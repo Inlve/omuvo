@@ -1,0 +1,237 @@
+import { Validator } from '@cfworker/json-schema';
+import type { Schema } from '@cfworker/json-schema';
+import schema from '../schema/v1.json' with { type: 'json' };
+import { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
+import type { Message } from './v1.generated.ts';
+
+export { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
+export type * from './v1.generated.ts';
+
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const validator = new Validator(schema as Schema, '2020-12', true);
+const largestSequence = '18446744073709551615';
+
+function invalidRequest(): never {
+  throw new Error('invalid_request');
+}
+
+function parseControlJson(bytes: Uint8Array): unknown {
+  const text = decoder.decode(bytes);
+  const token =
+    /[ \t\r\n]*("(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|[{}[\]:,]|true|false|null|-?(?:0|[1-9][0-9]*))/y;
+  let next = token.exec(text);
+  let offset = 0;
+
+  function take(): string {
+    if (!next) {
+      return invalidRequest();
+    }
+    const value = next[1];
+    offset = token.lastIndex;
+    next = token.exec(text);
+    return value;
+  }
+
+  function expect(expected: string): void {
+    if (take() !== expected) {
+      invalidRequest();
+    }
+  }
+
+  function stringValue(raw: string): string {
+    const value: string = JSON.parse(raw);
+    if (!value.isWellFormed()) {
+      invalidRequest();
+    }
+    return value;
+  }
+
+  function scanObject(depth: number): void {
+    if (next?.[1] !== '}') {
+      const keys = new Set<string>();
+      do {
+        const raw = take();
+        if (!raw.startsWith('"')) {
+          invalidRequest();
+        }
+        const key = stringValue(raw);
+        if (keys.has(key)) {
+          invalidRequest();
+        }
+        keys.add(key);
+        expect(':');
+        scanValue(depth);
+        if (next?.[1] !== ',') {
+          break;
+        }
+        take();
+      } while (next);
+    }
+    expect('}');
+  }
+
+  function scanArray(depth: number): void {
+    if (next?.[1] !== ']') {
+      do {
+        scanValue(depth);
+        if (next?.[1] !== ',') {
+          break;
+        }
+        take();
+      } while (next);
+    }
+    expect(']');
+  }
+
+  function scanValue(depth: number): void {
+    const value = take();
+    if (value === '{' || value === '[') {
+      if (depth >= MAX_CONTROL_DEPTH) {
+        invalidRequest();
+      }
+      if (value === '{') {
+        scanObject(depth + 1);
+      } else {
+        scanArray(depth + 1);
+      }
+    } else if (value.startsWith('"')) {
+      stringValue(value);
+    } else if (/^-?[0-9]/u.test(value)) {
+      if (value === '-0' || !Number.isSafeInteger(Number(value))) {
+        invalidRequest();
+      }
+    } else if (value !== 'true' && value !== 'false' && value !== 'null') {
+      invalidRequest();
+    }
+  }
+
+  scanValue(0);
+  if (!/^[ \r\n\t]*$/u.test(text.slice(offset))) {
+    return invalidRequest();
+  }
+  return JSON.parse(text);
+}
+
+const reasonCodes = {
+  invalid_cursor: 'invalid_request',
+  invalid_answer: 'invalid_request',
+  session_missing: 'not_found',
+  stale_revision: 'conflict',
+  session_busy: 'conflict',
+  native_session_occupied: 'conflict',
+  workspace_missing: 'conflict',
+  workspace_changed: 'conflict',
+  stale_turn: 'conflict',
+  turn_already_completed: 'conflict',
+  interaction_closed: 'conflict',
+  interaction_expired: 'conflict',
+  interaction_decision_denied: 'forbidden',
+  agent_capability_unavailable: 'unsupported_method',
+  agent_unavailable: 'unavailable',
+};
+
+function validTimestamp(value: string): boolean {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}
+
+function validScalarConstraints(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.every(validScalarConstraints);
+  }
+  if (typeof value !== 'object' || value === null) {
+    return true;
+  }
+  return Object.entries(value).every(([key, entry]: [string, unknown]) => {
+    switch (key) {
+      case 'seq':
+        return (
+          typeof entry === 'string' &&
+          /^(?:0|[1-9][0-9]{0,19})$/u.test(entry) &&
+          (entry.length < largestSequence.length || entry <= largestSequence)
+        );
+      case 'createdAt':
+      case 'updatedAt':
+      case 'expiresAt':
+      case 'queryUntil':
+        return typeof entry === 'string' && validTimestamp(entry);
+      default:
+        return validScalarConstraints(entry);
+    }
+  });
+}
+
+function validError(error: {
+  code: string;
+  details?: { reason: keyof typeof reasonCodes };
+}): boolean {
+  return error.details === undefined || reasonCodes[error.details.reason] === error.code;
+}
+
+function distinct(values: readonly string[]): boolean {
+  return new Set(values).size === values.length;
+}
+
+function validMessage(message: Message): boolean {
+  if (!validScalarConstraints(message)) {
+    return false;
+  }
+  if (message.kind === 'request' && message.method === 'Protocol.hello') {
+    const { supportedVersions, requestedCapabilities } = message.params;
+    return (
+      supportedVersions.length > 0 && distinct(supportedVersions) && distinct(requestedCapabilities)
+    );
+  }
+  if (message.kind === 'request' && message.method === 'Interaction.respond') {
+    const { response } = message.params;
+    return (
+      response.kind !== 'input' ||
+      (response.answers.length > 0 &&
+        distinct(response.answers.map((answer) => answer.questionId)) &&
+        response.answers.every((answer) => answer.values.length > 0 && distinct(answer.values)))
+    );
+  }
+  if (message.kind === 'event') {
+    return message.data.changes.length > 0;
+  }
+  if (message.kind === 'response') {
+    if ('error' in message) {
+      return validError(message.error);
+    }
+    if ('operationId' in message.result) {
+      const { status, error, details } = message.result;
+      return (
+        (details?.interactionId === undefined || details.turnId !== undefined) &&
+        (error === undefined ? status !== 'failed' : status === 'failed' && validError(error))
+      );
+    }
+    if ('capabilities' in message.result) {
+      const { capabilities } = message.result;
+      return (
+        distinct(capabilities) &&
+        (capabilities.includes('Operation.get') ||
+          !capabilities.some((capability) =>
+            ['Session.create', 'Turn.start', 'Turn.stop', 'Interaction.respond'].includes(
+              capability,
+            ),
+          ))
+      );
+    }
+  }
+  return true;
+}
+
+export function decodeControlMessage(bytes: Uint8Array): Message {
+  if (bytes.byteLength > MAX_CONTROL_MESSAGE_BYTES) {
+    throw new Error('resource_exhausted');
+  }
+  try {
+    const value = parseControlJson(bytes);
+    if (validator.validate(value).valid && validMessage(value as Message)) {
+      return value as Message;
+    }
+  } catch {
+    return invalidRequest();
+  }
+  return invalidRequest();
+}

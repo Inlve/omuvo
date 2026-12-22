@@ -1,5 +1,8 @@
 use std::collections::HashSet;
 
+mod wire;
+pub use wire::*;
+
 pub const VERSION: &str = "1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

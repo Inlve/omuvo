@@ -1,0 +1,255 @@
+[
+  {
+    "name": "optional-omission",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{}}"
+  },
+  {
+    "name": "safe-integer-limit",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"limit\":9007199254740991}}"
+  },
+  {
+    "name": "uint64-max-sequence",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"18446744073709551615\",\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}"
+  },
+  {
+    "name": "zero-sequence",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"0\",\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}"
+  },
+  {
+    "name": "valid-leap-day",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"result\":{\"operationId\":\"op\",\"status\":\"succeeded\",\"queryUntil\":\"2032-02-29T01:00:00.000Z\"}}"
+  },
+  {
+    "name": "surrogate-pair",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"method\":\"Turn.start\",\"operationId\":\"op\",\"params\":{\"sessionId\":\"session\",\"expectedRevision\":\"rev\",\"text\":\"\\ud83d\\ude80\"}}"
+  },
+  {
+    "name": "exact-control-frame-limit",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"cursor\":\"工程\"}}",
+    "padToBytes": 65536
+  },
+  {
+    "name": "optional-null",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"cursor\":null}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "missing-required-params",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\"}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "positional-params",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":[]}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "positional-root",
+    "valid": false,
+    "wire": "[]",
+    "code": "invalid_request"
+  },
+  {
+    "name": "unknown-auth-field",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"principalId\":\"unverified\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "prototype-member",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"__proto__\":{\"principalId\":\"unverified\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "unknown-auth-field-in-approval",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-2\",\"method\":\"Interaction.respond\",\"operationId\":\"operation-1\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\",\"interactionId\":\"interaction-4\",\"response\":{\"kind\":\"approval\",\"decision\":\"decline\",\"alwaysAllow\":true}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "non-string-enum",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-2\",\"method\":\"Interaction.respond\",\"operationId\":\"operation-1\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\",\"interactionId\":\"interaction-4\",\"response\":{\"kind\":\"approval\",\"decision\":{\"decline\":true}}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "unknown-enum",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"request-2\",\"method\":\"Interaction.respond\",\"operationId\":\"operation-1\",\"params\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\",\"interactionId\":\"interaction-4\",\"response\":{\"kind\":\"approval\",\"decision\":\"allowAlways\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "duplicate-escaped-field",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"limit\":1,\"l\\u0069mit\":2}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-sequence-leading-zero",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"01\",\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-sequence-trailing-newline",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"1\\n\",\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-sequence-overflow",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"18446744073709551616\",\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-sequence-number",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"subscribe\",\"result\":{\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":1,\"cursor\":\"cursor\",\"view\":{\"kind\":\"resume\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-surrogate",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"method\":\"Turn.start\",\"operationId\":\"op\",\"params\":{\"sessionId\":\"session\",\"expectedRevision\":\"rev\",\"text\":\"\\ud800\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-surrogate-key",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"\\udc00\":true}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "numeric-overflow",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"limit\":9007199254740992}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "integer-written-as-exponent",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"limit\":1e0}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "integer-written-as-fraction",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"limit\":1.0}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "negative-zero",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"1\",\"cursor\":\"cursor\",\"data\":{\"sessionId\":\"session\",\"changes\":[{\"kind\":\"item_upserted\",\"item\":{\"kind\":\"tool\",\"itemId\":\"item\",\"turnId\":\"turn\",\"status\":\"completed\",\"truncated\":false,\"title\":\"tool\",\"toolKind\":\"command\",\"exitCode\":-0}}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "duplicate-hello-version",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"hello\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\",\"1\"],\"requestedCapabilities\":[]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "advertised-write-without-operation-get",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.stop\"],\"limits\":{\"maxControlMessageBytes\":65536}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "duplicate-input-answer",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"answer\",\"method\":\"Interaction.respond\",\"operationId\":\"op\",\"params\":{\"sessionId\":\"session\",\"turnId\":\"turn\",\"interactionId\":\"interaction\",\"response\":{\"kind\":\"input\",\"answers\":[{\"questionId\":\"question\",\"values\":[\"one\",\"one\"]}]}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "empty-change-event",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"1\",\"cursor\":\"cursor\",\"data\":{\"sessionId\":\"session\",\"changes\":[]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "empty-prompt",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"method\":\"Turn.start\",\"operationId\":\"op\",\"params\":{\"sessionId\":\"session\",\"expectedRevision\":\"rev\",\"text\":\"\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "whitespace-prompt",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"method\":\"Turn.start\",\"operationId\":\"op\",\"params\":{\"sessionId\":\"session\",\"expectedRevision\":\"rev\",\"text\":\" \"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "wrong-error-category",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"error\":{\"code\":\"forbidden\",\"details\":{\"reason\":\"stale_turn\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "failed-receipt-without-error",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"result\":{\"operationId\":\"op\",\"status\":\"failed\",\"queryUntil\":\"2032-02-29T01:00:00.000Z\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "non-failed-receipt-with-error",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"result\":{\"operationId\":\"op\",\"status\":\"succeeded\",\"queryUntil\":\"2032-02-29T01:00:00.000Z\",\"error\":{\"code\":\"conflict\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "operation-interaction-without-turn",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"result\":{\"operationId\":\"op\",\"status\":\"accepted\",\"queryUntil\":\"2032-02-29T01:00:00.000Z\",\"details\":{\"sessionId\":\"s\",\"interactionId\":\"i\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-leap-day",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"req\",\"result\":{\"operationId\":\"op\",\"status\":\"succeeded\",\"queryUntil\":\"2031-02-29T01:00:00.000Z\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "trailing-content",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{}}null",
+    "code": "invalid_request"
+  },
+  {
+    "name": "utf8-bom",
+    "valid": false,
+    "wire": "﻿{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "invalid-utf8",
+    "valid": false,
+    "code": "invalid_request",
+    "hex": "22c32822"
+  },
+  {
+    "name": "oversized-utf8-frame",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"cursor\":\"工程\"}}",
+    "code": "resource_exhausted",
+    "padToBytes": 65537
+  },
+  {
+    "name": "excessive-depth",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{\"bad\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+    "code": "invalid_request"
+  }
+]

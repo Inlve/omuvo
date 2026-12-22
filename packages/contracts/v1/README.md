@@ -2,7 +2,9 @@
 
 [English](README.en.md) · 简体中文
 
-状态为工程设计评审。首版采用独立 Rust 协议 crate 定义传输类型，生成 TypeScript 和 JSON Schema，控制消息使用严格 JSON。同机及跨机交互共享调用与事件语义。第一条正式交付以本机 Codex 为样板，覆盖一个会话、一个 Agent Profile，以及跨客户端观察和控制同一会话。
+独立的 [Rust 协议 crate](../../../crates/protocol/README.md) 定义严格 JSON 控制消息的 v1 线协议，并生成 [TypeScript 类型](../../protocol/src/v1.generated.ts)和 [JSON Schema](../../protocol/schema/v1.json)。修改协议后运行 `pnpm protocol:generate`。`pnpm protocol:check` 核对两份生成文件是否与 Rust 输出一致，检查过程中不会写入文件。Rust 和 TypeScript 两端使用共享的正负测试样例。
+
+本文档的行为描述为 Rust Runtime 的实现目标。第一条正式交付以本机 Codex 为样板，覆盖一个会话、一个 Agent Profile，以及跨客户端观察和控制同一会话。同机及跨机交互共享调用与事件语义。
 
 - [公共契约](core.md)定义层间权威、请求和事件信封、版本、身份、幂等和资源边界。
 - [会话契约](sessions.md)定义会话身份、轮次、交互、快照增量，以及运行层与原生 Agent 之间的状态恢复。
@@ -22,4 +24,4 @@
 | `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                   | 明确指定预期轮次，区分停止已受理与执行已停止                                               |
 | `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                         | 明确绑定会话、轮次与交互标识。审批只消费一次，提问答案不随关闭事件广播                     |
 
-以下顺序用于拆分实现工作。先定义 Rust DTO 和正负夹具，并验证生成。再实现 Runtime 的会话操作与事件投影，适配原生 Codex。随后由同一客户端 SDK 连接桌面和 Web，以验收矩阵验证行为。跨设备能力需通过独立的身份、网络和恢复验收后开放。
+下一阶段在 Rust Runtime 中实现会话操作与事件投影，适配原生 Codex。随后由同一客户端 SDK 连接桌面和 Web，以验收矩阵验证行为。跨设备能力需通过独立的身份、网络和恢复验收后开放。

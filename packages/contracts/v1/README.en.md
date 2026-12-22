@@ -2,7 +2,9 @@
 
 English · [简体中文](README.md)
 
-Status is engineering design review. The initial version defines transport types in a standalone Rust protocol crate and generates TypeScript and JSON Schema. Control messages use strict JSON. Local and remote connections share the same call and event semantics. The first production milestone uses local Codex as its reference, covering one session, one Agent Profile, and observation and control of the same session across clients.
+The standalone [Rust protocol crate](../../../crates/protocol/README.en.md) defines the v1 wire contract for strict JSON control messages and generates [TypeScript types](../../protocol/src/v1.generated.ts) and [JSON Schema](../../protocol/schema/v1.json). Run `pnpm protocol:generate` after changing the wire contract. `pnpm protocol:check` compares both generated files to the Rust output without writing them. Both language test suites consume shared positive and negative fixtures.
+
+The behavior described here is the target for the Rust Runtime. The first production milestone uses local Codex as its reference, covering one session, one Agent Profile, and observation and control of the same session across clients. Local and remote connections share the same call and event semantics.
 
 - The [common contract](core.en.md) defines authority across layers, request and event envelopes, versioning, identity, idempotency, and resource boundaries.
 - The [session contract](sessions.en.md) defines session identity, turns, interactions, snapshots and deltas, and state recovery between the Runtime and native Agent.
@@ -22,4 +24,4 @@ The running Node Runtime continues to follow the [local session interface](../co
 | `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                          | Identify the expected turn explicitly and distinguish acceptance of the stop request from confirmation that execution stopped                                                       |
 | `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                                | Explicitly bind the session, turn, and interaction IDs. Consume each approval once and omit answers from closure broadcasts                                                         |
 
-Start by defining the Rust DTOs and positive and negative fixtures, then verify generation. Implement session operations and event projection in the Runtime and adapt native Codex. Connect desktop and Web through the same client SDK and verify behavior against the acceptance matrix. Enable cross-device capabilities once they pass separate identity, network, and recovery checks.
+The next milestone implements session operations and event projection in the Rust Runtime and adapts native Codex. The desktop and Web then connect through the same client SDK for verification against the acceptance matrix. Enable cross-device capabilities once they pass separate identity, network, and recovery checks.
