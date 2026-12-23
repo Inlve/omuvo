@@ -62,8 +62,6 @@ impl Store {
              CREATE TABLE IF NOT EXISTS active_turns (session TEXT PRIMARY KEY, turn TEXT NOT NULL, native TEXT);
              CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, native TEXT NOT NULL, public TEXT NOT NULL,
                 PRIMARY KEY (session, native));
-             CREATE TABLE IF NOT EXISTS claude_turn_outcomes (session TEXT NOT NULL, native TEXT NOT NULL,
-                status TEXT NOT NULL, PRIMARY KEY (session, native));
              CREATE TABLE IF NOT EXISTS workspaces (session TEXT PRIMARY KEY, identity TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS operations (
                 principal TEXT NOT NULL, id TEXT NOT NULL, intent BLOB NOT NULL,
@@ -73,6 +71,7 @@ impl Store {
                 WHERE receipt IS NOT NULL;",
         ).map_err(|_| StartupError::State)?;
         migrate_sessions(&db).map_err(|_| StartupError::State)?;
+        migrate_turn_outcomes(&db).map_err(|_| StartupError::State)?;
 
         let operation_count = db
             .query_row(
@@ -204,18 +203,22 @@ impl Store {
     pub fn finalize_observed_turn(
         &self,
         session: &Id,
+        turn: &Id,
         native: &str,
         status: TurnStatus,
     ) -> rusqlite::Result<()> {
         let status = serde_json::to_string(&status).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let transaction = self.db.unchecked_transaction()?;
-        transaction.execute(
-            "INSERT OR REPLACE INTO claude_turn_outcomes VALUES (?1, ?2, ?3)",
-            params![session.as_str(), native, status],
+        let finalized = transaction.execute(
+            "DELETE FROM active_turns WHERE session=?1 AND turn=?2 AND native=?3",
+            params![session.as_str(), turn.as_str(), native],
         )?;
+        if finalized != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         transaction.execute(
-            "DELETE FROM active_turns WHERE session=?1",
-            [session.as_str()],
+            "INSERT INTO turn_outcomes VALUES (?1, ?2, ?3)",
+            params![session.as_str(), native, status],
         )?;
         transaction.commit()
     }
@@ -227,7 +230,7 @@ impl Store {
     ) -> rusqlite::Result<Option<TurnStatus>> {
         self.db
             .query_row(
-                "SELECT status FROM claude_turn_outcomes WHERE session=?1 AND native=?2",
+                "SELECT status FROM turn_outcomes WHERE session=?1 AND native=?2",
                 params![session.as_str(), native],
                 |row| row.get::<_, String>(0),
             )
@@ -405,6 +408,27 @@ fn migrate_sessions(db: &Connection) -> rusqlite::Result<()> {
     transaction.commit()
 }
 
+fn migrate_turn_outcomes(db: &Connection) -> rusqlite::Result<()> {
+    let transaction = db.unchecked_transaction()?;
+    let legacy = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='claude_turn_outcomes')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS turn_outcomes (session TEXT NOT NULL, native TEXT NOT NULL,
+            status TEXT NOT NULL, PRIMARY KEY (session, native));",
+    )?;
+    if legacy {
+        transaction.execute_batch(
+            "INSERT OR IGNORE INTO turn_outcomes (session, native, status)
+                SELECT session, native, status FROM claude_turn_outcomes;
+             DROP TABLE claude_turn_outcomes;",
+        )?;
+    }
+    transaction.commit()
+}
+
 pub(crate) fn intent(value: &serde_json::Value) -> Vec<u8> {
     Sha256::digest(value.to_string().as_bytes()).to_vec()
 }
@@ -499,6 +523,58 @@ mod tests {
         assert_eq!(
             store.native(&new_session).unwrap(),
             Some((claude, "shared-thread".into()))
+        );
+        drop(store);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_outcomes_survive_migration_and_mismatched_finalization_preserves_the_binding() {
+        let path = std::env::temp_dir().join(format!("omuvo-turn-outcomes-{}", Uuid::new_v4()));
+        let session = new_id();
+        let turn = new_id();
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .db
+                .execute_batch("ALTER TABLE turn_outcomes RENAME TO claude_turn_outcomes;")
+                .unwrap();
+            store
+                .db
+                .execute(
+                    "INSERT INTO claude_turn_outcomes VALUES (?1, ?2, ?3)",
+                    params![session.as_str(), "legacy-turn", r#""stopped""#],
+                )
+                .unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.observed_turn_status(&session, "legacy-turn").unwrap(),
+            Some(TurnStatus::Stopped)
+        );
+        store.reserve_turn(&session, &turn).unwrap();
+        store.bind_turn(&session, &turn, "native-turn").unwrap();
+        assert!(
+            store
+                .finalize_observed_turn(&session, &new_id(), "native-turn", TurnStatus::Stopped)
+                .is_err()
+        );
+        assert_eq!(
+            store.active_turn(&session).unwrap(),
+            Some((turn.as_str().to_owned(), Some("native-turn".into())))
+        );
+        assert_eq!(
+            store.observed_turn_status(&session, "native-turn").unwrap(),
+            None
+        );
+        store
+            .finalize_observed_turn(&session, &turn, "native-turn", TurnStatus::Stopped)
+            .unwrap();
+        assert_eq!(store.active_turn(&session).unwrap(), None);
+        assert_eq!(
+            store.observed_turn_status(&session, "native-turn").unwrap(),
+            Some(TurnStatus::Stopped)
         );
         drop(store);
         fs::remove_dir_all(path).unwrap();

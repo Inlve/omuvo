@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use omuvo_agent_core::TimelineUpdate;
+use omuvo_agent_core::{InteractionResolution, TimelineUpdate};
 use omuvo_protocol::{Id, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
@@ -192,14 +192,14 @@ async fn preserves_request_id_type_and_waits_for_native_resolution() {
         let Event::InteractionResolved {
             handle: resolved,
             session_id,
-            response_written,
+            resolution,
         } = events.recv().await.unwrap()
         else {
             panic!("expected native confirmation");
         };
         assert_eq!(resolved, handle);
         assert_eq!(session_id, "example");
-        assert!(response_written);
+        assert_eq!(resolution, InteractionResolution::Responded);
     }
 }
 
@@ -220,13 +220,10 @@ async fn withdrawn_native_request_cannot_confirm_an_unwritten_decision() {
         }),
     )
     .await;
-    let Event::InteractionResolved {
-        response_written, ..
-    } = events.recv().await.unwrap()
-    else {
+    let Event::InteractionResolved { resolution, .. } = events.recv().await.unwrap() else {
         panic!("expected native withdrawal")
     };
-    assert!(!response_written);
+    assert_eq!(resolution, InteractionResolution::Withdrawn);
     assert_eq!(
         transport
             .respond(&handle, InteractionResponse::Approve)
@@ -262,7 +259,7 @@ async fn duplicate_native_resolution_cannot_settle_a_reused_server_request_id() 
     send(&mut output, resolution(7)).await;
     assert!(
         matches!(events.recv().await.unwrap(), Event::InteractionResolved {
-        handle: resolved, response_written: true, ..
+        handle: resolved, resolution: InteractionResolution::Responded, ..
     } if resolved == handle)
     );
 
@@ -294,7 +291,7 @@ async fn duplicate_native_resolution_cannot_settle_a_reused_server_request_id() 
     send(&mut output, resolution(8)).await;
     assert!(
         matches!(events.recv().await.unwrap(), Event::InteractionResolved {
-        handle: resolved, response_written: true, ..
+        handle: resolved, resolution: InteractionResolution::Responded, ..
     } if resolved == next)
     );
     assert!(events.try_recv().is_err());

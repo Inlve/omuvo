@@ -59,6 +59,13 @@ Register each new adapter in the shared conformance suite. Verify these behavior
 3. Count only safely releasable sessions toward the idle limit. Release the least recently used first, based on effective use. Exclude preparation, active turns, running background work and unresolved writes.
 4. Confirm resource release through child exit for dedicated processes or session unload for shared services. Restore context from the same native session and verify that no prompt was dispatched twice.
 
+### Recovery checks
+
+- Restart the Runtime after a confirmed stop. Even when native history contains only the user message, the bound turn keeps its confirmed status and the next turn can proceed. Unconfirmed writes stay protected.
+- Exercise a consumed approval followed by a tool failure, a native withdrawal and a disconnect after sending a decision. Check the receipt, interaction closure and tool status independently against the evidence.
+- Abandon empty sessions or reject their first turns. Reclaim safe reservations so other Profiles can create sessions. Preserve active work and unresolved writes.
+- Exhaust release checks and deliver a late close notification. Only verified evidence from the current release attempt can restore write access.
+
 ## Acceptance
 
 - Render the same code in basic and enhanced hosts. Removing a provider must prevent a stale button from invoking it.

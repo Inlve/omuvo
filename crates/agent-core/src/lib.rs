@@ -117,6 +117,13 @@ pub enum InteractionResponse {
     Answers(BTreeMap<String, Vec<String>>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InteractionResolution {
+    Responded,
+    Withdrawn,
+    Unknown,
+}
+
 #[derive(Debug)]
 pub enum TimelineUpdate {
     Item(NativeItem),
@@ -169,6 +176,6 @@ pub enum Event {
     InteractionResolved {
         session_id: String,
         handle: InteractionHandle,
-        response_written: bool,
+        resolution: InteractionResolution,
     },
 }

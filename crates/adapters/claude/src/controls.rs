@@ -10,7 +10,8 @@ use std::{
 use std::{io::Write, path::Component};
 
 use omuvo_agent_core::{
-    Event, InteractionHandle, InteractionResponse, ItemKey, NativeItem, TurnIdentity,
+    Event, InteractionHandle, InteractionResolution, InteractionResponse, ItemKey, NativeItem,
+    TurnIdentity,
 };
 use omuvo_protocol::{ApprovalDecision, Id, Interaction, TextStatus, TimelineItem};
 use serde_json::{Value, json};
@@ -540,13 +541,20 @@ impl TurnControls {
             return Ok(());
         };
         let public_turn = turn.public_hint.clone().ok_or(Error::OutcomeUnknown)?;
-        let response_written = evidence
-            .zip(approval.decision.as_ref())
-            .is_some_and(|(is_error, decision)| decision.honored && is_error != decision.allowed);
-        let status = if response_written && evidence == Some(false) {
-            TextStatus::Completed
-        } else {
-            TextStatus::Failed
+        let resolution = match approval.decision {
+            Some(Decision {
+                honored: true,
+                allowed,
+            }) if evidence.is_some_and(|is_error| allowed || is_error) => {
+                InteractionResolution::Responded
+            }
+            Some(Decision { honored: true, .. }) => InteractionResolution::Unknown,
+            _ => InteractionResolution::Withdrawn,
+        };
+        let status = match (resolution, evidence) {
+            (InteractionResolution::Responded, Some(false)) => TextStatus::Completed,
+            (InteractionResolution::Unknown, _) => TextStatus::Unknown,
+            _ => TextStatus::Failed,
         };
         events
             .send(Event::Item {
@@ -560,7 +568,7 @@ impl TurnControls {
             .send(Event::InteractionResolved {
                 session_id: session.into(),
                 handle: approval.handle.clone(),
-                response_written,
+                resolution,
             })
             .await
             .map_err(|_| Error::Unavailable)

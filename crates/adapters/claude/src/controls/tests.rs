@@ -195,7 +195,7 @@ async fn approvals_settle_with_current_native_evidence() {
     assert!(matches!(
         receive.try_recv().unwrap(),
         Event::InteractionResolved {
-            response_written: false,
+            resolution: InteractionResolution::Withdrawn,
             ..
         }
     ));
@@ -242,10 +242,104 @@ async fn approvals_settle_with_current_native_evidence() {
         matches!(receive.try_recv().unwrap(), Event::Item { item: NativeItem { projection: TimelineItem::Tool { status: TextStatus::Completed, text: Some(ref label), .. }, .. }, .. } if label == "document.txt")
     );
     assert!(
-        matches!(receive.try_recv().unwrap(), Event::InteractionResolved { handle, response_written: true, .. } if handle == active)
+        matches!(receive.try_recv().unwrap(), Event::InteractionResolved {
+            handle, resolution: InteractionResolution::Responded, ..
+        } if handle == active)
     );
     drop(second);
     assert!(!snapshot.exists());
+}
+
+#[tokio::test]
+async fn approved_read_error_confirms_decision_but_fails_tool() {
+    let fixture = Fixture::new();
+    fs::write(fixture.workspace.join("document.txt"), "fixture body").unwrap();
+    let mut controls = TurnControls::new(fixture.controls.clone(), &fixture.workspace);
+    let turn = crate::turn_identity(Uuid::new_v4());
+    let (send, mut receive) = mpsc::channel(16);
+    let request = fixture.request("document.txt");
+    let handle = approval(&mut controls, &request, &turn, &send, &mut receive).await;
+    fixture
+        .controls
+        .respond(&handle, InteractionResponse::Approve)
+        .unwrap();
+    let answer = controls.next_answer().await;
+    let response = controls.decide(answer).unwrap();
+    assert_eq!(response["response"]["response"]["behavior"], "allow");
+
+    let evidence = json!({
+        "type": "user",
+        "session_id": "fixture-session",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_fixture", "is_error": true }] },
+    });
+    controls
+        .apply(&evidence, "fixture-session", &turn, &send)
+        .await
+        .unwrap();
+    assert!(matches!(
+        receive.try_recv().unwrap(),
+        Event::Item {
+            item: NativeItem {
+                projection: TimelineItem::Tool {
+                    status: TextStatus::Failed,
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        receive.try_recv().unwrap(),
+        Event::InteractionResolved {
+            handle: resolved,
+            resolution: InteractionResolution::Responded,
+            ..
+        } if resolved == handle
+    ));
+}
+
+#[tokio::test]
+async fn approved_read_without_native_evidence_settles_unknown() {
+    let fixture = Fixture::new();
+    fs::write(fixture.workspace.join("document.txt"), "fixture body").unwrap();
+    let mut controls = TurnControls::new(fixture.controls.clone(), &fixture.workspace);
+    let turn = crate::turn_identity(Uuid::new_v4());
+    let (send, mut receive) = mpsc::channel(16);
+    let request = fixture.request("document.txt");
+    let handle = approval(&mut controls, &request, &turn, &send, &mut receive).await;
+    fixture
+        .controls
+        .respond(&handle, InteractionResponse::Approve)
+        .unwrap();
+    let answer = controls.next_answer().await;
+    let response = controls.decide(answer).unwrap();
+    assert_eq!(response["response"]["response"]["behavior"], "allow");
+    controls
+        .settle("fixture-session", &turn, &send, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        receive.try_recv().unwrap(),
+        Event::Item {
+            item: NativeItem {
+                projection: TimelineItem::Tool {
+                    status: TextStatus::Unknown,
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        receive.try_recv().unwrap(),
+        Event::InteractionResolved {
+            handle: resolved,
+            resolution: InteractionResolution::Unknown,
+            ..
+        } if resolved == handle
+    ));
 }
 
 #[tokio::test]

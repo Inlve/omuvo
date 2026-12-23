@@ -5,10 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use omuvo_agent_core::{Event, ItemKey, NativeItem, TimelineUpdate, TurnIdentity};
+use omuvo_agent_core::{
+    Event, InteractionHandle, InteractionResolution, ItemKey, NativeItem, TimelineUpdate,
+    TurnIdentity,
+};
 use omuvo_protocol::{
-    Change, Message, OperationDetails, OperationStatus, SessionSummary, TextStatus, TimelineItem,
-    Turn, TurnStatus,
+    ApprovalDecision, Change, ClosureOutcome, ErrorReason, Interaction, Message, Method,
+    OperationDetails, OperationStatus, SessionSummary, TextStatus, TimelineItem, Turn, TurnStatus,
 };
 use serde_json::json;
 
@@ -115,7 +118,6 @@ impl Fixture {
             stop,
             dispatched,
             interrupt_target: None,
-            persist_outcome: false,
         });
         (turn, start_id, stop_id)
     }
@@ -444,6 +446,7 @@ async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies(
         history_turn("native-stopped", "Stopped partial reply"),
         history_turn("native-unobserved", "Unverified reply"),
         history_turn("native-failed", "Failed partial reply"),
+        { "id": "native-completed", "status": "completed", "items": [{ "id": "native-completed-reply", "type": "agentMessage", "text": "Complete native reply" }] },
     ]);
     let fixture_script = include_str!("../tests/fixtures/core-native.mjs")
         .replace(
@@ -460,6 +463,7 @@ async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies(
 
     let stopped = new_id();
     let failed = new_id();
+    let completed = new_id();
     let session = {
         let store = Store::open(&state_path).unwrap();
         let profile = omuvo_codex_adapter::default_profile().id;
@@ -467,11 +471,12 @@ async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies(
         for (native, turn, status) in [
             ("native-stopped", &stopped, TurnStatus::Stopped),
             ("native-failed", &failed, TurnStatus::Failed),
+            ("native-completed", &completed, TurnStatus::Stopped),
         ] {
             store.reserve_turn(&session, turn).unwrap();
             store.bind_turn(&session, turn, native).unwrap();
             store
-                .finalize_observed_turn(&session, native, status)
+                .finalize_observed_turn(&session, turn, native, status)
                 .unwrap();
         }
         session
@@ -483,7 +488,7 @@ async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies(
     let state = runtime.state();
     let snapshot = &state.sessions[&session].snapshot;
     assert!(
-        matches!(snapshot.turn.as_ref(), Some(turn) if turn.turn_id == failed && turn.status == TurnStatus::Failed)
+        matches!(snapshot.turn.as_ref(), Some(turn) if turn.turn_id == completed && turn.status == TurnStatus::Completed)
     );
     let replies = snapshot
         .timeline
@@ -514,6 +519,141 @@ async fn reopened_history_applies_observed_terminal_outcomes_to_partial_replies(
         replies[2],
         (&failed, "Failed partial reply", TextStatus::Failed)
     );
+    assert_eq!(
+        replies[3],
+        (&completed, "Complete native reply", TextStatus::Completed)
+    );
+}
+
+#[tokio::test]
+async fn native_interaction_evidence_settles_the_matching_receipt() {
+    for (resolution, status, outcome) in [
+        (
+            InteractionResolution::Responded,
+            OperationStatus::Succeeded,
+            ClosureOutcome::Responded,
+        ),
+        (
+            InteractionResolution::Withdrawn,
+            OperationStatus::Failed,
+            ClosureOutcome::Withdrawn,
+        ),
+        (
+            InteractionResolution::Unknown,
+            OperationStatus::OutcomeUnknown,
+            ClosureOutcome::Unknown,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let profile = new_id();
+        let session = fixture.session(&profile);
+        let (turn, _, _) = fixture.reserve(&session, true, false);
+        let native_turn = identity("current", Some(turn.clone()));
+        fixture.send(&profile, started(native_turn.clone())).await;
+        let handle = InteractionHandle::new("fixture-approval".into());
+        fixture
+            .send(
+                &profile,
+                Event::InteractionRequested {
+                    session_id: "shared-native-session".into(),
+                    turn: native_turn,
+                    handle: handle.clone(),
+                    projection: Interaction::Approval {
+                        interaction_id: new_id(),
+                        turn_id: turn.clone(),
+                        title: "Read workspace file".into(),
+                        reason: None,
+                        expires_at: None,
+                        allowed_decisions: vec![ApprovalDecision::AcceptOnce],
+                    },
+                },
+            )
+            .await;
+        let operation_id = new_id();
+        let interaction_id = {
+            let mut state = fixture.runtime.state();
+            let interaction_id = state.sessions[&session]
+                .interactions
+                .keys()
+                .next()
+                .unwrap()
+                .clone();
+            let mut receipt = state
+                .store
+                .accept(
+                    "test",
+                    operation_id.clone(),
+                    b"approval",
+                    OperationDetails {
+                        session_id: session.clone(),
+                        turn_id: Some(turn),
+                        interaction_id: Some(interaction_id.clone()),
+                    },
+                )
+                .unwrap();
+            receipt.status = OperationStatus::InProgress;
+            state.store.update("test", &receipt).unwrap();
+            state
+                .sessions
+                .get_mut(&session)
+                .unwrap()
+                .interactions
+                .get_mut(&interaction_id)
+                .unwrap()
+                .dispatching = Some(Operation {
+                principal: "test".into(),
+                receipt,
+            });
+            interaction_id
+        };
+        let (connection, mut events) = fixture.runtime.connect("test", Access::Control).unwrap();
+        {
+            let mut state = fixture.runtime.state();
+            state.peers.get_mut(&connection.id).unwrap().methods = Some(vec![Method::OperationGet]);
+            state
+                .subscribe(&connection.id, new_id(), &session, None)
+                .unwrap();
+        }
+        assert!(matches!(events.try_recv().unwrap(), Message::Response(_)));
+        fixture
+            .send(
+                &profile,
+                Event::InteractionResolved {
+                    session_id: "shared-native-session".into(),
+                    handle,
+                    resolution,
+                },
+            )
+            .await;
+        let Message::Event(event) = events.try_recv().unwrap() else {
+            panic!("expected interaction closure");
+        };
+        assert!(matches!(
+            event.data.changes.as_slice(),
+            [Change::InteractionClosed {
+                interaction_id: closed,
+                outcome: actual,
+                operation_id: Some(operation),
+            }] if closed == &interaction_id && *actual == outcome && operation == &operation_id
+        ));
+        let state = fixture.runtime.state();
+        assert!(state.sessions[&session].snapshot.interactions.is_empty());
+        let receipt = state
+            .store
+            .get("test", &operation_id)
+            .unwrap()
+            .unwrap()
+            .receipt;
+        assert_eq!(receipt.status, status);
+        assert_eq!(
+            receipt
+                .error
+                .and_then(|error| error.details)
+                .map(|details| details.reason),
+            (resolution == InteractionResolution::Withdrawn)
+                .then_some(ErrorReason::InteractionClosed),
+        );
+    }
 }
 
 #[tokio::test]
@@ -544,6 +684,78 @@ async fn release_notification_never_settles_a_newer_resource_probe() {
         .runtime
         .apply_release_outcome(&session, &current, true);
     assert!(!fixture.runtime.state().sessions[&session].loaded);
+}
+
+#[tokio::test]
+async fn late_release_after_probe_budget_reopens_confirmation() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let id = fixture.session(&profile);
+    let release = new_id();
+    {
+        let mut state = fixture.runtime.state();
+        let session = state.sessions.get_mut(&id).unwrap();
+        session.loaded = true;
+        session.lease_releasing = true;
+        session.lease_release_id = Some(release.clone());
+        session.lease_checks = 6;
+        session.last_write = Some(Instant::now() - Duration::from_secs(3));
+    }
+    fixture.runtime.reap_leases();
+    assert!(!fixture.runtime.state().sessions[&id].lease_checking);
+
+    fixture
+        .send(
+            &profile,
+            Event::Released {
+                session_id: "shared-native-session".into(),
+            },
+        )
+        .await;
+    assert!(fixture.runtime.state().sessions[&id].lease_releasing);
+    fixture.runtime.reap_leases();
+    assert!(fixture.runtime.state().sessions[&id].lease_checking);
+    fixture.runtime.apply_release_outcome(&id, &release, true);
+    assert!(!fixture.runtime.state().sessions[&id].loaded);
+}
+
+#[tokio::test]
+async fn fresh_expiry_cannot_race_a_new_subscription() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let id = fixture.session(&profile);
+    let (peer, _events) = fixture.runtime.connect("test", Access::Control).unwrap();
+    {
+        let mut state = fixture.runtime.state();
+        let session = state.sessions.get_mut(&id).unwrap();
+        session.loaded = true;
+        session.fresh = true;
+        session.last_write = Some(Instant::now() - Duration::from_secs(61));
+        state.subscribe(&peer.id, new_id(), &id, None).unwrap();
+    }
+    fixture.runtime.reap_leases();
+    assert!(!fixture.runtime.state().sessions[&id].lease_releasing);
+    drop(peer);
+
+    fixture.runtime.reap_leases();
+    let (peer, _events) = fixture.runtime.connect("test", Access::Control).unwrap();
+    let release = {
+        let mut state = fixture.runtime.state();
+        assert_eq!(
+            state
+                .subscribe(&peer.id, new_id(), &id, None)
+                .unwrap_err()
+                .details
+                .unwrap()
+                .reason,
+            ErrorReason::SessionBusy
+        );
+        state.sessions[&id].lease_release_id.clone().unwrap()
+    };
+    fixture.runtime.apply_release_outcome(&id, &release, false);
+    assert!(fixture.runtime.state().sessions[&id].fresh);
+    fixture.runtime.apply_release_outcome(&id, &release, true);
+    assert!(!fixture.runtime.state().sessions.contains_key(&id));
 }
 
 #[tokio::test]
