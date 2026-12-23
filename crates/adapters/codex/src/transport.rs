@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
-use omuvo_agent_core::{Event, InteractionHandle, TimelineUpdate, TurnIdentity};
+use omuvo_agent_core::{
+    Event, InteractionHandle, InteractionResolution, TimelineUpdate, TurnIdentity,
+};
 use omuvo_protocol::{ApprovalDecision, Id, Interaction, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
@@ -629,12 +631,15 @@ async fn receive(
                 if pending.thread_id != thread_id {
                     return Err(());
                 }
-                let response_written = pending.decision_written;
                 events
                     .try_send(Event::InteractionResolved {
                         handle: pending.handle,
                         session_id: thread_id.to_owned(),
-                        response_written,
+                        resolution: if pending.decision_written {
+                            InteractionResolution::Responded
+                        } else {
+                            InteractionResolution::Withdrawn
+                        },
                     })
                     .map_err(|_| ())?;
             }

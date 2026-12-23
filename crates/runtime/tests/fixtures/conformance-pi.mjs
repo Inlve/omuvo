@@ -84,7 +84,8 @@ for await (const line of lines) {
       const index = entries.findIndex((entry) => entry.id === command.since);
       assert.ok(!command.since || index >= 0);
       reply(command, { entries: entries.slice(index + 1), leafId: entries.at(-1)?.id ?? null });
-      if (active && entries.at(-1)?.message.role === 'user') void finish();
+      if (active && prompt !== 'conformance stop' && entries.at(-1)?.message.role === 'user')
+        void finish();
       break;
     }
     case 'prompt': {
@@ -97,6 +98,12 @@ for await (const line of lines) {
       emit({ type: 'message_end', message });
       break;
     }
+    case 'abort':
+      assert.equal(active, true);
+      active = false;
+      reply(command, {});
+      emit({ type: 'agent_settled', aborted: true });
+      break;
     default:
       assert.fail(`unsupported command ${command.type}`);
   }

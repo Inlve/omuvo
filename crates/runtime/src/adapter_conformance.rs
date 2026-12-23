@@ -57,7 +57,7 @@ impl Peer {
             "Protocol.hello",
             json!({
                 "supportedVersions": ["1"],
-                "requestedCapabilities": ["Session.create", "Session.subscribe", "Turn.start", "Operation.get"]
+                "requestedCapabilities": ["Agent.profiles", "Session.create", "Session.subscribe", "Turn.start", "Turn.stop", "Operation.get"]
             }),
             None,
         )
@@ -326,6 +326,75 @@ async fn expect_completed(runtime: &Runtime, session: &Id, turn: &Id) {
     .await;
 }
 
+async fn check_pi_stop_recovery(executable: &Path, directory: &Path) {
+    let workspace = directory.join("project");
+    let state_directory = directory.join("stop-recovery-state");
+    let open = || {
+        Runtime::open_configured_agents(
+            AgentExecutables {
+                pi: Some(executable),
+                ..AgentExecutables::default()
+            },
+            &workspace,
+            &state_directory,
+        )
+    };
+    let runtime = open().await.unwrap();
+    let mut peer = Peer::connect(&runtime).await;
+    let create = new_id();
+    peer.call(
+        "Session.create",
+        json!({ "profileId": "pi" }),
+        Some(&create),
+    )
+    .await;
+    let session = peer.succeeded(&create).await.details.unwrap().session_id;
+    peer.subscribe(json!({ "sessionId": session })).await;
+    let turn = start(&runtime, &mut peer, &session, "conformance stop").await;
+    let stop = new_id();
+    peer.call(
+        "Turn.stop",
+        json!({ "sessionId": session, "turnId": turn }),
+        Some(&stop),
+    )
+    .await;
+    peer.succeeded(&stop).await;
+
+    let native = runtime.state().sessions[&session].native.clone();
+    let Ok(history) = runtime.agent("pi").unwrap().backend.read(&native).await else {
+        panic!("could not read Pi history after stop");
+    };
+    let native_turn = history.turns.last().unwrap();
+    assert_eq!(native_turn.status, TurnStatus::Unknown);
+    assert_ne!(native_turn.identity.native_id, turn.as_str());
+
+    drop(peer);
+    drop(runtime);
+    let runtime = timeout(DEADLINE, async {
+        loop {
+            match open().await {
+                Err(crate::StartupError::StateInUse) => sleep(Duration::from_millis(10)).await,
+                result => break result.unwrap(),
+            }
+        }
+    })
+    .await
+    .expect("Runtime restart deadline");
+    let mut peer = Peer::connect(&runtime).await;
+    let reopened = peer.subscribe(json!({ "sessionId": session })).await;
+    let SubscriptionView::Snapshot { snapshot, .. } = reopened.view else {
+        panic!("expected reconstructed snapshot");
+    };
+    assert!(
+        matches!(snapshot.turn, Some(current) if current.turn_id == turn && current.status == TurnStatus::Stopped)
+    );
+    peer.succeeded(&stop).await;
+    let next = start(&runtime, &mut peer, &session, "continue after stop").await;
+    expect_completed(&runtime, &session, &next).await;
+    assert_ne!(next, turn);
+    assert_eq!(runtime.state().sessions[&session].native, native);
+}
+
 #[tokio::test]
 async fn adapter_conformance() {
     let directory = Directory::create();
@@ -420,4 +489,77 @@ async fn run_isolated() {
     for case in cases {
         case.check(&runtime).await;
     }
+    check_empty_session_reclamation(&runtime).await;
+    check_pi_stop_recovery(&pi, directory).await;
+}
+
+async fn check_empty_session_reclamation(runtime: &Runtime) {
+    let mut peer = Peer::connect(runtime).await;
+    let mut abandoned = Vec::new();
+    for index in 0..16 {
+        let operation = new_id();
+        peer.call(
+            "Session.create",
+            json!({ "profileId": "claude" }),
+            Some(&operation),
+        )
+        .await;
+        let id = peer.succeeded(&operation).await.details.unwrap().session_id;
+        if index == 0 {
+            let revision = runtime.state().sessions[&id].snapshot.revision.clone();
+            let operation = new_id();
+            peer.call(
+                "Turn.start",
+                json!({ "sessionId": id, "expectedRevision": revision, "text": "reject" }),
+                Some(&operation),
+            )
+            .await;
+            until(|| {
+                runtime.state().sessions[&id]
+                    .snapshot
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Failed)
+            })
+            .await;
+        }
+        abandoned.push(id);
+    }
+    let blocked = peer
+        .request(
+            "Session.create",
+            json!({ "profileId": "pi" }),
+            Some(&new_id()),
+        )
+        .await;
+    assert!(
+        matches!(blocked, Response::Error(reply) if reply.error.code == omuvo_protocol::ErrorCode::ResourceExhausted)
+    );
+    let native = {
+        let mut state = runtime.state();
+        for id in &abandoned {
+            state.sessions.get_mut(id).unwrap().last_write =
+                Some(Instant::now() - Duration::from_secs(61));
+        }
+        state.sessions[&abandoned[0]].native.clone()
+    };
+    runtime.reap_leases();
+    until(|| {
+        let state = runtime.state();
+        abandoned.iter().all(|id| !state.sessions.contains_key(id))
+    })
+    .await;
+    assert!(matches!(
+        runtime.agent("claude").unwrap().backend.read(&native).await,
+        Err(crate::agents::Error::Failed(error))
+        if error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::SessionMissing)
+    ));
+    let operation = new_id();
+    peer.call(
+        "Session.create",
+        json!({ "profileId": "pi" }),
+        Some(&operation),
+    )
+    .await;
+    peer.succeeded(&operation).await;
 }

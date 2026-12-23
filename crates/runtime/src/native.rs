@@ -4,8 +4,8 @@ use std::{
 };
 
 use omuvo_agent_core::{
-    Action, Event, InteractionHandle, InteractionResponse, NativeHistory, NativeItem,
-    NativeSession, Profile, TimelineUpdate, TurnIdentity,
+    Action, Event, InteractionHandle, InteractionResolution, InteractionResponse, NativeHistory,
+    NativeItem, NativeSession, Profile, TimelineUpdate, TurnIdentity,
 };
 use omuvo_protocol::{
     Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
@@ -363,10 +363,10 @@ impl Runtime {
             Event::InteractionResolved {
                 session_id,
                 handle,
-                response_written,
+                resolution,
             } => {
                 if let Some(session) = self.session_id(profile, &session_id) {
-                    self.resolve_interaction(&session, &handle, response_written);
+                    self.resolve_interaction(&session, &handle, resolution);
                 }
             }
         }
@@ -377,9 +377,9 @@ impl Runtime {
         if let Some(session) = state
             .sessions
             .get_mut(session_id)
-            .filter(|session| session.lease_releasing && !session.lease_checking)
+            .filter(|session| session.lease_releasing)
         {
-            session.last_write = None;
+            session.retry_release_check();
         }
     }
 
@@ -512,7 +512,7 @@ impl Runtime {
         &self,
         session_id: &Id,
         native: &InteractionHandle,
-        response_written: bool,
+        resolution: InteractionResolution,
     ) {
         let mut state = self.state();
         let Some(session) = state.sessions.get_mut(session_id) else {
@@ -534,14 +534,23 @@ impl Runtime {
             .interactions
             .retain(|interaction| interaction_id(interaction) != &id);
         let (recipient, operation_id, outcome) = if let Some(mut operation) = pending.dispatching {
-            let outcome = if response_written {
-                operation.receipt.status = OperationStatus::Succeeded;
-                ClosureOutcome::Responded
-            } else {
-                operation.receipt.status = OperationStatus::Failed;
-                operation.receipt.error = Some(reason(ErrorReason::InteractionClosed));
-                ClosureOutcome::Withdrawn
+            let (status, error, outcome) = match resolution {
+                InteractionResolution::Responded => {
+                    (OperationStatus::Succeeded, None, ClosureOutcome::Responded)
+                }
+                InteractionResolution::Withdrawn => (
+                    OperationStatus::Failed,
+                    Some(reason(ErrorReason::InteractionClosed)),
+                    ClosureOutcome::Withdrawn,
+                ),
+                InteractionResolution::Unknown => (
+                    OperationStatus::OutcomeUnknown,
+                    None,
+                    ClosureOutcome::Unknown,
+                ),
             };
+            operation.receipt.status = status;
+            operation.receipt.error = error;
             let _ = state.store.update(&operation.principal, &operation.receipt);
             (
                 Some(operation.principal),
@@ -580,7 +589,7 @@ impl Runtime {
                 .iter()
                 .filter_map(|(id, session)| {
                     (session.loaded
-                        && !session.fresh
+                        && (!session.fresh || !state.has_subscriber(id))
                         && session.active.is_none()
                         && !session.lease_releasing
                         && !session.preparing
@@ -589,18 +598,29 @@ impl Runtime {
                             .turn
                             .as_ref()
                             .is_some_and(|turn| turn.status == TurnStatus::Unknown))
-                    .then_some(session.last_write.map(|last| (last, id.clone())))
+                    .then_some(
+                        session
+                            .last_write
+                            .map(|last| (last, id.clone(), session.fresh)),
+                    )
                     .flatten()
                 })
                 .collect();
-            idle.sort_unstable_by_key(|(last, _)| *last);
-            let excess = idle.len().saturating_sub(MAX_IDLE_LEASES);
+            idle.sort_unstable_by_key(|(last, _, _)| *last);
+            let mut excess = idle
+                .iter()
+                .filter(|(_, _, fresh)| !fresh)
+                .count()
+                .saturating_sub(MAX_IDLE_LEASES);
             let mut releases = idle
                 .into_iter()
-                .enumerate()
-                .filter_map(|(index, (last, id))| {
-                    if index >= excess && last.elapsed() < LEASE_IDLE {
+                .filter_map(|(last, id, fresh)| {
+                    let over_budget = !fresh && excess > 0;
+                    if !over_budget && last.elapsed() < LEASE_IDLE {
                         return None;
+                    }
+                    if over_budget {
+                        excess -= 1;
                     }
                     let session = state.sessions.get_mut(&id)?;
                     let release = new_id();
@@ -618,13 +638,7 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>();
             releases.extend(state.sessions.iter_mut().filter_map(|(id, session)| {
-                if !session.lease_releasing
-                    || session.lease_checking
-                    || session.lease_checks >= MAX_LEASE_CHECKS
-                    || session
-                        .last_write
-                        .is_some_and(|last| last.elapsed() < LEASE_RECHECK)
-                {
+                if !session.can_check_release() {
                     return None;
                 }
                 let release = session.lease_release_id.clone()?;
@@ -644,6 +658,7 @@ impl Runtime {
             let runtime = self.clone();
             tokio::spawn(async move {
                 let Some(agent) = runtime.agent(profile.as_str()) else {
+                    runtime.apply_release_outcome(&id, &release, false);
                     return;
                 };
                 let released = agent.backend.released(&native, unsubscribe).await;
@@ -660,11 +675,32 @@ impl Runtime {
             .filter(|session| session.lease_release_id.as_ref() == Some(release))
         {
             if released {
+                if session.fresh {
+                    state.sessions.remove(id);
+                    return;
+                }
                 finish_release(session);
             }
             session.lease_checking = false;
             session.last_write = Some(Instant::now());
         }
+    }
+}
+
+impl Session {
+    pub(crate) fn retry_release_check(&mut self) {
+        if self.lease_releasing && self.lease_checks == MAX_LEASE_CHECKS {
+            self.lease_checks -= 1;
+        }
+    }
+
+    fn can_check_release(&self) -> bool {
+        self.lease_releasing
+            && !self.lease_checking
+            && self.lease_checks < MAX_LEASE_CHECKS
+            && self
+                .last_write
+                .is_none_or(|last| last.elapsed() >= LEASE_RECHECK)
     }
 }
 
@@ -768,9 +804,13 @@ fn populate_history(
                     .filter(|hint| Some(hint.as_str()) == active_public_turn)
             })
             .unwrap_or_else(|| derived_id(session_id, "turn", native));
-        let observed = store
-            .observed_turn_status(session_id, native)
-            .map_err(storage_error)?;
+        let observed = if is_terminal(turn.status) {
+            None
+        } else {
+            store
+                .observed_turn_status(session_id, native)
+                .map_err(storage_error)?
+        };
         let status = observed.unwrap_or(turn.status);
         session.snapshot.turn = Some(Turn {
             turn_id: public.clone(),

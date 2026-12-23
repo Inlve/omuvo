@@ -112,8 +112,15 @@ impl Runtime {
                 if !session.loaded {
                     self.require_action(profile_id, Action::ResumeSession)?;
                 }
+                if session.lease_releasing {
+                    state
+                        .sessions
+                        .get_mut(&params.session_id)
+                        .expect("selected session exists")
+                        .retry_release_check();
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
                 if session.active.is_some()
-                    || session.lease_releasing
                     || session.preparing
                     || session
                         .snapshot
@@ -249,7 +256,6 @@ impl Runtime {
                     stop: None,
                     dispatched: false,
                     interrupt_target: None,
-                    persist_outcome: false,
                 });
                 session.generation += 1;
                 let changed = session.set_turn(Turn {
@@ -604,10 +610,6 @@ impl Runtime {
         session.fresh = false;
         let active = session.active.as_mut().expect("active turn exists");
         active.native = Some(native.into());
-        active.persist_outcome = turn
-            .public_hint
-            .as_ref()
-            .is_some_and(|hint| hint.as_str() == native);
         active.start = start;
         if let Some((status, updates)) = terminal {
             self.finish_confirmed_turn(&mut state, session_id, status, updates);
@@ -793,11 +795,11 @@ impl Runtime {
         let status = if status == TurnStatus::Unknown {
             status
         } else {
-            let finalized = match (turn.persist_outcome, turn.native.as_deref()) {
-                (true, Some(native)) => state
+            let finalized = match turn.native.as_deref() {
+                Some(native) => state
                     .store
-                    .finalize_observed_turn(session_id, native, status),
-                _ => state.store.release_turn(session_id),
+                    .finalize_observed_turn(session_id, &turn.id, native, status),
+                None => state.store.release_turn(session_id),
             };
             if finalized.is_ok() {
                 status

@@ -420,7 +420,9 @@ impl PiAdapter {
             if let Some(shutdown) = process.shutdown.take() {
                 let _ = shutdown.send(());
             }
-            process.closed.clone()
+            let closed = process.closed.clone();
+            state.reserved.remove(&session);
+            closed
         };
         Ok(closed.wait_for(|reaped| *reaped).await.is_ok())
     }

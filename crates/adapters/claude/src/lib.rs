@@ -412,6 +412,7 @@ impl ClaudeAdapter {
         let mut closed = {
             let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
             let Some(process) = state.processes.get_mut(&session) else {
+                state.reserved.remove(&session);
                 return Ok(true);
             };
             if process.active.is_some() {
@@ -420,7 +421,9 @@ impl ClaudeAdapter {
             if let Some(shutdown) = process.shutdown.take() {
                 let _ = shutdown.send(());
             }
-            process.closed.clone()
+            let closed = process.closed.clone();
+            state.reserved.remove(&session);
+            closed
         };
         Ok(closed.wait_for(|reaped| *reaped).await.is_ok())
     }

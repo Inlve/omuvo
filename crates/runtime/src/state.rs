@@ -77,7 +77,6 @@ pub(crate) struct ActiveTurn {
     pub stop: Option<Operation>,
     pub dispatched: bool,
     pub interrupt_target: Option<String>,
-    pub persist_outcome: bool,
 }
 
 impl ActiveTurn {
@@ -187,16 +186,19 @@ impl State {
                     && !session.lease_releasing
                     && !session.fresh
                     && session.active.is_none()
-                    && !self
-                        .peers
-                        .values()
-                        .any(|peer| peer.subscriptions.values().any(|target| target == *id))
+                    && !self.has_subscriber(id)
             })
             .min_by_key(|(_, session)| session.last_access)
             .map(|(id, _)| id.clone());
         let victim = victim.ok_or_else(|| public_error(ErrorCode::ResourceExhausted))?;
         self.sessions.remove(&victim);
         Ok(())
+    }
+
+    pub(super) fn has_subscriber(&self, session: &Id) -> bool {
+        self.peers
+            .values()
+            .any(|peer| peer.subscriptions.values().any(|target| target == session))
     }
 
     pub fn unsubscribe(&mut self, peer: &ConnectionID, subscription: &Id) {
@@ -226,6 +228,9 @@ impl State {
             .sessions
             .get(session_id)
             .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        if session.fresh && session.lease_releasing {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
         let subscription = new_id();
         let mut sequence = session.seq;
         let mut reset = None;
