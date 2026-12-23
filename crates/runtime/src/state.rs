@@ -3,10 +3,10 @@ use std::collections::{HashMap, VecDeque};
 use hmac::{Hmac, Mac};
 use omuvo_protocol::{
     ActivityAttention, ActivityEvent, ActivityEventName, Change, ChangeData, Earlier, ErrorCode,
-    ErrorReason, Event, EventKind, EventName, Id, Interaction, Message, Method, OperationReceipt,
-    ResetReason, Response, ResponseKind, ResponseResult, Sequence, SessionActivity,
-    SessionSnapshot, SessionSubscribeResult, SessionSummary, SubscriptionView, SuccessResponse,
-    Timeline, TimelineItem, Turn, TurnStatus, WireError,
+    ErrorReason, Event, EventKind, EventName, Id, Interaction, Message, Method, ModelOption,
+    OperationReceipt, ResetReason, Response, ResponseKind, ResponseResult, Sequence,
+    SessionActivity, SessionSnapshot, SessionSubscribeResult, SessionSummary, SubscriptionView,
+    SuccessResponse, Timeline, TimelineItem, Turn, TurnStatus, WireError,
 };
 use sha2::Sha256;
 use tokio::sync::mpsc;
@@ -27,6 +27,7 @@ pub(crate) struct Peer {
     pub principal: String,
     pub access: Access,
     pub methods: Option<Vec<Method>>,
+    pub inspected_profiles: HashMap<Id, (u64, Vec<ModelOption>)>,
     pub reports_profile_status: bool,
     pub activity: Option<HashMap<Id, SessionActivity>>,
     pub tx: mpsc::Sender<Message>,
@@ -171,6 +172,7 @@ impl State {
                 principal: principal.to_owned(),
                 access,
                 methods: None,
+                inspected_profiles: HashMap::new(),
                 reports_profile_status: false,
                 activity: None,
                 tx,

@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md)
 
+`Agent.inspect` 返回有界的 Profile 能力和模型目录。解码器拒绝重复或无效的选项，以及没有指定模型的推理强度参数。目录访问与模型选择由运行层授权。详见[原生能力查询契约](../../packages/contracts/v1/sessions.md#原生能力查询)。
+
 `Turn.startImage` 是协商后可用的写方法。两侧解码器检查正文的 UTF-8 字节上限以及规范、有界的 base64 编码。运行层在派发前核验 PNG 头和尺寸。详见[图片契约](../../packages/contracts/v1/sessions.md#图片轮次)。
 
 此 crate 定义跨语言传输所需的 Rust 协议类型和公共规则。服务行为以 [v1 公共契约](../../packages/contracts/v1/core.md)为准。

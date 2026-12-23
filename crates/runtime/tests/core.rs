@@ -115,6 +115,138 @@ async fn connected(
     (connection, events)
 }
 
+#[tokio::test]
+async fn model_override_requires_inspection_and_rechecks_the_native_catalog() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.0.join("model-catalog"), []).unwrap();
+    let runtime = sandbox.runtime().await;
+    let (mut client, mut events) = runtime.connect("principal", Access::Control).unwrap();
+    ok(call(&mut client, &mut events, "hello", "Protocol.hello", json!({
+        "supportedVersions": ["1"],
+        "requestedCapabilities": ["Agent.inspect", "Operation.get", "Session.list", "Session.subscribe", "Turn.start", "Turn.startImage"],
+    }), None).await);
+    assert_eq!(sandbox.count("model/list"), 0);
+    let ResponseResult::SessionList(list) = ok(call(
+        &mut client,
+        &mut events,
+        "list",
+        "Session.list",
+        json!({}),
+        None,
+    )
+    .await) else {
+        panic!("expected session list")
+    };
+    let session = list.sessions[0].session_id.as_str();
+    let ResponseResult::Subscribe(view) = ok(call(
+        &mut client,
+        &mut events,
+        "sub",
+        "Session.subscribe",
+        json!({"sessionId":session}),
+        None,
+    )
+    .await) else {
+        panic!("expected subscription")
+    };
+    let SubscriptionView::Snapshot { snapshot, .. } = view.view else {
+        panic!("expected snapshot")
+    };
+    let params = json!({
+        "sessionId": session, "expectedRevision": snapshot.revision, "text": "test",
+        "model": "fixture-model", "effort": "high"
+    });
+    let (mut legacy, mut legacy_events) = connected(&runtime, "legacy", Access::Control).await;
+    assert!(matches!(call(
+        &mut legacy, &mut legacy_events, "legacy-turn", "Turn.start", params.clone(), Some("legacy-op")
+    ).await, Response::Error(error) if error.error.code == ErrorCode::UnsupportedMethod));
+    assert!(matches!(call(
+        &mut client, &mut events, "unchecked", "Turn.start", params.clone(), Some("unchecked-op")
+    ).await, Response::Error(error) if error.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::AgentCapabilityUnavailable)));
+    assert_eq!(sandbox.count("model/list"), 0);
+    let ResponseResult::AgentInspect(catalog) = ok(call(
+        &mut client,
+        &mut events,
+        "inspect",
+        "Agent.inspect",
+        json!({"profileId":"codex"}),
+        None,
+    )
+    .await) else {
+        panic!("expected inspection")
+    };
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(
+        catalog.models[0]
+            .efforts
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>(),
+        ["low", "high"]
+    );
+    assert!(!catalog.models[0].image);
+    assert_eq!(sandbox.count("thread/resume"), 0);
+    assert_eq!(sandbox.count("model/list"), 1);
+    fs::write(sandbox.0.join("stale-catalog"), []).unwrap();
+    ok(call(
+        &mut client,
+        &mut events,
+        "stale",
+        "Turn.start",
+        params.clone(),
+        Some("stale-op"),
+    )
+    .await);
+    let revision = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Event(event) = events.recv().await.unwrap()
+                && let Some(revision) =
+                    event
+                        .data
+                        .changes
+                        .into_iter()
+                        .find_map(|change| match change {
+                            Change::TurnSet { turn, revision }
+                                if turn.status == TurnStatus::Failed =>
+                            {
+                                Some(revision)
+                            }
+                            _ => None,
+                        })
+            {
+                break revision;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(sandbox.count("model/list"), 2);
+    assert_eq!(sandbox.count("turn/start"), 0);
+    fs::remove_file(sandbox.0.join("stale-catalog")).unwrap();
+    let mut params = params;
+    params["expectedRevision"] = json!(revision);
+    ok(call(
+        &mut client,
+        &mut events,
+        "allowed",
+        "Turn.start",
+        params,
+        Some("allowed-op"),
+    )
+    .await);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Event(event) = events.recv().await.unwrap()
+                && event.data.changes.iter().any(|change| matches!(change, Change::TurnSet { turn, .. } if turn.status == TurnStatus::Completed))
+            {
+                break;
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(sandbox.count("model/list"), 3);
+    assert_eq!(sandbox.count("turn/start"), 1);
+}
+
 fn ok(reply: Response) -> ResponseResult {
     match reply {
         Response::Success(response) => response.result,

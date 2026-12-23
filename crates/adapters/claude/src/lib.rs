@@ -13,11 +13,12 @@ use std::{
 };
 
 use omuvo_agent_core::{
-    Action, Event, InteractionHandle, InteractionResponse, NativeError as Error, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES,
-    SESSION_MAX_RESERVED, SESSION_MAX_TURNS_PER_PROCESS, StartOutcome, TurnIdentity, TurnTimeouts,
+    Action, AdapterCapabilities, Event, InteractionHandle, InteractionResponse,
+    NativeError as Error, NativeHistory, NativeSession, NativeSessionPage, Profile,
+    SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED, SESSION_MAX_TURNS_PER_PROCESS,
+    StartOutcome, TurnIdentity, TurnTimeouts,
 };
-use omuvo_protocol::{Earlier, Id, TurnStatus};
+use omuvo_protocol::{Earlier, Id, ToolPolicy, TurnStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
@@ -39,6 +40,16 @@ pub fn default_profile() -> Profile {
 
 #[derive(Clone)]
 pub struct ClaudeAdapter(Arc<Inner>);
+
+impl AdapterCapabilities for ClaudeAdapter {
+    fn tool_policy(&self) -> ToolPolicy {
+        if self.0.controls.is_some() {
+            ToolPolicy::AskRead
+        } else {
+            ToolPolicy::Disabled
+        }
+    }
+}
 
 struct Inner {
     executable: PathBuf,

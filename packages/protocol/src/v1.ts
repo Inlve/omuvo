@@ -2,6 +2,10 @@ import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
 import schema from '../schema/v1.json' with { type: 'json' };
 import {
+  MAX_AGENT_COMMANDS,
+  MAX_AGENT_EFFORTS,
+  MAX_AGENT_MODELS,
+  MAX_AGENT_OPTION_BYTES,
   MAX_CONTROL_DEPTH,
   MAX_CONTROL_MESSAGE_BYTES,
   MAX_HISTORY_PAGE_BYTES,
@@ -13,6 +17,10 @@ import type { Capability, Message, ProfileStatus, SessionActivity } from './v1.g
 
 export {
   AGENT_PROFILE_STATUS_CAPABILITY,
+  MAX_AGENT_COMMANDS,
+  MAX_AGENT_EFFORTS,
+  MAX_AGENT_MODELS,
+  MAX_AGENT_OPTION_BYTES,
   MAX_CONTROL_DEPTH,
   MAX_CONTROL_MESSAGE_BYTES,
   MAX_HISTORY_PAGE_BYTES,
@@ -242,6 +250,21 @@ function validImageBase64(encoded: string): boolean {
   );
 }
 
+function validAgentOption(value: string): boolean {
+  return (
+    encoder.encode(value).byteLength <= MAX_AGENT_OPTION_BYTES &&
+    /\P{White_Space}/u.test(value) &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
+function validTurnOptions(model?: string, effort?: string): boolean {
+  return (
+    (model === undefined || validAgentOption(model)) &&
+    (effort === undefined || (model !== undefined && validAgentOption(effort)))
+  );
+}
+
 function validMessage(message: Message): boolean {
   if (!validScalarConstraints(message)) {
     return false;
@@ -262,8 +285,16 @@ function validMessage(message: Message): boolean {
     );
   }
   if (message.kind === 'request' && message.method === 'Turn.startImage') {
-    const { text, pngBase64 } = message.params;
-    return encoder.encode(text).byteLength <= MAX_PROMPT_BYTES && validImageBase64(pngBase64);
+    const { text, pngBase64, model, effort } = message.params;
+    return (
+      encoder.encode(text).byteLength <= MAX_PROMPT_BYTES &&
+      validImageBase64(pngBase64) &&
+      validTurnOptions(model, effort)
+    );
+  }
+  if (message.kind === 'request' && message.method === 'Turn.start') {
+    const { model, effort } = message.params;
+    return validTurnOptions(model, effort);
   }
   if (message.kind === 'event') {
     return message.event === 'Session.activity'
@@ -313,6 +344,25 @@ function validMessage(message: Message): boolean {
         !ids.includes(beforeItemId) &&
         distinct(ids) &&
         encoder.encode(JSON.stringify(timeline.items)).byteLength <= MAX_HISTORY_PAGE_BYTES
+      );
+    }
+    if ('modelStatus' in message.result) {
+      const { commands, models, modelStatus } = message.result;
+      return (
+        commands.length <= MAX_AGENT_COMMANDS &&
+        distinct(commands) &&
+        commands.every(validAgentOption) &&
+        models.length <= MAX_AGENT_MODELS &&
+        ((modelStatus !== 'unsupported' && modelStatus !== 'unavailable') || models.length === 0) &&
+        distinct(models.map(({ model }) => model)) &&
+        models.every(
+          ({ model, label, efforts }) =>
+            validAgentOption(model) &&
+            validAgentOption(label) &&
+            efforts.length <= MAX_AGENT_EFFORTS &&
+            distinct(efforts) &&
+            efforts.every(validAgentOption),
+        )
       );
     }
   }

@@ -12,9 +12,9 @@ use std::{
 };
 
 use omuvo_agent_core::{
-    Action, Event, NativeError as Error, NativeHistory, NativeSession, NativeSessionPage, Profile,
-    SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED,
-    SESSION_MAX_TURNS_PER_PROCESS, StartOutcome, TurnIdentity, TurnTimeouts,
+    Action, AdapterCapabilities, Event, NativeError as Error, NativeHistory, NativeSession,
+    NativeSessionPage, Profile, SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES,
+    SESSION_MAX_RESERVED, SESSION_MAX_TURNS_PER_PROCESS, StartOutcome, TurnIdentity, TurnTimeouts,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -38,6 +38,8 @@ pub fn default_profile() -> Profile {
 
 #[derive(Clone)]
 pub struct PiAdapter(Arc<Inner>);
+
+impl AdapterCapabilities for PiAdapter {}
 
 struct Inner {
     executable: PathBuf,

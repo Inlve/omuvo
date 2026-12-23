@@ -48,6 +48,14 @@ The turn `status` is `starting`, `running`, `stopping`, `completed`, `stopped`, 
 
 The initial approval `decision` is `acceptOnce`, `decline`, or `cancel` and must be present in the interaction's `allowedDecisions`. For a regular question, `answers` is `[{questionId, values: string[]}]` with exactly one answer per question. Reject undefined question IDs, empty values, repeated options, and answers incompatible with the question mode. Use responses only for the original intent, and omit answers from interaction-close events. Sensitive answers are unsupported in the initial version. On acceptance, the Runtime retrieves the current principal's authorization and checks interaction ownership, the turn, pending status, and exact intent. The request becomes invalid when the native request ends, its acceptance period expires, the turn closes, or authorization is revoked. The same request cannot be approved twice. Reject decisions unsupported by native capabilities, unrecognized decisions, and new unknown permission fields.
 
+### Native capability inspection
+
+`Agent.inspect` is an optional read-only method. Send `{profileId}` only after negotiation. The result is `{profileId, policy, tools, mcp, skills, commands, models, modelStatus}`. The read describes the current integration for the requested Profile. It does not start a turn, create a receipt, or extend any authority. Tools, MCP and skills report what this integration exposes. `policy` is `read_only`, `ask_read` or `disabled`. `commands` contains discovered command identifiers and does not define an execution route.
+
+Each model option is `{model, label, efforts, image}`. The list has at most 32 distinct model IDs. Each model advertises up to eight distinct effort IDs and whether it accepts image input. The list of command IDs has at most 32 distinct entries. IDs and labels in these lists are nonblank, contain no control characters and occupy at most 128 UTF-8 bytes each. `modelStatus` is `available`, `partial`, `unsupported` or `unavailable`. Unsupported or unavailable catalogs return an empty model list. Selectable options in a partial catalog are limited to those present in the reply.
+
+On connections that negotiated `Agent.inspect`, `Turn.start` and `Turn.startImage` also accept optional `model` and `effort` fields. An explicit effort requires a model. The Runtime checks the exact model and effort against the current authorized Profile and validates image support for image turns before native dispatch. It rejects changed or unsupported choices. When both fields are omitted, the existing Profile behavior applies.
+
 ### Image turns
 
 `Turn.startImage` follows the same checks for authorization, workspace, expected revision, active turn and native confirmation as `Turn.start`. It requires negotiation of both `Turn.startImage` and `Operation.get`, and the selected Profile must support image input. If unavailable, the user decides whether to send text separately.

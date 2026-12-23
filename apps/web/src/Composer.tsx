@@ -1,5 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Folder, Paperclip, Square, Terminal, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowUp,
+  BookOpen,
+  Folder,
+  Paperclip,
+  SlidersHorizontal,
+  Square,
+  Terminal,
+  X,
+} from 'lucide-react';
 import type { AgentProfile } from '@omuvo/protocol/v1';
 import type { Attachment, SendShortcut } from './composerDraft';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -37,6 +46,10 @@ interface ComposerProps {
   onDiscard: () => void;
   editing: boolean;
   onEndEdit: () => void;
+  onAgentControls: () => void;
+  nativeCommands?: readonly string[];
+  agentControls?: ReactNode;
+  modelLabel?: string;
   focusVersion: number;
   projectName: string;
   onMemory: () => void;
@@ -71,6 +84,10 @@ export function Composer({
   onDiscard,
   editing,
   onEndEdit,
+  onAgentControls,
+  nativeCommands,
+  agentControls,
+  modelLabel,
   focusVersion,
   projectName,
   onMemory,
@@ -80,6 +97,7 @@ export function Composer({
   const filePicker = useRef<HTMLInputElement>(null);
   const directoryPicker = useRef<HTMLInputElement>(null);
   const [referencesOpen, setReferencesOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const composing = useRef(false);
 
   useLayoutEffect(() => {
@@ -117,6 +135,7 @@ export function Composer({
         if (!importing && !busy && files.length) onImport(files, 'files');
       }}
     >
+      {agentControls}
       {editing && (
         <div className="composer-secondary">
           {labels.editingMessage}
@@ -183,7 +202,11 @@ export function Composer({
         placeholder="输入消息，或描述你的任务…"
         rows={2}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          const text = event.target.value;
+          onChange(text);
+          if (!text.startsWith('/')) setActionsOpen(false);
+        }}
         onCompositionStart={() => {
           composing.current = true;
         }}
@@ -198,6 +221,18 @@ export function Composer({
         }}
         onKeyDown={(event) => {
           if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === '/' && !value && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            setActionsOpen(true);
+          }
+          if (actionsOpen && event.key === 'Enter' && value === '/') {
+            event.preventDefault();
+            return;
+          }
+          if (actionsOpen && event.key === 'Escape') {
+            event.preventDefault();
+            setActionsOpen(false);
+            return;
+          }
           if (event.key === '@' && !event.ctrlKey && !event.metaKey && !event.altKey) {
             setReferencesOpen(true);
           }
@@ -214,6 +249,45 @@ export function Composer({
           }
         }}
       />
+      {actionsOpen && (
+        <section className="agent-controls" aria-label={labels.slashActions}>
+          <div className="composer-secondary">
+            <strong>{labels.localActions}</strong>
+            <button type="button" className="workbench-button" onClick={onAgentControls}>
+              {labels.inspectAgent}
+            </button>
+            <button
+              type="button"
+              className="workbench-button"
+              onClick={() => {
+                setActionsOpen(false);
+                setReferencesOpen(true);
+              }}
+            >
+              {labels.addAttachment}
+            </button>
+            <button
+              type="button"
+              className="workbench-button"
+              onClick={() => setActionsOpen(false)}
+            >
+              {labels.close}
+            </button>
+          </div>
+          {nativeCommands && (
+            <div className="composer-secondary">
+              <strong>{labels.nativeCommands}</strong>
+              {nativeCommands.length ? (
+                nativeCommands.map((command) => (
+                  <code key={command}>{command.startsWith('/') ? command : '/' + command}</code>
+                ))
+              ) : (
+                <span>{labels.nativeCommandsEmpty}</span>
+              )}
+            </div>
+          )}
+        </section>
+      )}
       <input
         ref={filePicker}
         type="file"
@@ -310,6 +384,15 @@ export function Composer({
           )}
         </div>
         <div className="composer-actions">
+          <button
+            type="button"
+            className="workbench-button composer-agent-controls"
+            aria-label={labels.agentControls}
+            aria-expanded={Boolean(agentControls)}
+            onClick={onAgentControls}
+          >
+            <SlidersHorizontal size={15} /> {modelLabel}
+          </button>
           {running && (
             <button
               type="button"

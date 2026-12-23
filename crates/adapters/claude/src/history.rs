@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -9,6 +9,7 @@ use std::{
 use chrono::{DateTime, SecondsFormat};
 use omuvo_agent_core::{
     ItemKey, NativeHistory, NativeHistoryTurn, NativeItem, NativeSession, NativeSessionPage,
+    ToolHistory,
 };
 use omuvo_protocol::{Earlier, Id, TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
 use serde_json::Value;
@@ -28,7 +29,44 @@ struct HistoryTurn {
     id: Uuid,
     user: String,
     assistant: Option<String>,
+    tools: ToolHistory,
     status: TurnStatus,
+}
+
+enum ToolChange {
+    Started(String, String),
+    Finished(String, bool),
+}
+
+struct HistoryLink {
+    parent: Option<Uuid>,
+    tools: Vec<ToolChange>,
+}
+
+#[derive(Default)]
+struct ToolBranch {
+    links: HashMap<Uuid, HistoryLink>,
+    leaf: Option<Uuid>,
+}
+
+impl ToolBranch {
+    fn finish(&mut self, turn: Option<&mut HistoryTurn>, continuation: Option<Uuid>) {
+        let Some(turn) = turn else { return };
+        let mut leaf = continuation.or(self.leaf);
+        let mut path = Vec::new();
+        while let Some(link) = leaf.and_then(|entry| self.links.remove(&entry)) {
+            path.push(link.tools);
+            leaf = link.parent;
+        }
+        for change in path.into_iter().rev().flatten() {
+            match change {
+                ToolChange::Started(id, name) => turn.tools.started(&id, &name),
+                ToolChange::Finished(id, failed) => turn.tools.finished(&id, failed),
+            }
+        }
+        self.links.clear();
+        self.leaf = None;
+    }
 }
 
 #[derive(Clone)]
@@ -265,7 +303,7 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
     }
     let mut turns: VecDeque<HistoryTurn> = VecDeque::new();
     let mut entries = HashSet::new();
-    let mut turn_entries = HashSet::new();
+    let mut branch = ToolBranch::default();
     while next_record(&mut reader, &mut line)? {
         let Ok(value) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -279,10 +317,14 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
         if !entries.insert(entry) {
             continue;
         }
+        let parent = value["parentUuid"]
+            .as_str()
+            .and_then(|uuid| parse_id(uuid).ok());
         if value["type"] == "user"
             && value["isMeta"] != true
             && let Some(text) = authored_user_text(&value)
         {
+            branch.finish(turns.back_mut(), parent);
             if turns.len() == HISTORY_TURNS {
                 turns.pop_front();
                 earlier = true;
@@ -291,20 +333,34 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                 id: entry,
                 user: text,
                 assistant: None,
+                tools: ToolHistory::default(),
                 status: TurnStatus::Unknown,
             });
-            turn_entries.clear();
-            turn_entries.insert(entry);
+            branch.links.insert(
+                entry,
+                HistoryLink {
+                    parent: None,
+                    tools: Vec::new(),
+                },
+            );
+            branch.leaf = Some(entry);
             continue;
         }
-        let linked = value["parentUuid"]
-            .as_str()
-            .and_then(|uuid| parse_id(uuid).ok())
-            .is_some_and(|parent| turn_entries.contains(&parent));
+        let linked = parent.is_some_and(|parent| branch.links.contains_key(&parent));
         if !linked {
             continue;
         }
-        turn_entries.insert(entry);
+        let changes = tool_changes(&value);
+        if !changes.is_empty() || (value["type"] == "assistant" && value["isMeta"] != true) {
+            branch.leaf = Some(entry);
+        }
+        branch.links.insert(
+            entry,
+            HistoryLink {
+                parent,
+                tools: changes,
+            },
+        );
         if value["type"] != "assistant" || value["isMeta"] == true {
             continue;
         }
@@ -324,6 +380,7 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
             }
         }
     }
+    branch.finish(turns.back_mut(), None);
     Ok((turns.into(), earlier))
 }
 
@@ -335,6 +392,7 @@ impl HistoryTurn {
             .as_ref()
             .expect("UUID turn has a public hint");
         let mut items = vec![user_item(id, &self.user)];
+        items.extend(self.tools.items("claude-history-tool", id));
         if let Some(text) = self.assistant {
             let status = match self.status {
                 TurnStatus::Completed => TextStatus::Completed,
@@ -350,6 +408,47 @@ impl HistoryTurn {
             items,
         }
     }
+}
+
+fn tool_changes(record: &Value) -> Vec<ToolChange> {
+    if record["isMeta"] == true || record["isApiErrorMessage"] == true {
+        return Vec::new();
+    }
+    let Some(content) = record["message"]["content"].as_array() else {
+        return Vec::new();
+    };
+    content
+        .iter()
+        .filter_map(|block| {
+            match (
+                record["type"].as_str(),
+                record["message"]["role"].as_str(),
+                block["type"].as_str(),
+            ) {
+                (Some("assistant"), Some("assistant"), Some("tool_use")) => {
+                    let id = bounded_tool_field(&block["id"])?;
+                    let name = bounded_tool_field(&block["name"])?;
+                    Some(ToolChange::Started(id.into(), name.into()))
+                }
+                (Some("user"), Some("user"), Some("tool_result")) => {
+                    let id = bounded_tool_field(&block["tool_use_id"])?;
+                    let failed = match block.get("is_error") {
+                        Some(value) => value.as_bool()?,
+                        None => false,
+                    };
+                    Some(ToolChange::Finished(id.into(), failed))
+                }
+                _ => None,
+            }
+        })
+        .take(32)
+        .collect()
+}
+
+fn bounded_tool_field(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= 128)
 }
 
 pub(crate) fn user_item(id: &Id, text: &str) -> NativeItem {

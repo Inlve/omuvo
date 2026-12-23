@@ -2,6 +2,8 @@
 
 English · [简体中文](README.md)
 
+Profile inspection reports the configured text or Read approval policy. Native historical tool calls can show bounded status metadata from the continued branch, with the same text and turn outcomes as the existing projection. Tool arguments and results remain private.
+
 The adapter runs the installed Claude Code CLI with the Runtime host's user configuration and native session IDs. It probes the required CLI flags at startup, without sending a model request. The configured model provider still receives the requests normally. omuvo supplies no provider credentials and does not rewrite Claude Code settings.
 
 This phase supports listing and viewing recent text history, reserving a native session ID, streaming text, stopping a turn, and resuming the exact native session. The adapter keeps a Claude Code child for each active or recently used session. It writes one `stream-json` input at a time on the same open stdin. Runtime release closes and reaps the child, while the native session can be resumed later from disk. The adapter caps itself at eight active turns and sixteen children. It also retires a child after 32 turns or five minutes of inactivity. A created session becomes visible in native history after Claude Code saves the first turn.

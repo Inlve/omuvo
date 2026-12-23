@@ -87,6 +87,7 @@ async function handshake(
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profileStatus'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.activity'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.history'));
+  assert.ok(hello.params.requestedCapabilities.includes('Agent.inspect'));
   socket.result(hello, {
     version: '1',
     capabilities,
@@ -96,6 +97,94 @@ async function handshake(
     activity,
   });
 }
+
+test('inspection reads only the requested profile and does not grant model actions', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Agent.inspect']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  assert.equal(socket.writes.length, 0);
+
+  const pending = client.inspect('profile');
+  const request = await waitFor(() => socket.writes.shift());
+  if (request.method !== 'Agent.inspect') assert.fail('expected Agent.inspect');
+  assert.deepEqual(request.params, { profileId: 'profile' });
+  assert.equal('operationId' in request, false);
+  const result = {
+    profileId: 'profile',
+    policy: 'read_only',
+    tools: true,
+    mcp: false,
+    skills: false,
+    commands: [],
+    models: [],
+    modelStatus: 'unsupported',
+  } as const;
+  socket.result(request, { ...result, commands: [], models: [] });
+  assert.deepEqual(await pending, result);
+
+  const mismatched = client.inspect('missing');
+  socket.result(await waitFor(() => socket.writes.shift()), {
+    ...result,
+    commands: [],
+    models: [],
+  });
+  await assert.rejects(mismatched, { code: 'invalid_response' });
+  await assert.rejects(
+    client.startTurn({ sessionId: 's', expectedRevision: 'rev', text: 'hello', model: 'model-a' }),
+    { code: 'unsupported_method' },
+  );
+});
+
+test('model and effort overrides require negotiated inspection support', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Turn.start', 'Turn.startImage']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  const params = {
+    sessionId: 's',
+    expectedRevision: 'rev',
+    text: 'hello',
+    model: 'model-a',
+    effort: 'low',
+  };
+  await assert.rejects(client.startTurn(params), { code: 'unsupported_method' });
+  await assert.rejects(client.startImage({ ...params, pngBase64: 'YQ==' }), {
+    code: 'unsupported_method',
+  });
+  assert.equal(socket.writes.length, 0);
+});
+
+test('passes selected model and effort through without changing the turn receipt', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Agent.inspect', 'Turn.start']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  const params = {
+    sessionId: 's',
+    expectedRevision: 'rev',
+    text: 'hello',
+    model: 'model-a',
+    effort: 'low',
+  };
+  const pending = client.startTurn(params);
+  const request = await waitFor(() => socket.writes.shift());
+  if (request.method !== 'Turn.start') assert.fail('expected Turn.start');
+  assert.deepEqual(request.params, params);
+  socket.result(request, {
+    operationId: request.operationId,
+    status: 'succeeded',
+    queryUntil: '2032-02-29T01:00:00.000Z',
+    details: { sessionId: 's', turnId: 't' },
+  });
+  assert.equal((await pending).details?.turnId, 't');
+});
 
 test('history is a stateless read and verifies the response session and anchor', async (context) => {
   const { client, sockets } = makeClient();

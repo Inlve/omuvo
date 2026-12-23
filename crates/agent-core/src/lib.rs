@@ -1,12 +1,18 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use omuvo_protocol::{Earlier, Id, Interaction, TimelineItem, TurnStatus, UtcTimestamp};
+use omuvo_protocol::{
+    Earlier, Id, Interaction, ModelOption, TimelineItem, TurnStatus, UtcTimestamp,
+};
 
+mod capabilities;
 mod supervision;
+mod tool_history;
+pub use capabilities::AdapterCapabilities;
 pub use supervision::{
     SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED,
     SESSION_MAX_TURNS_PER_PROCESS, TURN_DISPATCH_TIMEOUT, TurnTimeouts, TurnWatchdog,
 };
+pub use tool_history::ToolHistory;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -23,6 +29,8 @@ pub enum Action {
 pub struct TurnInput {
     pub text: String,
     pub png_base64: Option<String>,
+    pub model: Option<Id>,
+    pub effort: Option<Id>,
 }
 
 impl TurnInput {
@@ -32,6 +40,15 @@ impl TurnInput {
         } else {
             Action::StartTurn
         }
+    }
+
+    pub fn matches_model(&self, option: &ModelOption) -> bool {
+        self.model.as_ref() == Some(&option.model)
+            && self
+                .effort
+                .as_ref()
+                .is_none_or(|effort| option.efforts.contains(effort))
+            && (self.png_base64.is_none() || option.image)
     }
 }
 

@@ -3,6 +3,73 @@ import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { bootstrap, open, ready } from './fixture.ts';
 
+const fixtureImage = {
+  name: 'fixture.png',
+  mimeType: 'image/png',
+  buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+    'base64',
+  ),
+};
+
+test(
+  'workbench inspects a Profile on demand and requires a fresh catalog for its model override',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    const agent = page.getByRole('region', { name: '当前 Agent 能力', exact: true });
+    const model = agent.getByRole('combobox', { name: '模型', exact: true });
+    const effort = agent.getByRole('combobox', { name: '推理强度', exact: true });
+    const actions = page.getByRole('region', { name: '斜杠操作', exact: true });
+    const inspect = '检查当前 Agent';
+    const nativeLog = () => readFile(journal, 'utf8');
+    await button('Existing history').click();
+    await draft.press('/');
+    await actions.getByText('本地操作', { exact: true }).waitFor();
+    assert.doesNotMatch(await nativeLog(), /^model\/list$|^turn\/start$/mu);
+    await actions.getByRole('button', { name: inspect, exact: true }).click();
+    await agent.getByText('已读取模型目录。', { exact: true }).waitFor();
+    await actions.getByText('当前 Profile 未提供可查阅的原生命令。').waitFor();
+    await model.selectOption('fixture-text');
+    await effort.selectOption('high');
+    await draft.fill('Keep my explicit model and effort');
+
+    await button('添加附件或 @ 引用').click();
+    const chooser = page.waitForEvent('filechooser');
+    await button('选择文件').click();
+    await (await chooser).setFiles(fixtureImage);
+    await page.getByText('所选模型不可发送图片。请更换模型或移除图片。').waitFor();
+    assert.equal(await button('发送消息').isDisabled(), true);
+    await button('移除附件 fixture.png').click();
+
+    await button('Other history').click();
+    await button('Existing history').click();
+    await page.getByText(/模型或推理强度需要重新核对/u).waitFor();
+    assert.equal(await button('发送消息').isDisabled(), true);
+    assert.equal(await draft.inputValue(), 'Keep my explicit model and effort');
+    assert.equal(await model.count(), 0);
+    assert.equal((await nativeLog()).match(/^model\/list$/gmu)?.length, 1);
+    await agent.getByRole('button', { name: inspect, exact: true }).click();
+    await model.waitFor();
+    assert.equal(await model.inputValue(), 'fixture-text');
+    assert.equal(await effort.inputValue(), 'high');
+
+    await button('发送消息').click();
+    await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
+    assert.match(await nativeLog(), /^native\/model:fixture-text:high$/mu);
+
+    await button('新建会话').click();
+    await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
+    await button('当前 Agent 能力').click();
+    await agent.getByText('当前集成沿用原生模型配置。', { exact: true }).waitFor();
+    assert.equal(await model.count(), 0);
+    assert.equal((await nativeLog()).match(/^turn\/start$/gmu)?.length, 1);
+  },
+);
+
 test(
   'workbench previews a local image and sends it only through the negotiated image action',
   { timeout: 60_000, skip: process.platform === 'win32' },
@@ -13,19 +80,11 @@ test(
     await button('Existing history').click();
     const draft = page.getByRole('textbox', { name: '消息', exact: true });
     await draft.fill('Describe my image');
-    const image = {
-      name: 'fixture.png',
-      mimeType: 'image/png',
-      buffer: Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
-        'base64',
-      ),
-    };
     const selectImage = async () => {
       await button('添加附件或 @ 引用').click();
       const chooser = page.waitForEvent('filechooser');
       await button('选择文件').click();
-      await (await chooser).setFiles(image);
+      await (await chooser).setFiles(fixtureImage);
     };
     await selectImage();
     const preview = page.locator('.composer-attachment');
@@ -160,7 +219,8 @@ test(
     await search.press('Enter');
     await page.getByText('Archived answer tail', { exact: true }).waitFor();
     assert.equal(await page.locator('[data-located]').count(), 1);
-    await old.locator('math').waitFor();
+    await old.locator('math').nth(1).waitFor();
+    assert.equal(await old.locator('math').count(), 2);
     assert.equal(await old.locator('img').count(), 0);
 
     const draft = page.getByRole('textbox', { name: '消息', exact: true });

@@ -6,7 +6,7 @@ use std::{
 };
 
 use omuvo_agent_core::StartOutcome;
-use omuvo_protocol::{Id, TimelineItem, TurnStatus};
+use omuvo_protocol::{Id, TextStatus, TimelineItem, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
@@ -84,6 +84,40 @@ fn user(cwd: &Path, id: Uuid, text: &str) -> Value {
         "timestamp": "2026-12-22T00:00:00Z",
         "message": {"role": "user", "content": text},
     })
+}
+
+#[tokio::test]
+async fn history_projects_only_tool_status_from_the_continued_branch() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    let prompt = user(&fixture.workspace, id, "test");
+    let call = Uuid::new_v4().to_string();
+    let outcome = Uuid::new_v4().to_string();
+    let reply = Uuid::new_v4().to_string();
+    let session = id.to_string();
+    let mut continuation = user(&fixture.workspace, id, "next");
+    continuation["parentUuid"] = json!(reply);
+    fixture.transcript(&fixture.workspace, id, &[
+        prompt.clone(),
+        json!({"type":"assistant","uuid":call,"parentUuid":prompt["uuid"],"sessionId":session,"message":{"role":"assistant","content":[{"type":"tool_use","id":"read-abc","name":"Read","input":{"file_path":"/private/secret"}}]}}),
+        json!({"type":"user","uuid":outcome,"parentUuid":call,"sessionId":session,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"read-abc","is_error":true,"content":"private result"}]}}),
+        json!({"type":"assistant","uuid":reply,"parentUuid":outcome,"sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":prompt["uuid"],"sessionId":session,"message":{"role":"assistant","content":[{"type":"tool_use","id":"abandoned","name":"Bash","input":{"command":"secret command"}}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":reply,"sessionId":session,"isSidechain":true,"message":{"role":"assistant","content":[{"type":"tool_use","id":"subagent","name":"Read"}]}}),
+        continuation,
+    ]);
+    let (adapter, _) = fixture.open().await;
+    let history = adapter.read(&id.to_string()).await.unwrap();
+    assert_eq!(history.turns.len(), 2);
+    assert_eq!(history.turns[0].status, TurnStatus::Completed);
+    let items = &history.turns[0].items;
+    assert_eq!(items.len(), 3);
+    assert!(matches!(
+        &items[1].projection,
+        TimelineItem::Tool { tool_kind, status: TextStatus::Failed, text: None, exit_code: None, .. }
+            if tool_kind == "read"
+    ));
+    assert!(matches!(&items[2].projection, TimelineItem::Assistant { text, .. } if text == "done"));
 }
 
 async fn event(events: &mut mpsc::Receiver<Event>) -> Event {

@@ -34,6 +34,19 @@ The code toolbar consumes platform actions. Copy appears when the browser expose
 
 Future file reads should distinguish picking and reading a file, reopening a previously authorized file and reading a workspace file. The first two use local client authority. The last belongs to the execution host. A picker alone confers no persistent access. Keep any durable grant with the host and expose a scoped reference to the view. Opening a file does not authorize attaching its contents to a model request. General file reading is outside this phase.
 
+## Native Agent capabilities
+
+Request `Agent.inspect` explicitly for the selected Profile before offering controls. The result describes this integration's policy and discovery surface. Keep native command discovery separate from invoking a command. Preserve the selected Profile and reject missing, revoked or stale model choices before dispatch.
+
+| Capability                                | Codex                                                      | Claude Code                               | Pi                                   |
+| ----------------------------------------- | ---------------------------------------------------------- | ----------------------------------------- | ------------------------------------ |
+| Tool activity                             | Authorized native activity                                 | Restricted mode and safe history metadata | Safe history metadata                |
+| Model and effort choice                   | On-demand native catalog, rechecked for the turn           | Configured Profile                        | Configured Profile                   |
+| Images                                    | Available for a Profile and model that support image turns | Unavailable                               | Unavailable                          |
+| MCP, skills and native command invocation | Unavailable through this integration                       | Unavailable through this integration      | Unavailable through this integration |
+
+See the [native inspection contract](../packages/contracts/v1/sessions.en.md#native-capability-inspection) for shape, authorization and size limits.
+
 ## Agent lifecycle acceptance
 
 Use these cases when adding an Agent or changing shared lifecycle behavior. They define the acceptance target for the affected paths.

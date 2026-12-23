@@ -22,6 +22,15 @@ export interface DraftInput {
   attachments: readonly Attachment[];
 }
 
+export function restoreFailedInput<
+  Input extends DraftInput & { importing?: boolean; attachmentError?: string },
+>(submitted: Input, editing?: Input): Input {
+  if (!editing) return submitted;
+  if (editing.text || editing.attachments.length || editing.importing || editing.attachmentError)
+    return editing;
+  return { ...editing, text: submitted.text, attachments: submitted.attachments };
+}
+
 export function preparePrompt(input: DraftInput, memory?: string) {
   return [
     input.text,

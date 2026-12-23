@@ -2,6 +2,7 @@ import {
   AGENT_PROFILE_STATUS_CAPABILITY,
   SESSION_ACTIVITY_CAPABILITY,
   type ActivityEvent,
+  type AgentInspectResult,
   type AgentProfile,
   decodeControlMessage,
   MAX_CONTROL_MESSAGE_BYTES,
@@ -30,6 +31,7 @@ import {
 import { applyChanges, validSnapshot } from './session.ts';
 
 export type {
+  AgentInspectResult,
   Capability,
   Interaction,
   InteractionResponse,
@@ -46,6 +48,7 @@ export type {
 } from '@omuvo/protocol/v1';
 
 const capabilities: Capability[] = [
+  'Agent.inspect',
   'Operation.get',
   'Session.list',
   'Session.create',
@@ -292,6 +295,14 @@ export class RuntimeClient {
     return this.write({ method: 'Session.create', params, operationId: crypto.randomUUID() });
   }
 
+  async inspect(profileId: string): Promise<AgentInspectResult> {
+    const result = await this.call({ method: 'Agent.inspect', params: { profileId } });
+    if (!('modelStatus' in result) || result.profileId !== profileId) {
+      throw invalidResponse();
+    }
+    return result;
+  }
+
   async history(sessionId: string, beforeItemId: string): Promise<SessionHistoryResult> {
     const result = await this.call({
       method: 'Session.history',
@@ -528,6 +539,13 @@ export class RuntimeClient {
       !connection.hello.capabilities.includes(request.method)
     ) {
       throw fault('unsupported_method', '当前连接不支持此操作');
+    }
+    if (
+      (request.method === 'Turn.start' || request.method === 'Turn.startImage') &&
+      (request.params.model !== undefined || request.params.effort !== undefined) &&
+      !connection.hello.capabilities.includes('Agent.inspect')
+    ) {
+      throw fault('unsupported_method', '当前连接不支持显式模型配置');
     }
     try {
       const result = await this.request(connection, request);

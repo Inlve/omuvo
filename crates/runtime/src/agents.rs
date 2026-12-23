@@ -1,13 +1,13 @@
 use std::{path::Path, sync::Mutex};
 
 use omuvo_agent_core::{
-    Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
+    Action, AdapterCapabilities, Event, InteractionHandle, InteractionResponse, NativeError,
+    NativeHistory, NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
 };
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
-use omuvo_protocol::{ErrorCode, ErrorReason, Id, Method, WireError};
+use omuvo_protocol::{AgentInspectResult, ErrorCode, ErrorReason, Id, Method, WireError};
 use tokio::sync::mpsc;
 
 use crate::{public_error, reason};
@@ -77,10 +77,13 @@ impl Agent {
     pub fn supports(&self, action: Action) -> bool {
         self.profile.supports(action)
             && (action != Action::StartImage
-                || matches!(
-                    self.slot.lock().expect("profile slot mutex is not poisoned").backend.as_ref(),
-                    Some(Backend::Codex(adapter)) if adapter.supports_images()
-                ))
+                || self
+                    .slot
+                    .lock()
+                    .expect("profile slot mutex is not poisoned")
+                    .backend
+                    .as_ref()
+                    .is_some_and(Backend::supports_images))
     }
 
     pub fn supports_method(&self, method: Method) -> bool {
@@ -128,6 +131,7 @@ impl Agent {
 
 pub(crate) fn profile_supports_method(profile: &Profile, method: Method) -> bool {
     let action = match method {
+        Method::AgentInspect => Action::StartTurn,
         Method::SessionList => Action::ListHistory,
         Method::SessionSubscribe | Method::SessionHistory => Action::ReadHistory,
         Method::SessionCreate => Action::CreateSession,
@@ -169,6 +173,31 @@ impl From<NativeError> for Error {
 }
 
 impl Backend {
+    fn supports_images(&self) -> bool {
+        match self {
+            Self::Codex(adapter) => adapter.supports_images(),
+            Self::Claude(adapter) => adapter.supports_images(),
+            Self::Pi(adapter) => adapter.supports_images(),
+        }
+    }
+
+    pub async fn inspect(&self, profile_id: Id) -> AgentInspectResult {
+        match self {
+            Self::Codex(adapter) => adapter.inspect(profile_id).await,
+            Self::Claude(adapter) => adapter.inspect(profile_id).await,
+            Self::Pi(adapter) => adapter.inspect(profile_id).await,
+        }
+    }
+
+    pub async fn validate_turn_options(&self, input: &TurnInput) -> Result<(), Error> {
+        match self {
+            Self::Codex(adapter) => adapter.validate_turn_options(input).await,
+            Self::Claude(adapter) => adapter.validate_turn_options(input).await,
+            Self::Pi(adapter) => adapter.validate_turn_options(input).await,
+        }
+        .map_err(Into::into)
+    }
+
     pub async fn list(
         &self,
         archived: bool,
@@ -220,9 +249,11 @@ impl Backend {
         input: &TurnInput,
         expected_cwd: &Path,
     ) -> Result<StartOutcome, Error> {
+        if input.png_base64.is_some() && !self.supports_images() {
+            return Err(NativeError::Unsupported.into());
+        }
         Ok(match self {
             Self::Codex(adapter) => adapter.start_turn(id, turn, input).await?,
-            _ if input.png_base64.is_some() => return Err(NativeError::Unsupported.into()),
             Self::Claude(adapter) => {
                 adapter
                     .start_turn(id, turn, &input.text, expected_cwd)
@@ -271,5 +302,20 @@ impl Backend {
                     || adapter.is_loaded(id).await == Ok(false)
             }
         }
+    }
+}
+
+impl crate::Runtime {
+    pub(crate) async fn inspect_agent(
+        &self,
+        profile_id: Id,
+    ) -> crate::state::Result<(AgentInspectResult, u64)> {
+        let agent = self.require_action(Some(&profile_id), Action::StartTurn)?;
+        let binding = agent.binding()?;
+        let inspection = binding.backend.inspect(profile_id).await;
+        if !agent.is_current(binding.generation) {
+            return Err(reason(ErrorReason::AgentUnavailable));
+        }
+        Ok((inspection, binding.generation))
     }
 }

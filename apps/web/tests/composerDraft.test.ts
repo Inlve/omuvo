@@ -5,8 +5,36 @@ import {
   listDirectory,
   preparePrompt,
   readAttachments,
+  restoreFailedInput,
   validPrompt,
+  type DraftInput,
 } from '../src/composerDraft.ts';
+
+test('restores failed text and files while preserving the next-turn model selection', () => {
+  type Input = DraftInput & {
+    modelSelection?: string;
+    importing?: boolean;
+    attachmentError?: string;
+  };
+  const attachments = [{ id: 'note', name: 'note.txt', content: 'context', kind: 'text' }] as const;
+  const submitted = { text: 'Review', attachments, modelSelection: 'first' };
+  const empty = { text: '', attachments: [] };
+  const updated = { ...empty, modelSelection: 'second' };
+  assert.deepEqual(restoreFailedInput<Input>(submitted, updated), {
+    ...submitted,
+    modelSelection: 'second',
+  });
+  assert.deepEqual(restoreFailedInput<Input>(submitted, empty), { text: 'Review', attachments });
+  assert.equal(restoreFailedInput(submitted), submitted);
+  for (const draft of [
+    { ...empty, text: 'new text' },
+    { ...empty, attachments },
+    { ...empty, importing: true },
+    { ...empty, attachmentError: 'new error' },
+  ]) {
+    assert.equal(restoreFailedInput<Input>(submitted, draft), draft);
+  }
+});
 
 test('checks the combined UTF-8 prompt and keeps image bodies out of text', async () => {
   const files = await readAttachments(
