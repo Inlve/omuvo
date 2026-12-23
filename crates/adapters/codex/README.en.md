@@ -6,6 +6,8 @@ The adapter declares the default `codex` [Agent profile](../../agent-core/README
 
 For app-server 0.172.0, Profile inspection requests one page of up to 32 visible models using `model/list`. It reports only models that support text, their supported reasoning efforts, and image support. Unsupported versions keep the default text path. Known choices are checked again before dispatch. Native overrides can remain in effect for subsequent turns.
 
+Model observation is independent of catalog lookup and per-turn overrides. A reported `thread.model` is the loaded configuration or the last persisted thread configuration. Creation and resumption prefer the native response's `model`. These fields do not establish which model handled an individual turn. App-server turn history does not expose the actual execution model, so the adapter does not infer it from request options, catalog defaults, or log files. If the native `model/rerouted` event reports a destination model, the adapter associates it only with the turn named by that event.
+
 This crate connects the Rust Runtime to a native Codex app-server over newline-delimited JSON on stdio. The adapter projects native history and events into typed results. The Runtime owns session permissions, operation receipts, and client subscriptions defined by the [v1 session contract](../../../packages/contracts/v1/sessions.en.md).
 
 The adapter initializes a process and reuses it for history listing and reading, thread creation, resumption, release, turn submission, and interruption. Reading history does not call `thread/resume`. Creating and resuming a thread requests a read-only sandbox with on-request approval. The Runtime checks the thread's workspace and controls write ownership.

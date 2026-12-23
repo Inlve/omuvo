@@ -9,6 +9,7 @@ use chrono::{DateTime, SecondsFormat};
 use omuvo_agent_core::{
     Action, AdapterCapabilities, Event, InteractionHandle, InteractionResponse, NativeError,
     NativeHistory, NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
+    reported_model,
 };
 use omuvo_protocol::{Id, TurnStatus, UtcTimestamp};
 use serde_json::{Value, json};
@@ -160,7 +161,7 @@ impl CodexAdapter {
                 }),
             )
             .await?;
-        Ok(native_session(&result["thread"]))
+        Ok(native_loaded_session(&result))
     }
 
     pub async fn resume(
@@ -178,7 +179,7 @@ impl CodexAdapter {
                 }),
             )
             .await?;
-        Ok(native_session(&result["thread"]))
+        Ok(native_loaded_session(&result))
     }
 
     pub async fn release(&self, thread_id: &str) -> Result<bool, NativeError> {
@@ -286,7 +287,16 @@ fn native_session(thread: &Value) -> Option<NativeSession> {
             .map(str::to_owned),
         created_at: timestamp(thread.get("createdAt")),
         updated_at: timestamp(thread.get("updatedAt")),
+        model: field(thread, "model").and_then(reported_model),
     })
+}
+
+fn native_loaded_session(response: &Value) -> Option<NativeSession> {
+    let mut session = native_session(&response["thread"])?;
+    if let Some(model) = field(response, "model").and_then(reported_model) {
+        session.model = Some(model);
+    }
+    Some(session)
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {

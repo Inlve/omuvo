@@ -146,6 +146,12 @@ Every timeline item has `{itemId, turnId, kind, status, truncated}`. The `status
 
 The timeline window and live stream share stable item IDs. History and live projections should map the same native item identically. The window, item bodies, and incremental output each have UTF-8 byte budgets. Truncate only at Unicode scalar boundaries. When building a snapshot, reserve budget for the session, turn, and pending interactions before filling the timeline. If the minimum required state still exceeds the budget, return `resource_exhausted` and release the subscription. Pending approvals must never be silently removed. Treat Markdown, commands, tool output, diffs, and file references as untrusted display data.
 
+### Agent-reported model
+
+Clients can request the `Session.model` projection in hello alongside `Session.subscribe`. Only those clients receive the optional `session.configuredModel` (the native session setting) and `turn.reportedModel` (the model explicitly reported by the Agent for that turn) in session snapshots and changes. Existing session read checks still apply. Both are bounded identifiers of at most 128 bytes and are not included in session lists. Reading the projection does not trigger inference, catalog reads, native resume, or writes. A change in projection forces a new snapshot; old clients keep the same wire shape.
+
+Missing fields mean the Agent did not supply usable evidence. A requested override, a catalog default, or a different turn's model is not proof of what the current turn used. Native history can restore evidence after restart if the Agent records it. A gateway can translate aliases or route elsewhere, so the reported identifier does not attest to the backend model. The projection grants no permission to change models.
+
 ### Older history
 
 `Session.history` must be negotiated and use the same session visibility policy as `Session.subscribe`. It uses the current authorized Profile and session binding. It creates no subscription, operation receipt, or writer lease, and makes no change to the live projection. Requests omit `operationId`.

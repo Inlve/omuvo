@@ -136,7 +136,7 @@ async fn history_keeps_resumed_branch_without_projecting_its_synthetic_placehold
     let original_reply = json!({
         "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
         "parentUuid": first["uuid"],
-        "message": {"role": "assistant", "stop_reason": "end_turn",
+        "message": {"role": "assistant", "model": "fixture-first", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "original reply"}]}
     });
     let mut interrupted = user(&fixture.workspace, id, "interrupted");
@@ -150,7 +150,7 @@ async fn history_keeps_resumed_branch_without_projecting_its_synthetic_placehold
     let sibling = json!({
         "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
         "parentUuid": interrupted["uuid"],
-        "message": {"role": "assistant", "stop_reason": "end_turn",
+        "message": {"role": "assistant", "model": "fixture-abandoned", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "abandoned reply"}]}
     });
     let mut resumed = user(&fixture.workspace, id, "resumed");
@@ -185,6 +185,14 @@ async fn history_keeps_resumed_branch_without_projecting_its_synthetic_placehold
     );
     let (adapter, _) = fixture.open().await;
     let history = adapter.read(&session).await.unwrap();
+    assert_eq!(
+        history
+            .turns
+            .iter()
+            .map(|turn| turn.model.as_ref().map(Id::as_str))
+            .collect::<Vec<_>>(),
+        [Some("fixture-first"), None, Some("fixture"), None],
+    );
     assert_eq!(
         history
             .turns

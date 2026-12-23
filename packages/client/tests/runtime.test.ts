@@ -86,6 +86,7 @@ async function handshake(
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profiles'));
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profileStatus'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.activity'));
+  assert.ok(hello.params.requestedCapabilities.includes('Session.model'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.history'));
   assert.ok(hello.params.requestedCapabilities.includes('Agent.inspect'));
   assert.ok(hello.params.requestedCapabilities.includes('Workbench.read'));

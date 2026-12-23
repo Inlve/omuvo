@@ -50,6 +50,10 @@ test(
     assert.equal(await picker.inputValue(), 'codex');
     await picker.selectOption({ label: 'Claude Code' });
     await send(desktopPage, firstPrompt, 1);
+    await desktopPage
+      .locator('.status-model')
+      .filter({ hasText: '上轮模型: claude-sonnet-4-5' })
+      .waitFor();
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
     assert.ok(publicId);
     const original = await transcript(claudeHome);
@@ -80,6 +84,10 @@ test(
     const row = chromePage.locator('.organization-row').filter({ hasText: firstPrompt });
     await row.getByRole('button').first().click();
     await chromePage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
+    await chromePage
+      .locator('.status-model')
+      .filter({ hasText: '上轮模型: claude-sonnet-4-5' })
+      .waitFor();
     for (const prompt of [firstPrompt, secondPrompt]) {
       await chromePage
         .getByRole('article', { name: '你' })

@@ -29,6 +29,10 @@ test(
     const inspect = '检查当前 Agent';
     const nativeLog = () => readFile(journal, 'utf8');
     await button('Existing history').click();
+    await page
+      .locator('.status-model')
+      .filter({ hasText: '会话配置: fixture-configured' })
+      .waitFor();
     await draft.press('/');
     await actions.getByText('本地操作', { exact: true }).waitFor();
     assert.doesNotMatch(await nativeLog(), /^model\/list$|^turn\/start$/mu);
@@ -36,6 +40,7 @@ test(
     await agent.getByText('已读取模型目录。', { exact: true }).waitFor();
     await actions.getByText('当前 Profile 未提供可查阅的原生命令。').waitFor();
     await model.selectOption('fixture-text');
+    assert.equal(await page.locator('.status-model').textContent(), '会话配置: fixture-configured');
     await effort.selectOption('high');
     await draft.fill('Keep my explicit model and effort');
 
@@ -62,9 +67,13 @@ test(
     await button('发送消息').click();
     await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
     assert.match(await nativeLog(), /^native\/model:fixture-text:high$/mu);
+    await page.locator('.status-model').filter({ hasText: '本轮模型: fixture-routed' }).waitFor();
+    await button('停止生成').click();
+    await page.locator('.status-model').filter({ hasText: '上轮模型: fixture-routed' }).waitFor();
 
     await button('新建会话').click();
     await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
+    assert.equal(await page.locator('.status-model').count(), 0);
     await button('当前 Agent 能力').click();
     await agent.getByText('当前集成沿用原生模型配置。', { exact: true }).waitFor();
     assert.equal(await model.count(), 0);

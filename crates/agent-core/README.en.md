@@ -6,6 +6,8 @@ This crate defines Agent profiles, actions, and typed adapter results. A profile
 
 Adapters implement `AdapterCapabilities` to declare their active tool policy, image input support and model catalog. Inspection reads this contract on demand. The same contract validates turn options before native dispatch, while the Runtime checks the authorized Profile and binding generation. Default text input does not query the catalog. The default adapter contract has no tool access, images or model overrides.
 
+Adapters can separately report the configured native session model and the model reported for a native turn. Turn model evidence must be tied to the native turn identity and can come from history or live events. Model fields carry only bounded model identifiers, not raw configuration, URLs, or synthetic placeholders. Configuration, catalog entries, native execution reports, and actual gateway routing may differ.
+
 The Runtime intersects adapter declarations with connection permissions and checks ownership and session state when accepting actions. Creation and resumption are independent actions. A loaded session can start another turn. Connection loss, permission changes, and version differences each have their own signals. Adapters currently declare support in code.
 
 The Runtime routes by profile and consumes the same typed history, events, errors, and opaque interaction handles for each adapter. Adapters parse native frames and prepare public-safe content. The Runtime assigns public timeline IDs, enforces permissions and write ownership, and publishes session changes.

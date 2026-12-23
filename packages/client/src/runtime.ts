@@ -1,6 +1,7 @@
 import {
   AGENT_PROFILE_STATUS_CAPABILITY,
   SESSION_ACTIVITY_CAPABILITY,
+  SESSION_MODEL_CAPABILITY,
   type ActivityEvent,
   type AgentInspectResult,
   type AgentProfile,
@@ -75,6 +76,7 @@ const requestedCapabilities = [
   'Agent.profiles',
   AGENT_PROFILE_STATUS_CAPABILITY,
   SESSION_ACTIVITY_CAPABILITY,
+  SESSION_MODEL_CAPABILITY,
 ];
 const encoder = new TextEncoder();
 const pendingLimit = 12;

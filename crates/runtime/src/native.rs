@@ -6,7 +6,7 @@ use std::{
 
 use omuvo_agent_core::{
     Action, Event, InteractionHandle, InteractionResolution, InteractionResponse, NativeHistory,
-    NativeItem, NativeSession, Profile, TimelineUpdate, TurnIdentity,
+    NativeItem, NativeSession, Profile, TimelineUpdate, TurnIdentity, reported_model,
 };
 use omuvo_protocol::{
     Change, ClosureOutcome, Earlier, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
@@ -437,11 +437,19 @@ impl Runtime {
             if verified {
                 state.store.release_turn(id).map_err(storage_error)?;
             } else {
+                let turn_id =
+                    Id::new(public_turn).map_err(|_| public_error(ErrorCode::InternalError))?;
+                let reported_model = session
+                    .snapshot
+                    .turn
+                    .take()
+                    .filter(|turn| matches && turn.turn_id == turn_id)
+                    .and_then(|turn| turn.reported_model);
                 session.snapshot.turn = Some(Turn {
-                    turn_id: Id::new(public_turn)
-                        .map_err(|_| public_error(ErrorCode::InternalError))?,
+                    turn_id,
                     status: TurnStatus::Unknown,
                     failure_code: None,
+                    reported_model,
                 });
             }
         }
@@ -503,6 +511,10 @@ impl Runtime {
             updated_at: native.updated_at.clone(),
             workspace_id: None,
             workspace_label: None,
+            configured_model: native
+                .model
+                .as_ref()
+                .and_then(|model| reported_model(model.as_str())),
         }
     }
 
@@ -570,6 +582,13 @@ impl Runtime {
                     self.observe_timeline(&session, &turn, TimelineUpdate::Text { item, text });
                 }
             }
+            Event::ModelReported {
+                session_id,
+                turn,
+                model,
+            } => {
+                self.observe_model(profile, &session_id, &turn, &model, binding);
+            }
             Event::Released { session_id } => {
                 if let Some(session) = self.session_id(profile, &session_id) {
                     self.observe_release(&session);
@@ -603,6 +622,44 @@ impl Runtime {
                     self.resolve_interaction(&session, &handle, resolution);
                 }
             }
+        }
+    }
+
+    fn observe_model(
+        &self,
+        profile: &Id,
+        native: &str,
+        turn: &TurnIdentity,
+        model: &Id,
+        binding: Option<&Binding>,
+    ) {
+        let mut state = self.state();
+        if let Some(binding) = binding
+            && !self
+                .agent(profile.as_str())
+                .is_some_and(|agent| agent.is_current(binding.generation))
+        {
+            return;
+        }
+        let Some((id, session)) = state.sessions.iter_mut().find(|(_, session)| {
+            session.snapshot.session.profile_id == *profile
+                && session.native == native
+                && self.can_read_cached(session)
+        }) else {
+            return;
+        };
+        let Some(active) = session.active.as_ref().filter(|active| {
+            active.matches(turn)
+                && session.snapshot.turn.as_ref().is_some_and(|current| {
+                    matches!(current.status, TurnStatus::Running | TurnStatus::Stopping)
+                })
+        }) else {
+            return;
+        };
+        let id = id.clone();
+        let turn_id = active.id.clone();
+        if let Some(change) = session.set_reported_model(&turn_id, model) {
+            state.commit(&id, vec![change], None);
         }
     }
 
@@ -953,7 +1010,12 @@ impl Runtime {
                     state.remove_session(id);
                     return;
                 }
-                finish_release(session);
+                let change = finish_release(session);
+                session.last_write = Some(Instant::now());
+                if let Some(change) = change {
+                    state.commit(id, vec![change], None);
+                }
+                return;
             }
             session.lease_checking = false;
             session.last_write = Some(Instant::now());
@@ -990,6 +1052,7 @@ pub(crate) fn project_timeline_update(
             let id = derived_id(session_id, item.domain, &item.value);
             append_item_delta(session, turn_id, id, &text)
         }
+        TimelineUpdate::Model(model) => session.set_reported_model(turn_id, &model),
     }
 }
 
@@ -1041,13 +1104,14 @@ fn append_item_delta(session: &mut Session, turn: &Id, id: Id, delta: &str) -> O
     })
 }
 
-pub(crate) fn finish_release(session: &mut Session) {
+pub(crate) fn finish_release(session: &mut Session) -> Option<Change> {
     session.loaded = false;
     session.native_history_stale = false;
     session.lease_releasing = false;
     session.lease_release_id = None;
     session.lease_checking = false;
     session.lease_checks = 0;
+    session.set_configured_model(None)
 }
 
 fn assistant_status(status: TurnStatus) -> TextStatus {
@@ -1060,6 +1124,29 @@ fn assistant_status(status: TurnStatus) -> TextStatus {
 }
 
 impl Session {
+    fn set_reported_model(&mut self, turn_id: &Id, model: &Id) -> Option<Change> {
+        let model = reported_model(model.as_str())?;
+        let turn = self.snapshot.turn.as_mut().filter(|turn| {
+            &turn.turn_id == turn_id && turn.reported_model.as_ref() != Some(&model)
+        })?;
+        turn.reported_model = Some(model);
+        Some(Change::TurnSet {
+            turn: turn.clone(),
+            revision: self.snapshot.revision.clone(),
+        })
+    }
+
+    pub(crate) fn set_configured_model(&mut self, model: Option<Id>) -> Option<Change> {
+        if self.snapshot.session.configured_model == model {
+            return None;
+        }
+        self.snapshot.session.configured_model = model;
+        Some(Change::SessionUpdated {
+            session: self.snapshot.session.clone(),
+            revision: self.snapshot.revision.clone(),
+        })
+    }
+
     pub(crate) fn can_recover(&self) -> bool {
         self.active.is_none()
             && !self.preparing
@@ -1087,22 +1174,35 @@ impl Session {
     }
 
     fn refresh_history(&mut self, native: Self, matching_recovery: bool) -> Vec<Change> {
-        let incoming = native.snapshot;
-        let previous = self.last_native_snapshot.replace(incoming.clone());
+        let mut incoming = native.snapshot;
+        let previous = self.last_native_snapshot.as_ref();
         let authority_changed = self.workspace != native.workspace
             || self.workspace_changed != native.workspace_changed;
         self.workspace = native.workspace;
         self.workspace_changed = native.workspace_changed;
         let context_changed =
-            !previous.as_ref().is_some_and(|previous| {
-                previous.turn == incoming.turn && previous.timeline == incoming.timeline
-            }) && !self.is_own_history_advance(previous.as_ref(), &incoming, matching_recovery);
+            !previous.is_some_and(|previous| {
+                same_turn_context(previous.turn.as_ref(), incoming.turn.as_ref())
+                    && previous.timeline == incoming.timeline
+            }) && !self.is_own_history_advance(previous, &incoming, matching_recovery);
+        let had_previous_turn = previous.is_some_and(|view| view.turn.is_some());
+        self.last_native_snapshot = Some(incoming.clone());
         self.native_history_stale |= self.loaded && (context_changed || authority_changed);
+        if self.loaded && !self.native_history_stale && incoming.session.configured_model.is_none()
+        {
+            incoming.session.configured_model = self.snapshot.session.configured_model.clone();
+        }
 
         let summary_changed = self.snapshot.session != incoming.session;
         let mut changes = Vec::new();
         if summary_changed || authority_changed || context_changed {
-            self.generation += 1;
+            let mut current_summary = self.snapshot.session.clone();
+            current_summary
+                .configured_model
+                .clone_from(&incoming.session.configured_model);
+            if current_summary != incoming.session || authority_changed || context_changed {
+                self.generation += 1;
+            }
             self.snapshot.session = incoming.session;
             if authority_changed || context_changed {
                 self.snapshot.revision = new_id();
@@ -1135,8 +1235,17 @@ impl Session {
                 );
                 self.snapshot.timeline = incoming.timeline;
             }
-            if let Some(turn) = incoming.turn {
+            if let Some(mut turn) = incoming.turn {
                 self.history_retracted = false;
+                if turn.reported_model.is_none()
+                    && let Some(current) = self
+                        .snapshot
+                        .turn
+                        .as_ref()
+                        .filter(|current| current.turn_id == turn.turn_id)
+                {
+                    turn.reported_model.clone_from(&current.reported_model);
+                }
                 if self.snapshot.turn.as_ref() != Some(&turn) {
                     self.snapshot.turn = Some(turn.clone());
                     changes.push(Change::TurnSet {
@@ -1144,11 +1253,16 @@ impl Session {
                         revision: self.snapshot.revision.clone(),
                     });
                 }
-            } else if previous.as_ref().is_some_and(|view| view.turn.is_some()) {
+            } else if had_previous_turn {
                 self.snapshot.turn = None;
                 self.history_retracted = true;
                 self.mark_history_reset();
             }
+        } else if let Some(turn) = incoming.turn
+            && let Some(model) = turn.reported_model
+            && let Some(change) = self.set_reported_model(&turn.turn_id, &model)
+        {
+            changes.push(change);
         }
         changes
     }
@@ -1161,13 +1275,13 @@ impl Session {
     ) -> bool {
         let Some(turn) = incoming.turn.as_ref().filter(|turn| {
             (is_terminal(turn.status) || (matching_recovery && turn.status == TurnStatus::Unknown))
-                && Some(*turn) == self.snapshot.turn.as_ref()
+                && same_turn_context(Some(turn), self.snapshot.turn.as_ref())
         }) else {
             return previous.is_none()
                 && incoming.turn.is_none()
                 && incoming.timeline.items.is_empty();
         };
-        if previous.and_then(|view| view.turn.as_ref()) == Some(turn) {
+        if same_turn_context(previous.and_then(|view| view.turn.as_ref()), Some(turn)) {
             return false;
         }
         let prefix_len = incoming
@@ -1194,6 +1308,18 @@ impl Session {
         let original = previous.map_or(&[][..], |view| view.timeline.items.as_slice());
         original == prefix
             || (incoming.timeline.earlier == Earlier::Omitted && original.ends_with(prefix))
+    }
+}
+
+fn same_turn_context(previous: Option<&Turn>, incoming: Option<&Turn>) -> bool {
+    match (previous, incoming) {
+        (Some(previous), Some(incoming)) => {
+            previous.turn_id == incoming.turn_id
+                && previous.status == incoming.status
+                && previous.failure_code == incoming.failure_code
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -1250,6 +1376,10 @@ fn populate_history(
             turn_id: public.clone(),
             status,
             failure_code: failure_code(status),
+            reported_model: turn
+                .model
+                .as_ref()
+                .and_then(|model| reported_model(model.as_str())),
         });
         for item in turn.items {
             session.upsert(project_history_item(session_id, &public, item, observed));
@@ -1431,5 +1561,82 @@ pub(crate) fn interaction_id(interaction: &Interaction) -> &Id {
     match interaction {
         Interaction::Approval { interaction_id, .. }
         | Interaction::Input { interaction_id, .. } => interaction_id,
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn history_model_evidence_does_not_invalidate_the_write_context() {
+        let id = new_id();
+        let turn_id = new_id();
+        let make_session = |configured_model, reported_model| {
+            let mut session = Session::new(
+                "native".into(),
+                SessionSummary {
+                    session_id: id.clone(),
+                    profile_id: Id::new("fixture").unwrap(),
+                    agent_kind: "fixture".into(),
+                    title: "Fixture".into(),
+                    archived: false,
+                    created_at: None,
+                    updated_at: None,
+                    workspace_id: None,
+                    workspace_label: None,
+                    configured_model,
+                },
+                None,
+            );
+            session.set_turn(Turn {
+                turn_id: turn_id.clone(),
+                status: TurnStatus::Completed,
+                failure_code: None,
+                reported_model,
+            });
+            session
+        };
+        let default_model = Id::new("native-default").unwrap();
+        let history_model = Id::new("native-history").unwrap();
+        let mut session = make_session(Some(default_model.clone()), None);
+        session.loaded = true;
+        session.last_native_snapshot = Some(session.snapshot.clone());
+        let revision = session.snapshot.revision.clone();
+        let anchor = session.history_anchor();
+        let updates =
+            session.refresh_history(make_session(None, Some(history_model.clone())), false);
+        assert!(matches!(updates.as_slice(), [Change::TurnSet { .. }]));
+        assert_eq!(
+            session.snapshot.session.configured_model.as_ref(),
+            Some(&default_model)
+        );
+        assert_eq!(
+            session
+                .snapshot
+                .turn
+                .as_ref()
+                .unwrap()
+                .reported_model
+                .as_ref(),
+            Some(&history_model)
+        );
+        assert_eq!(session.snapshot.revision, revision);
+        assert_eq!(session.history_anchor(), anchor);
+        assert!(!session.native_history_stale);
+        assert!(
+            session
+                .refresh_history(make_session(None, None), false)
+                .is_empty()
+        );
+        assert!(matches!(
+            finish_release(&mut session),
+            Some(Change::SessionUpdated { .. })
+        ));
+        assert!(session.snapshot.session.configured_model.is_none());
+        assert_eq!(
+            session.snapshot.turn.unwrap().reported_model,
+            Some(history_model)
+        );
     }
 }

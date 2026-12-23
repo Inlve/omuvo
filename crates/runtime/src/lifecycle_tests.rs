@@ -57,6 +57,7 @@ impl Fixture {
             updated_at: None,
             workspace_id: None,
             workspace_label: None,
+            configured_model: None,
         };
         self.runtime.state().sessions.insert(
             id.clone(),
@@ -112,6 +113,7 @@ impl Fixture {
             turn_id: turn.clone(),
             status: TurnStatus::Starting,
             failure_code: None,
+            reported_model: None,
         });
         session.active = Some(ActiveTurn {
             supersedes: None,
@@ -184,6 +186,75 @@ fn finished(turn: TurnIdentity, status: TurnStatus) -> Event {
         turn,
         status,
     }
+}
+
+#[tokio::test]
+async fn reported_models_follow_the_current_native_turn_without_changing_write_revision() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let session = fixture.session(&profile);
+    let (first, _, _) = fixture.reserve(&session, true, false);
+    let first = identity("first-native", Some(first));
+    let report = |turn, model| Event::ModelReported {
+        session_id: "shared-native-session".into(),
+        turn,
+        model: Id::new(model).unwrap(),
+    };
+    let snapshot = || fixture.runtime.state().sessions[&session].snapshot.clone();
+    fixture
+        .send(
+            &profile,
+            report(first.clone(), "before-native-confirmation"),
+        )
+        .await;
+    assert!(snapshot().turn.unwrap().reported_model.is_none());
+    fixture.send(&profile, started(first.clone())).await;
+    let revision = snapshot().revision;
+    fixture
+        .send(&profile, report(first.clone(), "provider/model:small"))
+        .await;
+    assert_eq!(snapshot().revision, revision);
+    assert_eq!(
+        snapshot().turn.unwrap().reported_model.unwrap().as_str(),
+        "provider/model:small"
+    );
+    fixture
+        .send(&profile, report(first.clone(), "https://unexpected"))
+        .await;
+    fixture
+        .send(&profile, finished(first.clone(), TurnStatus::Completed))
+        .await;
+    assert_eq!(
+        snapshot().turn.unwrap().reported_model.unwrap().as_str(),
+        "provider/model:small"
+    );
+    let (second, _, _) = fixture.reserve(&session, true, false);
+    let second = identity("second-native", Some(second));
+    fixture.send(&profile, started(second.clone())).await;
+    let revision = snapshot().revision;
+    fixture
+        .send(&profile, report(first, "late-first-model"))
+        .await;
+    fixture
+        .send(&new_id(), report(second.clone(), "wrong-profile-model"))
+        .await;
+    assert!(snapshot().turn.unwrap().reported_model.is_none());
+    assert_eq!(snapshot().revision, revision);
+    fixture
+        .send(
+            &profile,
+            Event::FinishedWithTimeline {
+                session_id: "shared-native-session".into(),
+                turn: second,
+                status: TurnStatus::Completed,
+                updates: vec![TimelineUpdate::Model(Id::new("final-model").unwrap())],
+            },
+        )
+        .await;
+    assert_eq!(
+        snapshot().turn.unwrap().reported_model.unwrap().as_str(),
+        "final-model"
+    );
 }
 
 #[tokio::test]
@@ -917,6 +988,7 @@ async fn idle_leases_expire_and_evict_in_least_recently_used_order() {
             turn_id: new_id(),
             status: TurnStatus::Unknown,
             failure_code: None,
+            reported_model: None,
         });
     }
 
@@ -1036,6 +1108,7 @@ fn a_recovery_disconnected_before_dispatch_preserves_the_original_write_slot() {
             turn_id: replacement.clone(),
             status: TurnStatus::Starting,
             failure_code: None,
+            reported_model: None,
         });
         cached.active = Some(ActiveTurn {
             id: replacement,

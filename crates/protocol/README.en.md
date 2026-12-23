@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+`SESSION_MODEL_CAPABILITY` requests separate native settings and turn model reports on session subscriptions. Legacy clients receive neither field. Identifiers use the Agent option byte budget. See the [model contract](../../packages/contracts/v1/sessions.en.md#agent-reported-model).
+
 `Workbench.read` and `Workbench.save` exchange bounded workbench preferences and explicitly saved drafts. Both decoders check the same layout ranges, record counts, identifiers and organization references. The Runtime owns authorization and conditional writes. See the [continuity contract](../../packages/contracts/v1/sessions.en.md#workbench-continuity).
 
 `Agent.inspect` returns a bounded Profile capability and model catalog. The decoders reject duplicate or invalid options and effort overrides without a model. The Runtime authorizes catalog access and model selection. See the [native inspection contract](../../packages/contracts/v1/sessions.en.md#native-capability-inspection).

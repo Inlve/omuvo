@@ -26,4 +26,6 @@ SDK 也会请求 `Agent.profileStatus`。支持此能力的运行层返回各 Pr
 
 由用户主动触发 `inspect(profileId)`，读取所选 Profile 声明的权限策略和模型选项。SDK 校验回显的 Profile ID，连接已协商查询能力才提交显式模型或强度。运行层仍须核验 Profile 和当前轮次能否使用这些选项。
 
+会话订阅默认请求 `Session.model` 投影；从已应用的快照或增量读取可选的原生会话配置和轮次报告模型。老运行层不提供此投影时无需改变调用方式。
+
 运行 pnpm --filter @omuvo/client test 验证传输故障场景，运行 pnpm --filter @omuvo/client typecheck 检查浏览器 SDK 的 TypeScript 类型。

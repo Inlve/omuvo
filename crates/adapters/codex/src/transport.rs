@@ -741,6 +741,9 @@ fn event_turn(event: &mut Event) -> Option<(&str, &mut TurnIdentity)> {
         Event::Started {
             session_id, turn, ..
         }
+        | Event::ModelReported {
+            session_id, turn, ..
+        }
         | Event::Finished {
             session_id, turn, ..
         }
@@ -863,6 +866,7 @@ async fn finish_start(
             match event {
                 Event::Item { item, .. } => updates.push(TimelineUpdate::Item(item)),
                 Event::Text { item, text, .. } => updates.push(TimelineUpdate::Text { item, text }),
+                Event::ModelReported { model, .. } => updates.push(TimelineUpdate::Model(model)),
                 Event::Finished { status, .. } if is_terminal(&status) => timeline_open = false,
                 _ => {}
             }

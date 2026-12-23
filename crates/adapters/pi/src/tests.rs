@@ -416,13 +416,14 @@ fn reads_the_native_leaf_only_with_stable_turn_and_item_keys() {
     let id = Uuid::new_v4();
     fixture.write(id, &fixture.cwd.canonicalize().unwrap(), &[
         json!({"type":"message","id":"10000000","parentId":null,"message":{"role":"user","content":"first"}}),
-        json!({"type":"message","id":"20000000","parentId":"10000000","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"old branch"}]}}),
-        json!({"type":"message","id":"30000000","parentId":"10000000","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"active branch"}]}}),
+        json!({"type":"message","id":"20000000","parentId":"10000000","message":{"role":"assistant","model":"fixture-abandoned","stopReason":"stop","content":[{"type":"text","text":"old branch"}]}}),
+        json!({"type":"message","id":"30000000","parentId":"10000000","message":{"role":"assistant","model":"fixture-active","stopReason":"stop","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"active branch"}]}}),
     ]);
     let native = fixture.directory().read(id).ok().unwrap();
     assert_eq!(native.turns.len(), 1);
     let turn = &native.turns[0];
     assert_eq!(turn.identity.native_id, "10000000");
+    assert_eq!(turn.model.as_ref().map(Id::as_str), Some("fixture-active"));
     assert_eq!(turn.status, TurnStatus::Completed);
     assert_eq!(turn.items.len(), 2);
     assert_eq!(turn.items[1].key.value, "10000000");
