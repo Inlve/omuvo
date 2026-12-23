@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use omuvo_agent_core::ItemKey;
+use omuvo_agent_core::{ItemKey, TURN_DISPATCH_TIMEOUT, TurnTimeouts};
 use omuvo_protocol::{TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
@@ -22,7 +22,6 @@ use super::{Error, Event, Id, Inner, TurnIdentity, Uuid};
 const VERSION: &str = "1.9.0";
 const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
-const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const FLAGS: &[&str] = &[
     "--mode",
@@ -37,6 +36,22 @@ const FLAGS: &[&str] = &[
     "--no-approve",
     "--offline",
 ];
+
+fn native_progress(frame: &Value) -> bool {
+    match frame["type"].as_str() {
+        Some("message_start" | "message_end") => frame["message"]["role"] == "assistant",
+        Some("message_update") => {
+            let event = &frame["assistantMessageEvent"];
+            matches!(
+                event["type"].as_str(),
+                Some("text_delta" | "thinking_delta" | "toolcall_delta")
+            ) && event["delta"]
+                .as_str()
+                .is_some_and(|delta| !delta.is_empty())
+        }
+        _ => false,
+    }
+}
 
 pub(crate) async fn probe(executable: &Path) -> Result<(), Error> {
     let temporary = ProbeDirectory::open()?;
@@ -269,6 +284,7 @@ impl<'a> Turn<'a> {
         cwd: &Path,
         command: super::Prompt,
         reused: bool,
+        timeouts: TurnTimeouts,
     ) -> TurnStatus {
         if reused && command.previous.is_none() {
             return TurnStatus::Failed;
@@ -281,6 +297,7 @@ impl<'a> Turn<'a> {
                 command.previous.as_ref(),
                 &command.text,
                 command.cancelled,
+                timeouts,
             )
             .await
             .unwrap_or(TurnStatus::Unknown)
@@ -394,37 +411,58 @@ impl<'a> Turn<'a> {
         previous: Option<&Id>,
         text: &str,
         mut cancelled: oneshot::Receiver<()>,
+        timeouts: TurnTimeouts,
     ) -> Result<TurnStatus, Error> {
         let prompt_id = format!("{}:prompt", self.request_id);
         let entries_id = format!("{}:entries", self.request_id);
         let abort_id = format!("{}:abort", self.request_id);
-        timeout(
-            START_TIMEOUT,
+        match cancelled.try_recv() {
+            Ok(()) => return Ok(TurnStatus::Stopped),
+            Err(oneshot::error::TryRecvError::Closed) => return Err(Error::OutcomeUnknown),
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        let dispatched = Instant::now();
+        let mut watchdog = timeouts.watchdog();
+        timeout_at(
+            dispatched + watchdog.deadline().min(TURN_DISPATCH_TIMEOUT),
             rpc.send(json!({"id":prompt_id,"type":"prompt","message":text})),
         )
         .await
         .map_err(|_| Error::OutcomeUnknown)??;
-        let mut deadline = Instant::now() + TURN_TIMEOUT;
-        let mut stopping = false;
+        let mut stop_deadline = None;
         let mut started = false;
         let mut locating = false;
         let mut settled = None;
         let mut buffered = Vec::new();
         let mut buffered_bytes = 0;
         loop {
+            let deadline = stop_deadline.unwrap_or_else(|| {
+                let deadline = dispatched + watchdog.deadline();
+                if started {
+                    deadline
+                } else {
+                    deadline.min(dispatched + START_TIMEOUT)
+                }
+            });
+            if Instant::now() >= deadline {
+                return Err(Error::OutcomeUnknown);
+            }
             let frame = tokio::select! {
                 result = timeout_at(deadline, rpc.receive()) => result.map_err(|_| Error::OutcomeUnknown)??,
-                cancel = &mut cancelled, if !stopping => {
+                cancel = &mut cancelled, if stop_deadline.is_none() => {
                     if cancel.is_err() {
                         return Err(Error::OutcomeUnknown);
                     }
-                    stopping = true;
-                    deadline = Instant::now() + STOP_TIMEOUT;
+                    let deadline = Instant::now() + STOP_TIMEOUT;
+                    stop_deadline = Some(deadline);
                     timeout_at(deadline, rpc.send(json!({"id":abort_id,"type":"abort"})))
                         .await.map_err(|_| Error::OutcomeUnknown)??;
                     continue;
                 }
             };
+            if Instant::now() >= deadline {
+                return Err(Error::OutcomeUnknown);
+            }
             if response(&frame, "prompt", &prompt_id) {
                 if frame["success"] == false && !started {
                     return Ok(TurnStatus::Failed);
@@ -434,6 +472,7 @@ impl<'a> Turn<'a> {
                     return Err(Error::OutcomeUnknown);
                 }
                 started = true;
+                watchdog.update(dispatched.elapsed(), true, false);
                 continue;
             }
             if !started {
@@ -457,6 +496,7 @@ impl<'a> Turn<'a> {
                     .await
                     .map_err(|_| Error::OutcomeUnknown)??;
                 locating = true;
+                watchdog.update(dispatched.elapsed(), true, false);
                 continue;
             }
             if !locating && self.native.is_none() {
@@ -481,21 +521,32 @@ impl<'a> Turn<'a> {
                     return Err(Error::OutcomeUnknown);
                 }
                 let native = entry_id(user).ok_or(Error::OutcomeUnknown)?;
-                self.bind(native, text).await?;
+                timeout_at(deadline, self.bind(native, text))
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown)??;
                 locating = false;
-                for frame in buffered.drain(..) {
-                    if let Some(result) = self.observe(&frame).await? {
-                        settled = Some(result);
+                timeout_at(deadline, async {
+                    for frame in buffered.drain(..) {
+                        if let Some(result) = self.observe(&frame).await? {
+                            settled = Some(result);
+                        }
                     }
-                }
+                    Ok(())
+                })
+                .await
+                .map_err(|_| Error::OutcomeUnknown)??;
+                watchdog.update(dispatched.elapsed(), true, false);
             } else if locating {
                 buffered_bytes += frame.to_string().len();
                 if buffered_bytes > FRAME_LIMIT || buffered.len() >= 512 {
                     return Err(Error::OutcomeUnknown);
                 }
                 buffered.push(frame);
-            } else if let Some(result) = self.observe(&frame).await? {
-                settled = Some(result);
+            } else {
+                settled = timeout_at(deadline, self.observe(&frame))
+                    .await
+                    .map_err(|_| Error::OutcomeUnknown)??;
+                watchdog.update(dispatched.elapsed(), native_progress(&frame), false);
             }
             if let Some(result) = settled {
                 return self
@@ -522,15 +573,16 @@ impl<'a> Turn<'a> {
             .and_then(|process| process.active.as_mut())
             .ok_or(Error::OutcomeUnknown)?
             .turn = Some(native.as_str().to_owned());
-        self.native = Some(turn.clone());
         self.events
             .send(Event::Started {
                 session_id: self.session.to_string(),
-                turn,
+                turn: turn.clone(),
                 user: Some(item(&native, &self.public_id, text, None)),
             })
             .await
-            .map_err(|_| Error::OutcomeUnknown)
+            .map_err(|_| Error::OutcomeUnknown)?;
+        self.native = Some(turn);
+        Ok(())
     }
 
     async fn observe(&mut self, frame: &Value) -> Result<Option<TurnStatus>, Error> {
@@ -617,5 +669,24 @@ fn text_status(status: TurnStatus) -> TextStatus {
         TurnStatus::Failed => TextStatus::Failed,
         TurnStatus::Stopped => TextStatus::Cancelled,
         _ => TextStatus::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod supervision_tests {
+    use super::*;
+
+    #[test]
+    fn pi_heartbeat_and_retry_metadata_do_not_refresh_silence() {
+        assert!(!native_progress(&json!({"type": "rpc_heartbeat"})));
+        assert!(!native_progress(
+            &json!({"type": "agent_end", "willRetry": true})
+        ));
+        assert!(!native_progress(&json!({"type": "message_update",
+            "assistantMessageEvent": {"type": "thinking_delta", "delta": ""}
+        })));
+        assert!(native_progress(&json!({"type": "message_update",
+            "assistantMessageEvent": {"type": "thinking_delta", "delta": "private"}
+        })));
     }
 }

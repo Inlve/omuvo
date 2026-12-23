@@ -7,12 +7,12 @@ mod writes;
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::{Duration, Instant},
 };
 
-use omuvo_agent_core::{Action, Profile};
+use omuvo_agent_core::{Action, Event, Profile};
 use omuvo_claude_adapter::ClaudeAdapter;
-use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{
     AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed, ErrorCode, ErrorDetails,
@@ -22,7 +22,7 @@ use omuvo_protocol::{
 };
 use tokio::sync::mpsc;
 
-use agents::{Agent, Backend, LEGACY_PROFILE};
+use agents::{Agent, Backend, LEGACY_PROFILE, Restart};
 use state::{Result, State, success, within_message_budget};
 use store::Store;
 
@@ -103,6 +103,17 @@ pub struct AgentExecutables<'a> {
     pub pi: Option<&'a Path>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileHealth {
+    pub generation: u64,
+    pub available: bool,
+}
+
+type NativeEvents = (u64, mpsc::Receiver<Event>);
+const INITIAL_RESTART_DELAY: Duration = Duration::from_millis(250);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(10);
+const STABLE_PROCESS_UPTIME: Duration = Duration::from_secs(30);
+
 impl Runtime {
     pub async fn open(
         executable: &Path,
@@ -140,35 +151,27 @@ impl Runtime {
         let state = State::new(store).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
         let mut event_streams = Vec::new();
-        if let Some(executable) = executables.codex
-            && let Ok((adapter, events)) = CodexAdapter::spawn(executable).await
-        {
-            let profile = omuvo_codex_adapter::default_profile();
-            event_streams.push((profile.id.clone(), events));
-            agents.push(Agent {
-                profile,
-                backend: Backend::Codex(adapter),
-            });
+        if let Some(executable) = executables.codex {
+            let restart = Restart::Codex(executable.to_path_buf());
+            if let Ok((backend, events)) = restart.open().await {
+                let profile = omuvo_codex_adapter::default_profile();
+                event_streams.push((profile.id.clone(), (1, events), Some(restart)));
+                agents.push(Agent::new(profile, backend));
+            }
         }
         if let Some(executable) = executables.claude
             && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
         {
             let profile = adapter.profile();
-            event_streams.push((profile.id.clone(), events));
-            agents.push(Agent {
-                profile,
-                backend: Backend::Claude(adapter),
-            });
+            event_streams.push((profile.id.clone(), (1, events), None));
+            agents.push(Agent::new(profile, Backend::Claude(adapter)));
         }
         if let Some(executable) = executables.pi
             && let Ok((adapter, events)) = PiAdapter::open(executable, &workspace.path).await
         {
             let profile = omuvo_pi_adapter::default_profile();
-            event_streams.push((profile.id.clone(), events));
-            agents.push(Agent {
-                profile,
-                backend: Backend::Pi(adapter),
-            });
+            event_streams.push((profile.id.clone(), (1, events), None));
+            agents.push(Agent::new(profile, Backend::Pi(adapter)));
         }
         if agents.is_empty() {
             return Err(StartupError::Adapter);
@@ -178,19 +181,25 @@ impl Runtime {
             agents,
             workspace,
         }));
-        for (profile, mut events) in event_streams {
+        for (profile, mut stream, restart) in event_streams {
             let core = Arc::downgrade(&runtime.0);
             tokio::spawn(async move {
+                let mut delay = INITIAL_RESTART_DELAY;
                 loop {
-                    let event = events.recv().await;
-                    let Some(core) = core.upgrade() else { break };
-                    let runtime = Self(core);
-                    if let Some(event) = event {
-                        runtime.native_event(&profile, event).await;
-                    } else {
-                        runtime.native_disconnected(profile.as_str());
+                    let opened = Instant::now();
+                    Self::run_native_events(&core, &profile, stream.0, stream.1).await;
+                    let Some(restart) = restart.as_ref() else {
                         break;
+                    };
+                    if opened.elapsed() >= STABLE_PROCESS_UPTIME {
+                        delay = INITIAL_RESTART_DELAY;
                     }
+                    let Some(replacement) =
+                        Self::restart_native(&core, &profile, restart, &mut delay).await
+                    else {
+                        break;
+                    };
+                    stream = replacement;
                 }
             });
         }
@@ -206,6 +215,57 @@ impl Runtime {
         Ok(runtime)
     }
 
+    async fn run_native_events(
+        core: &Weak<Core>,
+        profile: &Id,
+        generation: u64,
+        mut events: mpsc::Receiver<Event>,
+    ) {
+        while let Some(event) = events.recv().await {
+            let Some(core) = core.upgrade() else { return };
+            let runtime = Self(core);
+            let Some(binding) = runtime
+                .agent(profile.as_str())
+                .and_then(|agent| agent.binding().ok())
+                .filter(|binding| binding.generation == generation)
+            else {
+                return;
+            };
+            runtime
+                .native_event(profile, event, Some(&binding.backend))
+                .await;
+        }
+        if let Some(core) = core.upgrade() {
+            Self(core).retire_native(profile, generation);
+        }
+    }
+
+    async fn restart_native(
+        core: &Weak<Core>,
+        profile: &Id,
+        restart: &Restart,
+        delay: &mut Duration,
+    ) -> Option<NativeEvents> {
+        loop {
+            tokio::time::sleep(*delay).await;
+            if core.strong_count() == 0 {
+                return None;
+            }
+            *delay = (*delay * 2).min(MAX_RESTART_DELAY);
+            if let Ok((backend, events)) = restart.open().await {
+                let runtime = Self(core.upgrade()?);
+                let _state = runtime.state();
+                let generation = runtime.agent(profile.as_str())?.replace(backend);
+                return Some((generation, events));
+            }
+        }
+    }
+
+    pub fn profile_health(&self, profile: &Id) -> Option<ProfileHealth> {
+        let _state = self.state();
+        self.agent(profile.as_str()).map(Agent::health)
+    }
+
     fn agent(&self, profile: &str) -> Option<&Agent> {
         self.0
             .agents
@@ -216,11 +276,15 @@ impl Runtime {
     fn require_action(&self, profile_id: Option<&Id>, action: Action) -> Result<&Agent> {
         let agent = match profile_id {
             Some(id) => self.agent(id.as_str()),
-            None => self.0.agents.first(),
+            None => self.agent(LEGACY_PROFILE),
         };
-        agent
+        let agent = agent
             .filter(|agent| agent.profile.supports(action))
-            .ok_or_else(|| reason(ErrorReason::AgentCapabilityUnavailable))
+            .ok_or_else(|| reason(ErrorReason::AgentCapabilityUnavailable))?;
+        if !agent.health().available {
+            return Err(reason(ErrorReason::AgentUnavailable));
+        }
+        Ok(agent)
     }
 
     pub fn connect(
@@ -268,8 +332,11 @@ impl Runtime {
                 .copied()
                 .filter(|method| {
                     *method != Method::SessionCreate
-                        || discovers_profiles
-                        || self.agent(LEGACY_PROFILE).is_some()
+                        || self.0.agents.iter().any(|agent| {
+                            (discovers_profiles || agent.profile.id.as_str() == LEGACY_PROFILE)
+                                && agent.health().available
+                                && profile_supports_method(&agent.profile, *method)
+                        })
                 })
                 .filter(|method| {
                     self.0
@@ -302,17 +369,20 @@ impl Runtime {
             return Ok(Some(ResponseResult::Hello(HelloResult {
                 version: Version::V1,
                 capabilities,
-                profiles: discovers_profiles.then(|| {
-                    self.0
-                        .agents
-                        .iter()
-                        .map(|agent| AgentProfile {
-                            profile_id: agent.profile.id.clone(),
-                            agent_kind: agent.profile.agent_kind.into(),
-                            label: agent.profile.label.into(),
-                        })
-                        .collect()
-                }),
+                profiles: discovers_profiles
+                    .then(|| {
+                        self.0
+                            .agents
+                            .iter()
+                            .filter(|agent| agent.health().available)
+                            .map(|agent| AgentProfile {
+                                profile_id: agent.profile.id.clone(),
+                                agent_kind: agent.profile.agent_kind.into(),
+                                label: agent.profile.label.into(),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|profiles| !profiles.is_empty()),
                 limits: Limits {
                     max_control_message_bytes: PositiveSafeInteger::new(
                         omuvo_protocol::MAX_CONTROL_MESSAGE_BYTES as u64,
