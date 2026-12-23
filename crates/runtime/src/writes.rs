@@ -5,7 +5,7 @@ use std::{
 
 use omuvo_agent_core::{
     Action, InteractionHandle, InteractionResponse as NativeResponse, NativeItem, StartOutcome,
-    TimelineUpdate, TurnIdentity, TurnInput,
+    TimelineUpdate, TurnIdentity, TurnInput, reported_model,
 };
 use omuvo_protocol::{
     ApprovalDecision, Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction,
@@ -37,6 +37,11 @@ enum Dispatch {
     Start(TurnInput, Option<u64>, Option<Id>),
     Stop,
     Interaction(Binding, InteractionHandle, NativeResponse),
+}
+
+enum Preparation {
+    Reused,
+    Resumed { model: Option<Id> },
 }
 
 impl Runtime {
@@ -288,6 +293,7 @@ impl Runtime {
                     turn_id: turn_id.clone(),
                     status: TurnStatus::Starting,
                     failure_code: None,
+                    reported_model: None,
                 });
                 state.commit(&details.session_id, vec![changed], None);
                 tokio::spawn(async move {
@@ -314,6 +320,7 @@ impl Runtime {
                     turn_id: id,
                     status: TurnStatus::Stopping,
                     failure_code: None,
+                    reported_model: None,
                 });
                 state.commit(&details.session_id, vec![changed], None);
                 if withdrawn {
@@ -644,10 +651,13 @@ impl Runtime {
             let Some(active) = session.active.as_mut() else {
                 return;
             };
-            if let Err(error) = preparation {
-                self.close_turn(&mut state, &session_id, TurnStatus::Failed, Some(error));
-                return;
-            }
+            let preparation = match preparation {
+                Ok(preparation) => preparation,
+                Err(error) => {
+                    self.close_turn(&mut state, &session_id, TurnStatus::Failed, Some(error));
+                    return;
+                }
+            };
             if !self
                 .agent(profile_id.as_str())
                 .is_some_and(|agent| agent.is_current(binding.generation))
@@ -695,6 +705,17 @@ impl Runtime {
             };
             active.dispatched = true;
             active.start = start;
+            let configuration = match preparation {
+                _ if input.model.is_some() => Some(None),
+                Preparation::Resumed { model } => Some(model),
+                Preparation::Reused => None,
+            };
+            if let Some(model) = configuration
+                && let Some(session) = state.sessions.get_mut(&session_id)
+                && let Some(change) = session.set_configured_model(model)
+            {
+                state.commit(&session_id, vec![change], None);
+            }
         }
 
         let result = binding
@@ -754,11 +775,11 @@ impl Runtime {
         binding: &Binding,
         loaded: bool,
         stale: bool,
-    ) -> Result<()> {
+    ) -> Result<Preparation> {
         workspace.verify()?;
         self.0.workspace.verify()?;
         if loaded && !stale {
-            return Ok(());
+            return Ok(Preparation::Reused);
         }
         if loaded && !binding.backend.released(native, true).await {
             return Err(reason(ErrorReason::SessionBusy));
@@ -779,7 +800,13 @@ impl Runtime {
         {
             return Err(reason(ErrorReason::WorkspaceChanged));
         }
-        workspace.verify()
+        workspace.verify()?;
+        Ok(Preparation::Resumed {
+            model: record
+                .model
+                .as_ref()
+                .and_then(|model| reported_model(model.as_str())),
+        })
     }
 
     pub(crate) fn confirm_start(
@@ -862,6 +889,7 @@ impl Runtime {
             turn_id: id,
             status,
             failure_code: None,
+            reported_model: None,
         });
         let mut changes = vec![changed];
         if let Some(user) = user {
@@ -965,7 +993,7 @@ impl Runtime {
                 .sessions
                 .get_mut(&id)
                 .expect("affected session exists");
-            finish_release(session);
+            let change = finish_release(session);
             session.preparing = false;
             session.generation += 1;
             let mut unsent = Vec::new();
@@ -980,6 +1008,9 @@ impl Runtime {
                 }
                 turn.dispatched
             });
+            if let Some(change) = change {
+                state.commit(&id, vec![change], None);
+            }
             for mut operation in unsent {
                 finish(
                     state,
@@ -1077,8 +1108,11 @@ impl Runtime {
             .active
             .take()
             .and_then(|mut turn| take_accepted(&mut turn.stop));
-        finish_release(session);
+        let change = finish_release(session);
         session.fresh = false;
+        if let Some(change) = change {
+            state.commit(session_id, vec![change], None);
+        }
         if let Some(mut operation) = unsent_stop {
             finish(
                 state,
@@ -1137,15 +1171,27 @@ impl Runtime {
                 TurnStatus::Unknown
             }
         };
-        let mut changes = vec![session.set_turn(Turn {
-            turn_id: restored.unwrap_or(&turn.id).clone(),
-            status: if restored.is_some() {
-                TurnStatus::Unknown
-            } else {
-                status
-            },
-            failure_code: restored.is_none().then(|| failure_code(status)).flatten(),
-        })];
+        let mut changes = vec![
+            session.set_turn(Turn {
+                turn_id: restored.unwrap_or(&turn.id).clone(),
+                status: if restored.is_some() {
+                    TurnStatus::Unknown
+                } else {
+                    status
+                },
+                failure_code: restored.is_none().then(|| failure_code(status)).flatten(),
+                reported_model: restored
+                    .and_then(|id| {
+                        session
+                            .last_native_snapshot
+                            .as_ref()?
+                            .turn
+                            .as_ref()
+                            .filter(|turn| &turn.turn_id == id)
+                    })
+                    .and_then(|turn| turn.reported_model.clone()),
+            }),
+        ];
         if restored.is_some() {
             session.loaded = false;
         }
@@ -1298,6 +1344,7 @@ impl Runtime {
             turn_id,
             status,
             failure_code: None,
+            reported_model: None,
         });
         finish(
             &state,

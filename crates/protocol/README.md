@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md)
 
+`SESSION_MODEL_CAPABILITY` 请求在会话订阅中区分原生配置和轮次报告模型。旧客户端不接收这些字段；模型标识沿用 Agent 选项的字节上限。见[模型契约](../../packages/contracts/v1/sessions.md#agent-报告的模型)。
+
 `Workbench.read` 与 `Workbench.save` 传输有界的工作台配置和显式保存的草稿。两端解码器校验相同的布局范围、记录数量、标识符和组织关系。运行层负责授权和条件写入。详见[续接契约](../../packages/contracts/v1/sessions.md#工作台续接)。
 
 `Agent.inspect` 返回有界的 Profile 能力和模型目录。解码器拒绝重复或无效的选项，以及没有指定模型的推理强度参数。目录访问与模型选择由运行层授权。详见[原生能力查询契约](../../packages/contracts/v1/sessions.md#原生能力查询)。

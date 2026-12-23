@@ -30,6 +30,7 @@ pub(crate) struct Peer {
     pub methods: Option<Vec<Method>>,
     pub inspected_profiles: HashMap<Id, (u64, Vec<ModelOption>)>,
     pub reports_profile_status: bool,
+    pub reports_model: bool,
     pub activity: Option<HashMap<Id, SessionActivity>>,
     pub tx: mpsc::Sender<Message>,
     subscriptions: HashMap<Id, Id>,
@@ -135,6 +136,10 @@ struct Commit {
 }
 
 impl Peer {
+    fn projection(&self) -> u8 {
+        u8::from(self.can_query_operations()) | (u8::from(self.reports_model) << 1)
+    }
+
     fn can_query_operations(&self) -> bool {
         self.methods
             .as_ref()
@@ -220,6 +225,7 @@ impl State {
                 methods: None,
                 inspected_profiles: HashMap::new(),
                 reports_profile_status: false,
+                reports_model: false,
                 activity: None,
                 tx,
                 subscriptions: HashMap::new(),
@@ -377,12 +383,12 @@ impl State {
         let mut sequence = session.seq;
         let mut reset = None;
         let mut replay = Vec::new();
-        if let Some((epoch, offset, operation_view)) = parsed {
+        if let Some((epoch, offset, projection)) = parsed {
             if epoch != session.epoch.as_str() {
                 reset = Some(ResetReason::EpochChanged);
             } else if offset > session.seq {
                 return Err(reason(ErrorReason::InvalidCursor));
-            } else if operation_view != Some(peer.can_query_operations()) {
+            } else if projection != Some(peer.projection()) {
                 reset = Some(ResetReason::ViewChanged);
             } else if session.history_retracted
                 || session.history_reset_at.is_some_and(|reset| offset < reset)
@@ -409,8 +415,15 @@ impl State {
         let view = if cursor.is_some() && reset.is_none() {
             SubscriptionView::Resume {}
         } else {
+            let mut snapshot = session.snapshot.clone();
+            if !peer.reports_model {
+                snapshot.session.configured_model = None;
+                if let Some(turn) = &mut snapshot.turn {
+                    turn.reported_model = None;
+                }
+            }
             SubscriptionView::Snapshot {
-                snapshot: Box::new(session.snapshot.clone()),
+                snapshot: Box::new(snapshot),
                 reset_reason: reset,
             }
         };
@@ -518,6 +531,15 @@ impl State {
         commit: &Commit,
     ) -> Message {
         let mut changes = commit.changes.clone();
+        if !peer.reports_model {
+            for change in &mut changes {
+                match change {
+                    Change::TurnSet { turn, .. } => turn.reported_model = None,
+                    Change::SessionUpdated { session, .. } => session.configured_model = None,
+                    _ => {}
+                }
+            }
+        }
         if commit.recipient.as_deref() != Some(peer.principal.as_str())
             || !peer.can_query_operations()
         {
@@ -542,7 +564,7 @@ impl State {
     }
 
     fn cursor(&self, peer: &Peer, session: &Id, epoch: &Id, sequence: u64) -> Id {
-        let view = u8::from(peer.can_query_operations());
+        let view = peer.projection();
         let payload = format!("{}.{}.{view}", epoch.as_str(), sequence);
         let mut mac = self.mac(&peer.principal, session);
         mac.update(payload.as_bytes());
@@ -554,7 +576,7 @@ impl State {
         principal: &str,
         session: &Id,
         cursor: &'a Id,
-    ) -> Result<(&'a str, u64, Option<bool>)> {
+    ) -> Result<(&'a str, u64, Option<u8>)> {
         let invalid = || reason(ErrorReason::InvalidCursor);
         let (payload, signature) = cursor.as_str().rsplit_once('.').ok_or_else(invalid)?;
         let (epoch, offset) = payload.split_once('.').ok_or_else(invalid)?;
@@ -562,14 +584,15 @@ impl State {
         let mut mac = self.mac(principal, session);
         mac.update(payload.as_bytes());
         mac.verify_slice(&bytes).map_err(|_| invalid())?;
-        let (sequence, operation_view) = match offset.split_once('.') {
+        let (sequence, projection) = match offset.split_once('.') {
             None => (offset, None),
-            Some((sequence, "0")) => (sequence, Some(false)),
-            Some((sequence, "1")) => (sequence, Some(true)),
+            Some((sequence, view @ ("0" | "1" | "2" | "3"))) => {
+                (sequence, Some(view.as_bytes()[0] - b'0'))
+            }
             Some(_) => return Err(invalid()),
         };
         let seq = sequence.parse::<u64>().map_err(|_| invalid())?;
-        Ok((epoch, seq, operation_view))
+        Ok((epoch, seq, projection))
     }
 
     fn mac(&self, principal: &str, session: &Id) -> Hmac<Sha256> {
@@ -676,7 +699,16 @@ impl Session {
         self.history_reset_at = Some(self.seq + 1);
     }
 
-    pub fn set_turn(&mut self, turn: Turn) -> Change {
+    pub fn set_turn(&mut self, mut turn: Turn) -> Change {
+        if turn.reported_model.is_none()
+            && let Some(current) = self
+                .snapshot
+                .turn
+                .as_ref()
+                .filter(|current| current.turn_id == turn.turn_id)
+        {
+            turn.reported_model.clone_from(&current.reported_model);
+        }
         self.snapshot.turn = Some(turn.clone());
         self.snapshot.revision = new_id();
         Change::TurnSet {
@@ -780,6 +812,7 @@ mod tests {
             updated_at: None,
             workspace_id: None,
             workspace_label: None,
+            configured_model: None,
         }
     }
 
@@ -801,6 +834,7 @@ mod tests {
                 turn_id: new_id(),
                 status: TurnStatus::Completed,
                 failure_code: None,
+                reported_model: None,
             });
             (id, session)
         };
@@ -842,6 +876,7 @@ mod tests {
                 turn_id: new_id(),
                 status: TurnStatus::Running,
                 failure_code: None,
+                reported_model: None,
             });
             state.commit(&id, vec![change], None);
         }
@@ -850,6 +885,75 @@ mod tests {
         assert_eq!(messages.len(), QUEUE_CAPACITY);
         assert!(messages.is_closed());
         assert!(legacy_messages.try_recv().is_err());
+        drop(state);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn model_projection_is_opt_in_for_snapshots_events_and_resume() {
+        let path = std::env::temp_dir().join(format!("omuvo-model-{}", new_id().as_str()));
+        let store = Store::open(&path).unwrap();
+        let mut state = State::new(store, Workspace::pin(&path).unwrap()).unwrap();
+        let id = new_id();
+        let mut summary = fixture_summary(id.clone());
+        summary.configured_model = Some(Id::new("base").unwrap());
+        let mut session = Session::new("native".into(), summary.clone(), None);
+        let turn = Turn {
+            turn_id: new_id(),
+            status: TurnStatus::Running,
+            reported_model: Some(Id::new("routed").unwrap()),
+            failure_code: None,
+        };
+        let change = session.set_turn(turn.clone());
+        state.sessions.insert(id.clone(), session);
+        let (legacy, mut old_events) = state.connect("owner", Access::Observe).unwrap();
+        let (client, mut events) = state.connect("owner", Access::Observe).unwrap();
+        state.peers.get_mut(&client).unwrap().reports_model = true;
+        state.subscribe(&legacy, new_id(), &id, None).unwrap();
+        let initial = subscription_result(&mut old_events);
+        let SubscriptionView::Snapshot { snapshot, .. } = initial.view else {
+            panic!("expected a legacy snapshot");
+        };
+        assert_eq!(snapshot.session.configured_model, None);
+        assert_eq!(snapshot.turn.unwrap().reported_model, None);
+        state
+            .subscribe(&client, new_id(), &id, Some(&initial.cursor))
+            .unwrap();
+        let SubscriptionView::Snapshot {
+            snapshot,
+            reset_reason,
+        } = subscription_result(&mut events).view
+        else {
+            panic!("expected a model-aware snapshot");
+        };
+        assert_eq!(reset_reason, Some(ResetReason::ViewChanged));
+        assert_eq!(snapshot.session.configured_model, summary.configured_model);
+        assert_eq!(snapshot.turn, Some(turn));
+        state.commit(
+            &id,
+            vec![
+                Change::SessionUpdated {
+                    session: summary,
+                    revision: new_id(),
+                },
+                change,
+            ],
+            None,
+        );
+        for (queue, visible) in [(&mut old_events, false), (&mut events, true)] {
+            let Message::Event(event) = queue.try_recv().unwrap() else {
+                panic!("expected a delta");
+            };
+            let [
+                Change::SessionUpdated { session, .. },
+                Change::TurnSet { turn, .. },
+            ] = &event.data.changes[..]
+            else {
+                panic!("expected model changes");
+            };
+            assert_eq!(session.configured_model.is_some(), visible);
+            assert_eq!(turn.reported_model.is_some(), visible);
+        }
         drop(state);
         std::fs::remove_dir_all(path).unwrap();
     }

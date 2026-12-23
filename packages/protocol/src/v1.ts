@@ -52,6 +52,7 @@ export {
   MAX_SAVED_WORKSPACES,
   MAX_WORKBENCH_STATE_BYTES,
   SESSION_ACTIVITY_CAPABILITY,
+  SESSION_MODEL_CAPABILITY,
 } from './v1.generated.ts';
 export type * from './v1.generated.ts';
 
@@ -193,6 +194,9 @@ function validScalarConstraints(value: unknown): boolean {
   }
   return Object.entries(value).every(([key, entry]: [string, unknown]) => {
     switch (key) {
+      case 'reportedModel':
+      case 'configuredModel':
+        return typeof entry === 'string' && validAgentOption(entry);
       case 'seq':
         return (
           typeof entry === 'string' &&
@@ -425,8 +429,11 @@ function validMessage(message: Message): boolean {
       );
     }
     if ('sessions' in message.result) {
-      const { profileStatus } = message.result;
-      return profileStatus === undefined || validProfileStatus(profileStatus);
+      const { profileStatus, sessions } = message.result;
+      return (
+        (profileStatus === undefined || validProfileStatus(profileStatus)) &&
+        sessions.every((session) => session.configuredModel === undefined)
+      );
     }
     if ('timeline' in message.result) {
       const { beforeItemId, timeline } = message.result;

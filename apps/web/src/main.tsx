@@ -22,7 +22,7 @@ import type {
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
 import { AgentControls } from './AgentControls';
-import { resolveModelSelection, type ModelSelection } from './modelSelection';
+import { resolveModelSelection, sessionModel, type ModelSelection } from './modelSelection';
 import { useAgentInspection } from './useAgentInspection';
 import {
   appendAttachments,
@@ -349,6 +349,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const title = currentSession?.title || translate('session.new');
   const authorizedSessionId =
     view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
+  const observedModel = authorizedSessionId ? sessionModel(snapshot) : undefined;
+  const modelStatus = observedModel
+    ? labels[observedModel.source] + ': ' + observedModel.name
+    : undefined;
   const canConfirmContinuation =
     mayContinueAfterUnknown &&
     Boolean(authorizedSessionId && snapshot?.revision && turn) &&
@@ -944,6 +948,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   return (
     <Workbench
       agentName={agentName}
+      modelStatus={modelStatus}
       open={open}
       setOpen={setOpen}
       narrow={narrow}
@@ -1275,6 +1280,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                   agentControlsKey === key && (
                     <AgentControls
                       profile={selectedProfile}
+                      modelStatus={modelStatus}
                       inspect={inspect}
                       inspection={inspection}
                       selected={selection}

@@ -21,6 +21,7 @@ export const MAX_SAVED_WORKSPACES = 32;
 export const MAX_WORKBENCH_STATE_BYTES = 32768;
 export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
 export const SESSION_ACTIVITY_CAPABILITY = 'Session.activity';
+export const SESSION_MODEL_CAPABILITY = 'Session.model';
 
 export type ActivityAttention = "approval" | "input";
 
@@ -450,6 +451,7 @@ export type SessionSubscribeResult = {
 export type SessionSummary = {
   agentKind: string;
   archived: boolean;
+  configuredModel?: Id;
   createdAt?: UtcTimestamp;
   profileId: Id;
   sessionId: Id;
@@ -559,6 +561,7 @@ export type ToolPolicy = "read_only" | "ask_read" | "disabled";
 
 export type Turn = {
   failureCode?: ErrorCode;
+  reportedModel?: Id;
   status: TurnStatus;
   turnId: Id;
 };

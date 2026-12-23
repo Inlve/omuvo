@@ -1,5 +1,11 @@
 [
   {
+    "name": "reported-model-byte-limit",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"4\",\"cursor\":\"cursor\",\"data\":{\"sessionId\":\"session\",\"changes\":[{\"kind\":\"session_updated\",\"session\":{\"sessionId\":\"session\",\"profileId\":\"profile\",\"agentKind\":\"fixture\",\"title\":\"Session\",\"archived\":false,\"configuredModel\":\"provider/base\"},\"revision\":\"rev\"},{\"kind\":\"turn_set\",\"turn\":{\"turnId\":\"turn\",\"status\":\"running\",\"reportedModel\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"revision\":\"rev\"}]}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "workbench-save-requires-no-operation-id",
     "valid": false,
     "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\"},\"operationId\":\"write\"}",

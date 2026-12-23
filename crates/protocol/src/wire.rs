@@ -406,6 +406,7 @@ object!(Limits {
 pub const AGENT_PROFILES_CAPABILITY: &str = "Agent.profiles";
 pub const AGENT_PROFILE_STATUS_CAPABILITY: &str = "Agent.profileStatus";
 pub const SESSION_ACTIVITY_CAPABILITY: &str = "Session.activity";
+pub const SESSION_MODEL_CAPABILITY: &str = "Session.model";
 
 string_enum!(ActivityAttention, "lowercase", Approval, Input);
 object!(SessionActivity { session_id: Id, } optional {
@@ -467,6 +468,7 @@ object!(SessionSummary {
     session_id: Id, profile_id: Id, agent_kind: String, title: String, archived: bool,
 } optional {
     created_at: UtcTimestamp, updated_at: UtcTimestamp, workspace_id: Id, workspace_label: String,
+    configured_model: Id,
 });
 
 object!(SessionSubscribeResult {
@@ -531,7 +533,7 @@ object!(SessionUnsubscribeResult {
 object!(SessionSnapshot {
     session: SessionSummary, revision: Id, interactions: Vec<Interaction>, timeline: Timeline,
 } optional { turn: Turn, });
-object!(Turn { turn_id: Id, status: TurnStatus, } optional { failure_code: ErrorCode, });
+object!(Turn { turn_id: Id, status: TurnStatus, } optional { failure_code: ErrorCode, reported_model: Id, });
 object!(Timeline { items: Vec<TimelineItem>, earlier: Earlier, });
 object!(SessionHistoryResult {
     session_id: Id,
@@ -953,10 +955,30 @@ impl Message {
                                     .all(|entry| entry.status.is_some() && entry.valid_shape())
                         })
                 }
-                ResponseResult::SessionList(list) => list
-                    .profile_status
-                    .as_deref()
-                    .is_none_or(valid_profile_status),
+                ResponseResult::SessionList(list) => {
+                    list.profile_status
+                        .as_deref()
+                        .is_none_or(valid_profile_status)
+                        && list
+                            .sessions
+                            .iter()
+                            .all(|session| session.configured_model.is_none())
+                }
+                ResponseResult::Subscribe(result) => match &result.view {
+                    SubscriptionView::Snapshot { snapshot, .. } => {
+                        snapshot
+                            .session
+                            .configured_model
+                            .as_ref()
+                            .is_none_or(valid_agent_option_id)
+                            && snapshot
+                                .turn
+                                .as_ref()
+                                .and_then(|turn| turn.reported_model.as_ref())
+                                .is_none_or(valid_agent_option_id)
+                    }
+                    SubscriptionView::Resume {} => true,
+                },
                 ResponseResult::History(history) => history.valid_shape(),
                 ResponseResult::AgentInspect(inspection) => inspection.valid_shape(),
                 ResponseResult::Workbench(workbench) => workbench
@@ -972,7 +994,20 @@ impl Message {
                 }
                 _ => true,
             },
-            Self::Event(event) => !event.data.changes.is_empty(),
+            Self::Event(event) => {
+                !event.data.changes.is_empty()
+                    && event.data.changes.iter().all(|change| match change {
+                        Change::TurnSet { turn, .. } => turn
+                            .reported_model
+                            .as_ref()
+                            .is_none_or(valid_agent_option_id),
+                        Change::SessionUpdated { session, .. } => session
+                            .configured_model
+                            .as_ref()
+                            .is_none_or(valid_agent_option_id),
+                        _ => true,
+                    })
+            }
             Self::Activity(event) => event.data.valid_shape(),
             _ => true,
         }

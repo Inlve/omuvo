@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use omuvo_agent_core::{ItemKey, TURN_DISPATCH_TIMEOUT, TurnTimeouts};
+use omuvo_agent_core::{ItemKey, TURN_DISPATCH_TIMEOUT, TurnTimeouts, reported_model};
 use omuvo_protocol::{TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
@@ -251,6 +251,7 @@ pub(crate) struct Turn<'a> {
     adapter: Weak<Inner>,
     request_id: Uuid,
     native: Option<TurnIdentity>,
+    model: Option<Id>,
     streamed: usize,
     projected: bool,
     outcome: TurnStatus,
@@ -271,6 +272,7 @@ impl<'a> Turn<'a> {
             adapter,
             request_id: Uuid::new_v4(),
             native: None,
+            model: None,
             streamed: 0,
             projected: false,
             outcome: TurnStatus::Unknown,
@@ -601,6 +603,25 @@ impl<'a> Turn<'a> {
             return Err(Error::OutcomeUnknown);
         };
         let native_id = Id::new(&native.native_id).map_err(|_| Error::OutcomeUnknown)?;
+        let message = &frame["message"];
+        if matches!(
+            frame["type"].as_str(),
+            Some("message_start" | "message_end")
+        ) && let Some(model) = message["model"]
+            .as_str()
+            .and_then(reported_model)
+            .filter(|model| self.model.as_ref() != Some(model))
+        {
+            self.events
+                .send(Event::ModelReported {
+                    session_id: self.session.to_string(),
+                    turn: native.clone(),
+                    model: model.clone(),
+                })
+                .await
+                .map_err(|_| Error::OutcomeUnknown)?;
+            self.model = Some(model);
+        }
         if frame["type"] == "message_start" {
             self.outcome = TurnStatus::Unknown;
             self.streamed = 0;
@@ -636,7 +657,6 @@ impl<'a> Turn<'a> {
                     .map_err(|_| Error::OutcomeUnknown)?;
             }
         }
-        let message = &frame["message"];
         if frame["type"] == "message_end" && message["role"] == "assistant" {
             self.outcome = assistant_outcome(message);
             self.final_item = public_text(&message["content"]).map(|text| {
@@ -675,6 +695,48 @@ fn text_status(status: TurnStatus) -> TextStatus {
 #[cfg(test)]
 mod supervision_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reports_distinct_assistant_models_on_the_bound_turn() {
+        let session = Uuid::new_v4();
+        let id = Id::new("fixture-turn").unwrap();
+        let (events, mut receiver) = mpsc::channel(10);
+        let mut turn = Turn::new(session, id.clone(), &events, Weak::new());
+        let mut frame = json!({
+            "type": "message_start",
+            "message": {"role": "assistant", "model": "fixture-first"}
+        });
+        assert!(matches!(
+            turn.observe(&frame).await,
+            Err(Error::OutcomeUnknown)
+        ));
+        assert!(receiver.try_recv().is_err());
+        turn.native = Some(TurnIdentity {
+            native_id: "12345678".to_owned(),
+            public_hint: Some(id),
+        });
+        turn.observe(&frame).await.unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Event::ModelReported { session_id, turn, model }
+                if session_id == session.to_string()
+                    && turn.native_id == "12345678"
+                    && model.as_str() == "fixture-first"
+        ));
+        frame["type"] = json!("message_end");
+        turn.observe(&frame).await.unwrap();
+        assert!(receiver.try_recv().is_err());
+        frame["message"]["role"] = json!("user");
+        frame["message"]["model"] = json!("fixture-next");
+        turn.observe(&frame).await.unwrap();
+        assert!(receiver.try_recv().is_err());
+        frame["message"]["role"] = json!("assistant");
+        turn.observe(&frame).await.unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Event::ModelReported { model, .. } if model.as_str() == "fixture-next"
+        ));
+    }
 
     #[test]
     fn pi_heartbeat_and_retry_metadata_do_not_refresh_silence() {

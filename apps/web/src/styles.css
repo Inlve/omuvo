@@ -195,6 +195,7 @@ svg {
   white-space: nowrap;
 }
 .status-agent {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -203,10 +204,23 @@ svg {
   font-size: 11px;
   color: var(--text-muted);
 }
-.status-agent span {
+.status-agent > span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+.status-model {
+  max-width: min(36vw, 36ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-inline-start: 5px;
+}
+.session-model {
+  overflow-wrap: anywhere;
+}
+.session-model small {
+  display: block;
+  margin-top: 3px;
 }
 .status-agent button {
   background: transparent;

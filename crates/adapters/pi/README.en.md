@@ -4,6 +4,8 @@ English · [简体中文](README.md)
 
 Profile inspection reports the current text-only integration. Native history can show bounded tool status metadata on the active parent chain. Tool arguments and results remain private.
 
+The turn model comes from native assistant messages bound to the user entry, and from the active parent chain in history. Native retries can update the model in the same turn. The adapter does not guess a default when there is no valid report. A name reported by Pi does not establish the backend used by a gateway.
+
 The Runtime starts the installed Pi 1.9.0 CLI in native JSONL RPC mode. Discovery checks that version in a temporary home without a model request. Sending a message uses Pi's configured model and provider on the Runtime host.
 
 The text profile lists and reads native history, reserves new session IDs, streams user-visible assistant text, stops a turn and resumes the exact validated session file. The first prompt starts a session RPC child. After normal completion, the bidirectional channel stays open across turns and client reloads.

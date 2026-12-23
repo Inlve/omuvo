@@ -26,4 +26,6 @@ Session creation, turn start and stop, and interaction responses return an opera
 
 Call `inspect(profileId)` on explicit request to read the selected Profile's advertised policy and model options. The SDK checks the returned Profile ID and requires negotiated inspection support before sending model or effort overrides. The Runtime still checks whether the Profile and current turn can use the choices.
 
+Session subscriptions request the `Session.model` projection by default. Read the optional native session setting and Agent-reported model from the applied snapshot or changes. Older runtimes can omit them without changing how callers subscribe.
+
 Run pnpm --filter @omuvo/client test for deterministic transport fault tests and pnpm --filter @omuvo/client typecheck for the browser SDK's TypeScript checks.

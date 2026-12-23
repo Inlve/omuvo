@@ -1,5 +1,5 @@
 use omuvo_agent_core::{
-    Event, ItemKey, NativeHistory, NativeHistoryTurn, NativeItem, TurnIdentity,
+    Event, ItemKey, NativeHistory, NativeHistoryTurn, NativeItem, TurnIdentity, reported_model,
 };
 use omuvo_protocol::{Earlier, TextStatus, TimelineItem, TurnStatus};
 use serde_json::Value;
@@ -38,6 +38,7 @@ pub(crate) fn history(thread: &Value, requested: &str, paging: bool) -> Option<N
             status: turn_status(native).unwrap_or(TurnStatus::Unknown),
             items: Vec::new(),
             allows_text_continuation: false,
+            model: None,
         };
         if let Some(items) = native["items"].as_array() {
             if items.len() > item_limit {
@@ -75,6 +76,11 @@ pub(crate) fn notification(method: &str, params: &Value) -> Option<Event> {
             session_id,
             turn: identity(native_id(&params["turn"], "id")?),
             status: turn_status(&params["turn"])?,
+        },
+        "model/rerouted" => Event::ModelReported {
+            session_id,
+            turn: identity(native_id(params, "turnId")?),
+            model: reported_model(field(params, "toModel")?)?,
         },
         "item/started" | "item/completed" => Event::Item {
             session_id,

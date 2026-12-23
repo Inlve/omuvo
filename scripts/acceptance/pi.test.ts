@@ -20,6 +20,7 @@ async function send(page: Page, prompt: string, turn: number, complete: () => vo
     .getByText(`Local Pi fixture reply ${turn}`, { exact: true })
     .waitFor({ timeout: 45_000 });
   await stop.waitFor();
+  await page.locator('.status-model').filter({ hasText: '本轮模型: fixture' }).waitFor();
   complete();
   await stop.waitFor({ state: 'detached' });
   await submit.waitFor();
@@ -127,6 +128,7 @@ test(
       .first()
       .click();
     await chromePage.locator('.composer .provider').filter({ hasText: 'Pi' }).waitFor();
+    await chromePage.locator('.status-model').filter({ hasText: '上轮模型: fixture' }).waitFor();
     for (const prompt of prompts) {
       await chromePage
         .getByRole('article', { name: '你' })

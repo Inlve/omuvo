@@ -8,7 +8,7 @@ use omuvo_protocol::{
     MAX_HISTORY_PAGE_ITEMS, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_PROMPT_BYTES,
     MAX_SAVED_ASSIGNMENTS, MAX_SAVED_DRAFTS, MAX_SAVED_LABEL_BYTES, MAX_SAVED_OFFSET,
     MAX_SAVED_POSITIONS, MAX_SAVED_PROJECTS, MAX_SAVED_WORKSPACES, MAX_WORKBENCH_STATE_BYTES,
-    Message, SESSION_ACTIVITY_CAPABILITY,
+    Message, SESSION_ACTIVITY_CAPABILITY, SESSION_MODEL_CAPABILITY,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -113,7 +113,8 @@ fn render_typescript(schema: &Value) -> Result<String, Box<dyn Error>> {
          export const MAX_SAVED_WORKSPACES = {MAX_SAVED_WORKSPACES};\n\
          export const MAX_WORKBENCH_STATE_BYTES = {MAX_WORKBENCH_STATE_BYTES};\n\
          export const AGENT_PROFILE_STATUS_CAPABILITY = '{AGENT_PROFILE_STATUS_CAPABILITY}';\n\
-         export const SESSION_ACTIVITY_CAPABILITY = '{SESSION_ACTIVITY_CAPABILITY}';\n\n"
+         export const SESSION_ACTIVITY_CAPABILITY = '{SESSION_ACTIVITY_CAPABILITY}';\n\
+         export const SESSION_MODEL_CAPABILITY = '{SESSION_MODEL_CAPABILITY}';\n\n"
     );
     if let Some(definitions) = schema["$defs"].as_object() {
         for (name, definition) in definitions {

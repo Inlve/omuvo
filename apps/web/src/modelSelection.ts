@@ -1,4 +1,17 @@
-import type { AgentInspectResult, AgentProfile } from '@omuvo/protocol/v1';
+import type { AgentInspectResult, AgentProfile, SessionSnapshot } from '@omuvo/protocol/v1';
+
+export function sessionModel(snapshot?: SessionSnapshot) {
+  const turn = snapshot?.turn;
+  if (turn?.reportedModel) {
+    const active =
+      turn.status === 'starting' || turn.status === 'running' || turn.status === 'stopping';
+    return { source: active ? 'activeModel' : 'lastModel', name: turn.reportedModel } as const;
+  }
+  if (snapshot?.session.configuredModel) {
+    return { source: 'configuredModel', name: snapshot.session.configuredModel } as const;
+  }
+  return undefined;
+}
 
 type ProfileIdentity = Pick<AgentProfile, 'profileId' | 'agentKind'>;
 

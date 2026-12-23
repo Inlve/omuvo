@@ -21,8 +21,8 @@ use omuvo_protocol::{
     AGENT_PROFILE_STATUS_CAPABILITY, AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed,
     ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method,
     NegotiationError, PositiveSafeInteger, ProfileStatus, Request, Response, ResponseKind,
-    ResponseResult, SESSION_ACTIVITY_CAPABILITY, SessionUnsubscribeResult, Version, WireError,
-    negotiate_v1,
+    ResponseResult, SESSION_ACTIVITY_CAPABILITY, SESSION_MODEL_CAPABILITY,
+    SessionUnsubscribeResult, Version, WireError, negotiate_v1,
 };
 use tokio::sync::{Semaphore, mpsc};
 
@@ -500,6 +500,11 @@ impl Runtime {
             if state.deliver(peer, response) {
                 let client = state.peers.get_mut(peer).expect("negotiating peer exists");
                 client.reports_profile_status = reports_profile_status;
+                client.reports_model = selected.contains(&Method::SessionSubscribe)
+                    && params
+                        .requested_capabilities
+                        .iter()
+                        .any(|name| name.as_str() == SESSION_MODEL_CAPABILITY);
                 client.methods = Some(selected);
                 client.activity = activity.map(|entries| {
                     entries
@@ -564,6 +569,9 @@ impl Runtime {
                 let (mut result, failed) = self
                     .list(&principal, params, reports_profile_status)
                     .await?;
+                for session in &mut result.sessions {
+                    session.configured_model = None;
+                }
                 let state = self.state();
                 if reports_profile_status {
                     let methods = state

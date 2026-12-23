@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat};
-use omuvo_agent_core::{ItemKey, NativeHistoryTurn, NativeItem, ToolHistory};
+use omuvo_agent_core::{ItemKey, NativeHistoryTurn, NativeItem, ToolHistory, reported_model};
 use omuvo_protocol::{TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
 use serde_json::Value;
 
@@ -243,6 +243,7 @@ impl Directory {
                 id: key.id.to_string(),
                 directory: Some(directory),
                 title: title(&mut reader)?,
+                model: None,
                 created_at: header["timestamp"].as_str().and_then(timestamp),
                 updated_at,
             },
@@ -379,6 +380,7 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                     },
                     status: TurnStatus::Unknown,
                     items: vec![item(&id, &id, &text, None)],
+                    model: None,
                     allows_text_continuation: false,
                 });
             }
@@ -386,6 +388,9 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                 let Some(turn) = turns.back_mut() else {
                     continue;
                 };
+                if let Some(model) = message["model"].as_str().and_then(reported_model) {
+                    turn.model = Some(model);
+                }
                 let user = Id::new(&turn.identity.native_id).map_err(|_| Error::Unavailable)?;
                 if let Some(content) = message["content"].as_array() {
                     for block in content {

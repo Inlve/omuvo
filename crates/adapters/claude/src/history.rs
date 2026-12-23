@@ -9,7 +9,7 @@ use std::{
 use chrono::{DateTime, SecondsFormat};
 use omuvo_agent_core::{
     ItemKey, NativeHistory, NativeHistoryTurn, NativeItem, NativeSession, NativeSessionPage,
-    ToolHistory,
+    ToolHistory, reported_model,
 };
 use omuvo_protocol::{Earlier, Id, TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
 use serde_json::Value;
@@ -29,6 +29,7 @@ struct HistoryTurn {
     id: Uuid,
     user: String,
     assistant: Option<String>,
+    model: Option<Id>,
     tools: ToolHistory,
     status: TurnStatus,
     allows_text_continuation: bool,
@@ -43,6 +44,7 @@ struct HistoryLink {
     parent: Option<Uuid>,
     tools: Vec<ToolChange>,
     assistant: Option<String>,
+    model: Option<Id>,
     status: Option<TurnStatus>,
 }
 
@@ -70,6 +72,9 @@ impl TranscriptBranch {
             }
             if let Some(text) = link.assistant {
                 append_text(turn.assistant.get_or_insert_with(String::new), &text);
+            }
+            if link.model.is_some() {
+                turn.model = link.model;
             }
             if let Some(status) = link.status {
                 turn.status = status;
@@ -292,6 +297,7 @@ impl Directory {
                 id: id.to_string(),
                 directory: Some(directory),
                 title,
+                model: None,
                 created_at,
                 updated_at,
             },
@@ -377,6 +383,7 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                 id: entry,
                 user: text,
                 assistant: None,
+                model: None,
                 tools: ToolHistory::default(),
                 status: TurnStatus::Unknown,
                 allows_text_continuation,
@@ -387,6 +394,7 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                     parent: None,
                     tools: Vec::new(),
                     assistant: None,
+                    model: None,
                     status: None,
                 },
             );
@@ -425,6 +433,9 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                 parent,
                 tools: changes,
                 assistant: text,
+                model: (assistant && value["isApiErrorMessage"] != true)
+                    .then(|| assistant_model(&value["message"]))
+                    .flatten(),
                 status,
             },
         );
@@ -455,6 +466,7 @@ impl HistoryTurn {
             identity,
             status: self.status,
             items,
+            model: self.model,
             allows_text_continuation: self.allows_text_continuation,
         }
     }
@@ -560,6 +572,17 @@ fn belongs_to(record: &Value, session: Uuid) -> bool {
         .and_then(|id| parse_id(id).ok())
         == Some(session)
         && record["isSidechain"] != true
+}
+
+pub(crate) fn assistant_model(message: &Value) -> Option<Id> {
+    if message["role"] != "assistant" {
+        return None;
+    }
+    let name = message["model"].as_str()?;
+    if name == "<synthetic>" {
+        return None;
+    }
+    reported_model(name)
 }
 
 fn is_resume_placeholder(record: &Value) -> bool {

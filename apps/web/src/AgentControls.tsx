@@ -5,6 +5,7 @@ import { workbenchLabels as labels } from './workbenchLabels';
 
 export function AgentControls({
   profile,
+  modelStatus,
   inspect,
   inspection,
   selected,
@@ -14,6 +15,7 @@ export function AgentControls({
   busy,
 }: {
   profile?: Pick<AgentProfile, 'profileId' | 'agentKind'>;
+  modelStatus?: string;
   inspect: () => void;
   inspection?: { status: 'pending' | 'failed' } | { status: 'ready'; result: AgentInspectResult };
   selected?: ModelSelection;
@@ -45,6 +47,10 @@ export function AgentControls({
           {labels.close}
         </button>
       </div>
+      <p className="session-model">
+        {modelStatus ?? labels.unknownModel}
+        {modelStatus && <small>{labels.modelSource}</small>}
+      </p>
       {!canInspect && <p>{labels.inspectUnavailable}</p>}
       {inspection?.status === 'pending' && <p role="status">{labels.inspectLoading}</p>}
       {inspection?.status === 'failed' && <p role="status">{labels.inspectFailed}</p>}

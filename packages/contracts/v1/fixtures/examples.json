@@ -1,5 +1,10 @@
 [
   {
+    "name": "session-reported-and-configured-model",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.changed\",\"subscriptionId\":\"sub\",\"epoch\":\"epoch\",\"seq\":\"4\",\"cursor\":\"cursor\",\"data\":{\"sessionId\":\"session\",\"changes\":[{\"kind\":\"session_updated\",\"session\":{\"sessionId\":\"session\",\"profileId\":\"profile\",\"agentKind\":\"fixture\",\"title\":\"Session\",\"archived\":false,\"configuredModel\":\"provider/base\"},\"revision\":\"rev\"},{\"kind\":\"turn_set\",\"turn\":{\"turnId\":\"turn\",\"status\":\"running\",\"reportedModel\":\"provider/model:4b\"},\"revision\":\"rev\"}]}}"
+  },
+  {
     "name": "continue-after-unknown-receipt",
     "valid": true,
     "wire": "{\"kind\":\"response\",\"requestId\":\"continue-1\",\"result\":{\"operationId\":\"new-operation\",\"status\":\"accepted\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\"}}}"

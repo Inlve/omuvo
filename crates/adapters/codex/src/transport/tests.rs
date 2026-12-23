@@ -111,6 +111,61 @@ async fn sets_zero_unload_delay_on_managed_threads() {
 }
 
 #[tokio::test]
+async fn reads_configured_models_without_claiming_a_historical_turn_model() {
+    let (transport, _events, mut input, mut output) = pair();
+    let adapter = crate::CodexAdapter {
+        transport,
+        features: Default::default(),
+    };
+    let calls = tokio::spawn(async move {
+        let cwd = std::env::temp_dir();
+        let created = adapter.create(&cwd).await.unwrap().unwrap();
+        assert_eq!(created.model.unwrap().as_str(), "configured-new");
+        let resumed = adapter.resume("managed", &cwd).await.unwrap().unwrap();
+        assert_eq!(resumed.model.unwrap().as_str(), "configured-resumed");
+        let history = adapter.read("managed").await.unwrap();
+        assert_eq!(
+            history.session.model.unwrap().as_str(),
+            "configured-persisted"
+        );
+        assert_eq!(history.turns.len(), 1);
+        assert!(history.turns[0].model.is_none());
+        let history = adapter.read("managed").await.unwrap();
+        assert!(history.session.model.is_none());
+    });
+    for (method, result) in [
+        (
+            "thread/start",
+            json!({ "thread": { "id": "managed", "model": "stale" }, "model": "configured-new" }),
+        ),
+        (
+            "thread/resume",
+            json!({ "thread": { "id": "managed" }, "model": "configured-resumed" }),
+        ),
+        (
+            "thread/read",
+            json!({ "thread": {
+                "id": "managed", "model": "configured-persisted",
+                "turns": [{ "id": "previous", "status": "completed" }]
+            } }),
+        ),
+        (
+            "thread/read",
+            json!({ "thread": { "id": "managed", "model": "https://example/model" } }),
+        ),
+    ] {
+        let request = read(&mut input).await;
+        assert_eq!(request["method"], method);
+        send(
+            &mut output,
+            json!({ "id": request["id"], "result": result }),
+        )
+        .await;
+    }
+    calls.await.unwrap();
+}
+
+#[tokio::test]
 async fn matches_native_responses_and_preserves_thread_events() {
     let (transport, mut events, mut input, mut output) = pair();
     let pending = tokio::spawn(async move {
@@ -545,6 +600,16 @@ async fn binds_early_codex_events_to_the_acknowledged_native_turn() {
         "id": 12, "method": "item/commandExecution/requestApproval",
         "params": { "threadId": "example", "turnId": "new", "itemId": "item-new", "command": "printf new" }
     })).await;
+    for (turn, model) in [
+        ("old", "stale-model"),
+        ("new", "openai/rerouted-model"),
+        ("new", "https://example/model"),
+    ] {
+        send(&mut output, json!({
+            "method": "model/rerouted",
+            "params": { "threadId": "example", "turnId": turn, "fromModel": "initial", "toModel": model, "reason": "highRiskCyberActivity" }
+        })).await;
+    }
     assert!(events.try_recv().is_err());
     send(
         &mut output,
@@ -562,6 +627,10 @@ async fn binds_early_codex_events_to_the_acknowledged_native_turn() {
     assert!(
         matches!(events.recv().await.unwrap(), Event::InteractionRequested { turn, .. }
         if turn.native_id == "new" && turn.public_hint.as_ref() == Some(&public))
+    );
+    assert!(
+        matches!(events.recv().await.unwrap(), Event::ModelReported { turn, model, .. }
+        if turn.native_id == "new" && turn.public_hint.as_ref() == Some(&public) && model.as_str() == "openai/rerouted-model")
     );
     assert!(events.try_recv().is_err());
 }
@@ -680,6 +749,10 @@ async fn terminal_evidence_retains_matching_timeline_before_the_reply() {
         "method": "item/agentMessage/delta",
         "params": { "threadId": "example", "turnId": "new", "itemId": "item", "delta": "answer" }
     })).await;
+    send(&mut output, json!({
+        "method": "model/rerouted",
+        "params": { "threadId": "example", "turnId": "new", "fromModel": "initial", "toModel": "rerouted", "reason": "highRiskCyberActivity" }
+    })).await;
     send(
         &mut output,
         json!({
@@ -688,6 +761,10 @@ async fn terminal_evidence_retains_matching_timeline_before_the_reply() {
         }),
     )
     .await;
+    send(&mut output, json!({
+        "method": "model/rerouted",
+        "params": { "threadId": "example", "turnId": "new", "fromModel": "initial", "toModel": "late", "reason": "highRiskCyberActivity" }
+    })).await;
     send(
         &mut output,
         json!({
@@ -708,8 +785,8 @@ async fn terminal_evidence_retains_matching_timeline_before_the_reply() {
     assert_eq!(turn.native_id, "new");
     assert_eq!(turn.public_hint, Some(Id::new("reserved").unwrap()));
     assert!(
-        matches!(updates.as_slice(), [TimelineUpdate::Item(item), TimelineUpdate::Text { item: key, text }]
-        if key == &item.key && text == "answer")
+        matches!(updates.as_slice(), [TimelineUpdate::Item(item), TimelineUpdate::Text { item: key, text }, TimelineUpdate::Model(model)]
+        if key == &item.key && text == "answer" && model.as_str() == "rerouted")
     );
     assert!(events.try_recv().is_err());
 }

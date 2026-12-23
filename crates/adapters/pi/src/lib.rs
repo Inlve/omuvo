@@ -468,6 +468,7 @@ fn fresh(id: Uuid, cwd: PathBuf) -> NativeSession {
         id: id.to_string(),
         directory: Some(cwd),
         title: None,
+        model: None,
         created_at: None,
         updated_at: None,
     }

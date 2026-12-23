@@ -31,7 +31,13 @@ const history = readingHistory
     }))
   : [];
 const threads = [
-  { id: 'native-existing', cwd: workspace, preview: 'Existing history', turns: history },
+  {
+    id: 'native-existing',
+    cwd: workspace,
+    preview: 'Existing history',
+    turns: history,
+    model: composer ? 'fixture-configured' : undefined,
+  },
   { id: 'native-other', cwd: workspace, preview: 'Other history', turns: [] },
 ];
 let turnCount = 0;
@@ -193,6 +199,9 @@ input.on('line', (line) => {
         break;
       }
       notify('turn/started', { threadId, turn });
+      if (composer && request.params.model) {
+        notify('model/rerouted', { threadId, turnId: turn.id, toModel: 'fixture-routed' });
+      }
       if (composer) {
         notify('item/completed', {
           threadId,

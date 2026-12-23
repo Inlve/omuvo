@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AgentInspectResult } from '@omuvo/protocol/v1';
-import { resolveModelSelection } from '../src/modelSelection.ts';
+import type { AgentInspectResult, SessionSnapshot } from '@omuvo/protocol/v1';
+import { resolveModelSelection, sessionModel } from '../src/modelSelection.ts';
 
 const profile = { profileId: 'profile-a', agentKind: 'codex' } as const;
 const selection = { ...profile, model: 'fixture-text', effort: 'high' };
+
+test('model evidence belongs to the selected session and the latest turn only', () => {
+  const snapshot: SessionSnapshot = {
+    session: { ...profile, sessionId: 'one', title: 'Test', archived: false },
+    interactions: [],
+    revision: 'v1',
+    timeline: { items: [], earlier: 'none' },
+  };
+  assert.equal(sessionModel(), undefined);
+  assert.equal(sessionModel(snapshot), undefined);
+  snapshot.session.configuredModel = 'base';
+  assert.deepEqual(sessionModel(snapshot), { source: 'configuredModel', name: 'base' });
+  snapshot.turn = { turnId: 'first', status: 'running', reportedModel: 'routed' };
+  assert.deepEqual(sessionModel(snapshot), { source: 'activeModel', name: 'routed' });
+  snapshot.turn.status = 'completed';
+  assert.deepEqual(sessionModel(snapshot), { source: 'lastModel', name: 'routed' });
+  snapshot.turn = { turnId: 'second', status: 'starting' };
+  assert.deepEqual(sessionModel(snapshot), { source: 'configuredModel', name: 'base' });
+});
 const catalog: AgentInspectResult = {
   profileId: profile.profileId,
   policy: 'read_only',

@@ -3,7 +3,7 @@ use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc, time::Dur
 use omuvo_agent_core::{
     NativeItem, SESSION_IDLE_TIMEOUT, TURN_DISPATCH_TIMEOUT, TurnIdentity, TurnTimeouts,
 };
-use omuvo_protocol::{TextStatus, TurnStatus};
+use omuvo_protocol::{Id, TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::{
     Error, Event,
     controls::{CLI_VERSION, Controls, SETTINGS, TurnControls},
-    history::{assistant_item, public_text, user_item},
+    history::{assistant_item, assistant_model, public_text, user_item},
     turn_identity,
 };
 
@@ -447,6 +447,7 @@ struct Projection {
     fallback: String,
     confirmed: bool,
     message: Option<String>,
+    model: Option<Id>,
     follow_up: bool,
     follow_up_message: bool,
 }
@@ -467,6 +468,7 @@ impl Projection {
             fallback: String::new(),
             confirmed: false,
             message: None,
+            model: None,
             follow_up: false,
             follow_up_message: false,
         }
@@ -555,10 +557,11 @@ impl Projection {
                             return Err(Error::OutcomeUnknown);
                         }
                         self.message = Some(id.to_owned());
+                        self.confirm(events).await?;
+                        self.report_model(&event["message"], events).await?;
                     }
                     self.follow_up = false;
                     self.follow_up_message = follow_up;
-                    self.confirm(events).await?;
                 }
                 if event["type"] == "content_block_delta"
                     && self.message.is_some()
@@ -570,21 +573,27 @@ impl Projection {
                 }
             }
             Some("assistant") => {
+                let message = &frame["message"];
                 if (self.matches_input(frame)
                     || (self.follow_up_message
                         && frame["user_message_uuid"].is_null()
                         && self.message.is_some()
-                        && frame["message"]["id"].as_str() == self.message.as_deref()))
-                    && self.sent_bytes == 0
+                        && message["id"].as_str() == self.message.as_deref()))
                     && frame["is_error"] != true
                     && frame["error"].is_null()
-                    && let Some(text) = public_text(&frame["message"]["content"])
                 {
-                    self.fallback.push_str(
-                        &text[..text.floor_char_boundary(
-                            (MAX_STREAM_BYTES - self.fallback.len()).min(text.len()),
-                        )],
-                    );
+                    if self.message.is_none() || message["id"].as_str() == self.message.as_deref() {
+                        self.report_model(message, events).await?;
+                    }
+                    if self.sent_bytes == 0
+                        && let Some(text) = public_text(&message["content"])
+                    {
+                        self.fallback.push_str(
+                            &text[..text.floor_char_boundary(
+                                (MAX_STREAM_BYTES - self.fallback.len()).min(text.len()),
+                            )],
+                        );
+                    }
                 }
             }
             Some("result") => {
@@ -615,6 +624,29 @@ impl Projection {
 
     fn matches_input(&self, frame: &Value) -> bool {
         frame["user_message_uuid"].as_str() == Some(&self.turn.native_id)
+    }
+
+    async fn report_model(
+        &mut self,
+        message: &Value,
+        events: &mpsc::Sender<Event>,
+    ) -> Result<(), Error> {
+        let Some(model) =
+            assistant_model(message).filter(|model| self.model.as_ref() != Some(model))
+        else {
+            return Ok(());
+        };
+        self.confirm(events).await?;
+        events
+            .send(Event::ModelReported {
+                session_id: self.session.clone(),
+                turn: self.turn.clone(),
+                model: model.clone(),
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        self.model = Some(model);
+        Ok(())
     }
 
     async fn confirm(&mut self, events: &mpsc::Sender<Event>) -> Result<(), Error> {
@@ -665,6 +697,75 @@ impl Projection {
 #[cfg(test)]
 mod supervision_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reports_only_distinct_models_from_the_bound_main_message() {
+        let session = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let mut projection = Projection::new(session, turn, "hello");
+        let mut messages = HashSet::new();
+        let (events, mut receiver) = mpsc::channel(10);
+        let mut frame = json!({
+            "type": "stream_event", "session_id": session.to_string(),
+            "user_message_uuid": Uuid::new_v4().to_string(), "api_message_id": "first",
+            "event": {"type": "message_start",
+                "message": {"role": "assistant", "model": "fixture-first"}}
+        });
+        projection
+            .apply(&frame, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(receiver.try_recv().is_err());
+        frame["user_message_uuid"] = json!(turn.to_string());
+        frame["parent_tool_use_id"] = json!("child");
+        projection
+            .apply(&frame, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(receiver.try_recv().is_err());
+        frame["parent_tool_use_id"] = Value::Null;
+        projection
+            .apply(&frame, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Event::Started { .. }
+        ));
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Event::ModelReported { session_id, turn: observed, model }
+                if session_id == session.to_string()
+                    && observed.native_id == turn.to_string()
+                    && model.as_str() == "fixture-first"
+        ));
+        frame["event"]["message"]["model"] = json!("fixture-duplicate");
+        projection
+            .apply(&frame, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(receiver.try_recv().is_err());
+        let mut assistant = json!({
+            "type": "assistant", "session_id": session.to_string(),
+            "user_message_uuid": turn.to_string(),
+            "message": {"id": "stale", "role": "assistant", "model": "fixture-next"}
+        });
+        projection
+            .apply(&assistant, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(receiver.try_recv().is_err());
+        assistant["message"]["id"] = json!("first");
+        projection
+            .apply(&assistant, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            Event::ModelReported { model, .. } if model.as_str() == "fixture-next"
+        ));
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn only_bound_native_progress_extends_the_turn_after_the_text_limit() {

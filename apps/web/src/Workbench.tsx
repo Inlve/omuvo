@@ -45,6 +45,7 @@ export function useNarrowWorkbench(setOpen: (open: boolean) => void) {
 
 export function Workbench({
   agentName,
+  modelStatus,
   open,
   setOpen,
   narrow,
@@ -62,6 +63,7 @@ export function Workbench({
   continuitySettings,
 }: {
   agentName: string;
+  modelStatus?: string;
   open: boolean;
   setOpen: (open: boolean) => void;
   narrow: boolean;
@@ -228,6 +230,11 @@ export function Workbench({
             <button type="button" onClick={() => quota.current?.showModal()}>
               {labels.quota}
             </button>
+          )}
+          {modelStatus && (
+            <span className="status-model" title={modelStatus + ' · ' + labels.modelSource}>
+              {modelStatus}
+            </span>
           )}
         </div>
       </footer>
