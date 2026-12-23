@@ -8,4 +8,6 @@ The crate provides v1 wire types, capability selection, and strict decoding with
 
 `AGENT_PROFILE_STATUS_CAPABILITY` requests the optional `ProfileStatus` inventory on hello and session listing. The byte decoders check Profile ID uniqueness, availability and capability consistency, and that the handshake cannot advertise extra methods for a Profile.
 
+`SESSION_ACTIVITY_CAPABILITY` requests the optional hello snapshot and subsequent `Session.activity` events, independently of full session subscriptions. The byte decoders check hello method dependencies, distinct session IDs, paired turn ID and status, and whether attention is valid for that turn state. See the [activity contract](../../packages/contracts/v1/sessions.en.md#background-session-activity).
+
 From the repository root, run `cargo run --locked -p omuvo-protocol --bin generate` to regenerate the TypeScript declarations and JSON Schema. Add `-- --check` to detect drift without writing files. The JSON Schema describes parsed values, while the byte decoders also enforce JSON representation and semantic rules such as calendar validity. See the [development guide](../../docs/development.md) for the shared fixture checks.

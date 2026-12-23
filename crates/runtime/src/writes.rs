@@ -109,6 +109,7 @@ impl Runtime {
                 let session = state
                     .sessions
                     .get(&params.session_id)
+                    .filter(|session| !session.history_out_of_scope)
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
                 let profile_id = Some(&session.snapshot.session.profile_id);
                 self.require_action(profile_id, Action::StartTurn)?;
@@ -395,7 +396,7 @@ impl Runtime {
                 session.loaded = true;
                 session.fresh = true;
                 session.last_write = Some(Instant::now());
-                state.sessions.insert(session_id, session);
+                state.insert_session(session_id, session);
                 finish(&state, &mut operation, OperationStatus::Succeeded, None);
             }
             Ok(None) | Err(AgentError::OutcomeUnknown) => finish(

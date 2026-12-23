@@ -59,7 +59,7 @@ async function watchWire(page: Page) {
   const authorizedClosures: Array<string | undefined> = [];
 
   function deliver(route: WebSocketRoute, frame: string | Buffer, message: Message) {
-    if (message.kind === 'event') {
+    if (message.kind === 'event' && message.event === 'Session.changed') {
       for (const change of message.data.changes) {
         if (change.kind === 'item_text_appended') appendCount += 1;
         if (change.kind === 'turn_set' && change.turn.status === 'running') {

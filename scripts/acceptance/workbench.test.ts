@@ -1,7 +1,75 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { bootstrap, open, ready } from './fixture.ts';
+
+test(
+  'workbench restores reading position and handles new output in an earlier item',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'scripted');
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const timeline = page.locator('.conversation');
+    const existing = button('Existing history');
+    const other = button('Other history');
+    await existing.click();
+    await page
+      .getByRole('textbox', { name: '消息', exact: true })
+      .fill('Reading position with approval');
+    await button('发送消息').click();
+    const output = page
+      .getByRole('article', { name: 'Codex' })
+      .getByText('Reading position paragraph 70', { exact: true });
+    const tail = page.locator('[data-timeline-item]').last();
+    await tail.getByText('Later reading position item', { exact: true }).waitFor();
+    const readEarlier = () =>
+      timeline.evaluate(async (viewport) => {
+        viewport.scrollTop = Math.floor((viewport.scrollHeight - viewport.clientHeight) / 2);
+        await new Promise<void>((resolve) =>
+          viewport.ownerDocument.defaultView?.requestAnimationFrame(() =>
+            viewport.ownerDocument.defaultView?.requestAnimationFrame(() => resolve()),
+          ),
+        );
+        return viewport.scrollTop;
+      });
+    const distanceFromBottom = () =>
+      timeline.evaluate(
+        (viewport) => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
+      );
+    const position = await readEarlier();
+    assert.ok(position > 100);
+    await other.click();
+    await page.getByRole('heading', { name: 'Other history', exact: true }).waitFor();
+    await existing.click();
+    await output.waitFor();
+    const returned = await timeline.evaluate((viewport) => viewport.scrollTop);
+    assert.ok(Math.abs(returned - position) < 3, `expected ${position}, got ${returned}`);
+    const jump = button('查看最新输出');
+    assert.equal(await jump.count(), 0);
+    await writeFile(`${journal}.paused-earlier-output`, '');
+    await page.getByText('paused-earlier-output paragraph 12', { exact: true }).waitFor();
+    await tail.getByText('Later reading position item', { exact: true }).waitFor();
+    await jump.waitFor();
+    assert.ok(Math.abs((await timeline.evaluate((viewport) => viewport.scrollTop)) - position) < 3);
+    await jump.click();
+    await jump.waitFor({ state: 'hidden' });
+    await writeFile(`${journal}.following-earlier-output`, '');
+    await page.getByText('following-earlier-output paragraph 12', { exact: true }).waitFor();
+    assert.ok((await distanceFromBottom()) < 3, 'earlier output did not follow to the bottom');
+
+    const beforeApproval = await readEarlier();
+    await writeFile(`${journal}.activity-approval`, '');
+    await jump.waitFor();
+    const duringApproval = await timeline.evaluate((viewport) => viewport.scrollTop);
+    assert.ok(Math.abs(duringApproval - beforeApproval) < 3, 'new approval moved the reader');
+    await jump.click();
+    await jump.waitFor({ state: 'hidden' });
+    await button('允许此次操作').waitFor();
+    assert.ok((await distanceFromBottom()) < 3, 'jump did not reach the latest interaction');
+  },
+);
 
 test(
   'workbench groups live sessions and keeps captured memory within its workspace',

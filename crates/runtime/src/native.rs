@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::Path,
     time::{Duration, Instant},
 };
@@ -114,11 +115,30 @@ impl Runtime {
                     break;
                 }
                 let wanted = budget - (sessions.len() - original_count);
+                let (history_request, cached) = {
+                    let mut state = self.state();
+                    let history_request = state.next_history_request();
+                    let cached = state
+                        .sessions
+                        .iter()
+                        .filter(|(_, session)| {
+                            session.snapshot.session.profile_id == profile
+                                && !session.retains_projection()
+                        })
+                        .map(|(id, session)| {
+                            (
+                                session.native.clone(),
+                                (id.clone(), session.history_anchor()),
+                            )
+                        })
+                        .collect::<HashMap<_, _>>();
+                    (history_request, cached)
+                };
                 let result = binding
                     .backend
                     .list(archived, cursor.as_deref(), wanted as u32)
                     .await;
-                let state = self.state();
+                let mut state = self.state();
                 let result = if agent.is_current(binding.generation) {
                     result
                 } else {
@@ -135,7 +155,23 @@ impl Runtime {
                 };
                 fetched = true;
                 for native in page.sessions.iter().take(wanted) {
-                    if self.history_workspace(native).is_none() {
+                    let in_scope = self.history_workspace(native).is_some();
+                    if let Some((id, anchor)) = cached.get(&native.id)
+                        && let Some(session) = state.sessions.get_mut(id).filter(|session| {
+                            !session.retains_projection()
+                                && session.matches_history_request(anchor, history_request)
+                                && history_request > session.history_scope_seen_at
+                        })
+                    {
+                        session.history_scope_seen_at = history_request;
+                        if !in_scope {
+                            session.history_observed_at = history_request;
+                            if !std::mem::replace(&mut session.history_out_of_scope, true) {
+                                state.publish_activity(id);
+                            }
+                        }
+                    }
+                    if !in_scope {
                         continue;
                     }
                     let id = state
@@ -212,8 +248,9 @@ impl Runtime {
 
     pub(crate) async fn load_authoritative(&self, id: &Id) -> Result<()> {
         self.0.workspace.verify()?;
-        let (profile, native, generation) = {
+        let (profile, native, anchor, history_request) = {
             let mut state = self.state();
+            let history_request = state.next_history_request();
             if let Some(session) = state.sessions.get_mut(id) {
                 session.last_access = Instant::now();
                 if session.retains_projection() {
@@ -225,7 +262,8 @@ impl Runtime {
                 (
                     session.snapshot.session.profile_id.clone(),
                     session.native.clone(),
-                    Some(session.generation),
+                    Some(session.history_anchor()),
+                    history_request,
                 )
             } else {
                 let (profile, native) = state
@@ -233,7 +271,7 @@ impl Runtime {
                     .native(id)
                     .map_err(storage_error)?
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
-                (profile, native, None)
+                (profile, native, None, history_request)
             }
         };
         let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
@@ -247,32 +285,49 @@ impl Runtime {
         if record.id != native {
             return Err(reason(ErrorReason::SessionMissing));
         }
-        let workspace = self
-            .history_workspace(record)
-            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let mut state = self.state();
+        self.0.workspace.verify()?;
+        if !agent.is_current(binding.generation) {
+            return Err(reason(ErrorReason::AgentUnavailable));
+        }
+        let workspace = self.history_workspace(record);
+        if let Some(current) = state.sessions.get(id) {
+            let Some(anchor) = anchor.as_ref().filter(|_| !current.retains_projection()) else {
+                return (workspace.is_some() && self.can_read_cached(current))
+                    .then_some(())
+                    .ok_or_else(|| reason(ErrorReason::SessionMissing));
+            };
+            if !current.matches_history_anchor(anchor) {
+                return Err(reason(ErrorReason::SessionBusy));
+            }
+            if history_request <= current.history_observed_at {
+                return (workspace == current.workspace && self.can_read_cached(current))
+                    .then_some(())
+                    .ok_or_else(|| reason(ErrorReason::SessionBusy));
+            }
+        } else if anchor.is_some() {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
+        let Some(workspace) = workspace else {
+            if let Some(current) = state.sessions.get_mut(id)
+                && history_request > current.history_scope_seen_at
+            {
+                current.history_observed_at = history_request;
+                current.history_scope_seen_at = history_request;
+                if !std::mem::replace(&mut current.history_out_of_scope, true) {
+                    state.publish_activity(id);
+                }
+            }
+            return Err(reason(ErrorReason::SessionMissing));
+        };
         let mut session = Session::new(
             native,
             self.summary(&agent.profile, id.clone(), record, false),
             Some(workspace.clone()),
         );
-        let mut state = self.state();
-        self.0.workspace.verify()?;
-        if workspace.verify().is_err() {
-            return Err(reason(ErrorReason::SessionMissing));
-        }
-        if !agent.is_current(binding.generation) {
-            return Err(reason(ErrorReason::AgentUnavailable));
-        }
+        session.history_observed_at = history_request;
+        session.history_scope_seen_at = history_request;
         if let Some(current) = state.sessions.get(id) {
-            if generation.is_none() || current.retains_projection() {
-                return self
-                    .can_read_cached(current)
-                    .then_some(())
-                    .ok_or_else(|| reason(ErrorReason::SessionMissing));
-            }
-            if generation.is_some_and(|generation| current.generation != generation) {
-                return Err(reason(ErrorReason::SessionBusy));
-            }
             session.snapshot.session.archived = current.snapshot.session.archived;
         } else {
             state.cache_slot()?;
@@ -327,19 +382,27 @@ impl Runtime {
             }
         }
         if let Some(current) = state.sessions.get_mut(id) {
+            current.history_observed_at = history_request;
+            current.history_scope_seen_at = current.history_scope_seen_at.max(history_request);
+            let restored = std::mem::replace(&mut current.history_out_of_scope, false);
             let changes = current.refresh_history(session);
             state.commit(id, changes, None);
+            if restored {
+                state.publish_activity(id);
+            }
         } else {
             session.last_native_snapshot = Some(session.snapshot.clone());
-            state.sessions.insert(id.clone(), session);
+            state.insert_session(id.clone(), session);
         }
         Ok(())
     }
 
     fn can_read_cached(&self, session: &Session) -> bool {
-        session.workspace.as_ref().is_some_and(|workspace| {
-            self.bind_workspace(&workspace.path).as_ref() == Some(workspace)
-        })
+        !session.history_out_of_scope
+            && session
+                .workspace
+                .as_ref()
+                .is_some_and(|workspace| self.0.workspace.contains(workspace))
     }
 
     fn history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
@@ -700,7 +763,7 @@ impl Runtime {
                 })
                 .collect::<Vec<_>>();
             for id in detached {
-                state.sessions.remove(&id);
+                state.remove_session(&id);
             }
             let mut idle: Vec<_> = state
                 .sessions
@@ -796,7 +859,7 @@ impl Runtime {
         {
             if released {
                 if session.fresh {
-                    state.sessions.remove(id);
+                    state.remove_session(id);
                     return;
                 }
                 finish_release(session);

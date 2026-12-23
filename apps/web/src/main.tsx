@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AlertCircle,
@@ -20,7 +20,7 @@ import type {
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
 import { CodeActionProvider } from './CodeBlockActions';
-import { Conversation } from './Conversation';
+import { Conversation, type ReadingPositions } from './Conversation';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
@@ -30,7 +30,13 @@ import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { useOrganization } from './organization';
 import { hasAgentCapability, hasRuntimeCapability, sessionActions } from './sessionActions';
-import { useRuntime, useSession, useSessions, waitForSnapshot } from './useSessions';
+import {
+  useRuntime,
+  useSession,
+  useSessionActivity,
+  useSessions,
+  waitForSnapshot,
+} from './useSessions';
 import { workbenchLabels as labels } from './workbenchLabels';
 import './styles.css';
 
@@ -118,6 +124,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const selectionVersion = useRef(0);
 
   const connection = useRuntime(client);
+  const { badges, markRead } = useSessionActivity(client);
+  const [readingPositions] = useState<ReadingPositions>(() => new Map());
   const connected = connection.status === 'ready';
   const canList = hasRuntimeCapability(connection, 'Session.list');
   const list = useSessions(client, canList);
@@ -133,6 +141,31 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const activeChange = selectedChange?.sessionId === currentId ? selectedChange.itemId : '';
   const requests = snapshot?.interactions ?? [];
   const turn = snapshot?.turn;
+  const observedTurnId = turn?.turnId;
+  const observedStatus = turn?.status;
+  const currentActivity = connection.activity?.find(({ sessionId }) => sessionId === currentId);
+  const hasUnread = currentId && badges.get(currentId)?.unread;
+  const markLatestRead = useCallback(() => {
+    if (
+      hasUnread &&
+      currentId &&
+      observedTurnId &&
+      observedStatus &&
+      currentActivity?.turnId === observedTurnId &&
+      currentActivity.status === observedStatus &&
+      view?.status === 'ready'
+    ) {
+      markRead(currentId, observedTurnId, observedStatus);
+    }
+  }, [
+    currentActivity,
+    currentId,
+    hasUnread,
+    markRead,
+    observedStatus,
+    observedTurnId,
+    view?.status,
+  ]);
   const recovery = notice?.recovery;
   const locked = Boolean(recovery && !recovery.released);
   const currentSession =
@@ -483,6 +516,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         <Sidebar
           localModelFixture={localModelFixture}
           sessions={list.sessions}
+          badges={badges}
           currentId={currentId}
           open={open}
           setOpen={setOpen}
@@ -550,13 +584,16 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                   setFocusVersion((number) => number + 1);
                 }}
               />
-            ) : !snapshot ? (
+            ) : !snapshot || !currentId ? (
               <div className="loading-session" role="status">
                 {readError ? '无法打开会话' : '正在读取会话…'}
               </div>
             ) : (
               <Conversation
                 key={currentId}
+                sessionId={currentId}
+                readingPositions={readingPositions}
+                onReadLatest={markLatestRead}
                 agentName={agentName}
                 items={items}
                 earlier={snapshot.timeline.earlier}

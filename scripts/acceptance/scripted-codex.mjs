@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers/promises';
 
 const workspace = __OMUVO_WORKSPACE__;
 const journal = __OMUVO_TEST_JOURNAL__;
@@ -18,6 +19,58 @@ const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const notify = (method, params) => emit({ method, params });
 const record = (action) => appendFileSync(journal, `${action}\n`);
 const input = createInterface({ input: process.stdin });
+
+async function waitForGate(gate, turn) {
+  const deadline = Date.now() + 10_000;
+  while (active?.turn === turn && !existsSync(`${journal}.${gate}`)) {
+    if (Date.now() >= deadline) throw new Error(`fixture gate was never opened: ${gate}`);
+    await setTimeout(10);
+  }
+  return active?.turn === turn;
+}
+
+async function requestApproval(threadId, turn, gated) {
+  if (gated && !(await waitForGate('activity-approval', turn))) return;
+  const id = 9000 + turnCount;
+  pendingApproval = { id, threadId };
+  emit({
+    id,
+    method: 'item/commandExecution/requestApproval',
+    params: {
+      threadId,
+      turnId: turn.id,
+      itemId: `native-command-${turnCount}`,
+      command: 'printf fixture',
+      availableDecisions: ['accept', 'decline'],
+    },
+  });
+}
+
+async function continueEarlierItem(threadId, turn, itemId) {
+  const tailId = `${itemId}-tail`;
+  notify('item/started', {
+    threadId,
+    turnId: turn.id,
+    item: { id: tailId, type: 'agentMessage', text: '' },
+  });
+  notify('item/agentMessage/delta', {
+    threadId,
+    turnId: turn.id,
+    itemId: tailId,
+    delta: 'Later reading position item',
+  });
+  for (const gate of ['paused-earlier-output', 'following-earlier-output']) {
+    if (!(await waitForGate(gate, turn))) return;
+    notify('item/agentMessage/delta', {
+      threadId,
+      turnId: turn.id,
+      itemId,
+      delta:
+        '\n\n' +
+        Array.from({ length: 12 }, (_, index) => `${gate} paragraph ${index + 1}`).join('\n\n'),
+    });
+  }
+}
 
 input.on('line', (line) => {
   const request = JSON.parse(line);
@@ -107,23 +160,25 @@ input.on('line', (line) => {
         itemId,
         delta:
           `Fixture turn ${turnCount}` +
-          (text === 'approval' ? '\n\n```js\nconst fixtureValue = 42;\n```' : ''),
+          (text === 'approval' ? '\n\n```js\nconst fixtureValue = 42;\n```' : '') +
+          (text === 'Reading position with approval'
+            ? '\n\n' +
+              Array.from(
+                { length: 70 },
+                (_, index) => `Reading position paragraph ${index + 1}`,
+              ).join('\n\n')
+            : ''),
       });
       reply({ turn });
-      if (text === 'approval') {
-        const id = 9000 + turnCount;
-        pendingApproval = { id, threadId };
-        emit({
-          id,
-          method: 'item/commandExecution/requestApproval',
-          params: {
-            threadId,
-            turnId: turn.id,
-            itemId: `native-command-${turnCount}`,
-            command: 'printf fixture',
-            availableDecisions: ['accept', 'decline'],
-          },
-        });
+      if (text === 'Reading position with approval') {
+        void continueEarlierItem(threadId, turn, itemId);
+      }
+      if (
+        text === 'approval' ||
+        text === 'activity approval' ||
+        text === 'Reading position with approval'
+      ) {
+        void requestApproval(threadId, turn, text !== 'approval');
       }
       break;
     }

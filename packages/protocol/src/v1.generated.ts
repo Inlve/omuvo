@@ -3,6 +3,17 @@
 export const MAX_CONTROL_MESSAGE_BYTES = 65536;
 export const MAX_CONTROL_DEPTH = 32;
 export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
+export const SESSION_ACTIVITY_CAPABILITY = 'Session.activity';
+
+export type ActivityAttention = "approval" | "input";
+
+export type ActivityEvent = {
+  data: SessionActivity;
+  event: ActivityEventName;
+  kind: EventKind;
+};
+
+export type ActivityEventName = "Session.activity";
 
 export type AgentProfile = {
   agentKind: string;
@@ -100,6 +111,7 @@ export type HelloParams = {
 };
 
 export type HelloResult = {
+  activity?: Array<SessionActivity>;
   capabilities: Array<Capability>;
   limits: Limits;
   profileStatus?: Array<ProfileStatus>;
@@ -264,6 +276,13 @@ export type ResponseResult = HelloResult | SessionListResult | SessionSubscribeR
 export type SafeInteger = number;
 
 export type Sequence = string;
+
+export type SessionActivity = {
+  attention?: ActivityAttention;
+  sessionId: Id;
+  status?: TurnStatus;
+  turnId?: Id;
+};
 
 export type SessionCreateParams = {
   profileId?: Id;
@@ -440,4 +459,4 @@ export type WireError = {
   message?: string;
 };
 
-export type Message = Request | Response | Event;
+export type Message = Request | Response | Event | ActivityEvent;

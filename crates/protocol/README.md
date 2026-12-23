@@ -8,4 +8,6 @@
 
 `AGENT_PROFILE_STATUS_CAPABILITY` 用于请求握手和会话列表中的可选 `ProfileStatus` 清单。字节解码器校验 Profile ID 唯一、可用状态与能力一致，并保证握手中的 Profile 能力都在已协商的方法范围内。
 
+`SESSION_ACTIVITY_CAPABILITY` 用于请求握手中的可选活动快照和后续 `Session.activity` 事件，独立于完整会话订阅。字节解码器校验握手方法依赖、会话 ID 唯一、轮次 ID 与状态成对出现，并检查待处理交互类型是否适用于该轮次状态。详见[活动契约](../../packages/contracts/v1/sessions.md#后台会话活动)。
+
 在仓库根目录执行 `cargo run --locked -p omuvo-protocol --bin generate` 可重新生成 TypeScript 声明和 JSON Schema。追加 `-- --check` 可在不写入文件的情况下检测生成漂移。JSON Schema 描述解析后的值，字节解码器还会校验 JSON 表示和日期合法性等语义规则。共享样例的检查命令见[开发指南](../../docs/development.md)。

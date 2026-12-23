@@ -248,3 +248,13 @@
 .workspace-memory-note p {
   white-space: pre-wrap;
 }
+.session-activity {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+}
+.session-unread {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}

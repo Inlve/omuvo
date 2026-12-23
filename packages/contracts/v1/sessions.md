@@ -68,6 +68,21 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 | `unsupported_method` | `agent_capability_unavailable` | 适配器不支持或无法核实该方法要求的原生能力 |
 | `unavailable`        | `agent_unavailable`            | 已知支持的原生端当前不可达                 |
 
+## 后台会话活动
+
+协商了 `Session.activity` 的连接会在握手响应中收到 `result.activity`。该数组是 Runtime 缓存中已有轮次的会话快照，沿用按工作区限定的会话订阅可见范围。会话 ID 唯一。获取快照无需扫描原生历史、启动 Agent 或获取写租约。
+
+每项 `SessionActivity` 包含 `sessionId`。已有活动记录还同时包含 `turnId` 和 `status`。可选的 `attention` 为 `approval` 或 `input`，仅用于状态为 `starting`、`running` 或 `stopping` 的轮次。当两种交互同时待处理时优先报告审批。未知或已结束的轮次仍可保留活动记录，省略 `attention`。
+
+Runtime 在同一连接上于握手之后按序推送活动更新。每个事件替换相应会话的活动记录。`data` 中只有 `sessionId` 的事件清除该记录，初始快照中不含清除项。重连后以新握手的活动快照为准。活动事件没有游标、序号、重放或独立订阅。发生队列溢出时，Runtime 关闭连接，客户端可重新获取快照。完整会话订阅沿用原有消息格式和恢复规则。
+
+活动消息仅传递会话 ID、轮次 ID、状态和待处理交互类型。消息不含对话正文、标题、Agent 名称、文件路径或操作参数。
+
+```jsonl
+{"kind":"event","event":"Session.activity","data":{"sessionId":"session-a","turnId":"turn-a","status":"running","attention":"approval"}}
+{"kind":"event","event":"Session.activity","data":{"sessionId":"session-a"}}
+```
+
 ## 投影与增量
 
 快照使用以下对象。数组按权威投影顺序排列，空集合用空数组。初始没有轮次时可省略 `turn`，最近一个轮次将保留其最终状态以便重连判定。

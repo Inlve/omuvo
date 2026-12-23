@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RuntimeClient, SubscriptionState } from '@omuvo/client';
+import type { RuntimeClient, SessionActivity, SubscriptionState } from '@omuvo/client';
 import type { SessionSnapshot, SessionSummary } from '@omuvo/protocol/v1';
+import { SessionActivityTracker, type ActivityBadge } from './activity';
 
 type PutSession = (session: SessionSummary) => void;
 export function useRuntime(client: RuntimeClient) {
@@ -17,6 +18,30 @@ export function useRuntime(client: RuntimeClient) {
     };
   }, [client]);
   return connection;
+}
+
+export function useSessionActivity(client: RuntimeClient) {
+  const [tracker] = useState(() => new SessionActivityTracker());
+  const [badges, setBadges] = useState<ReadonlyMap<string, ActivityBadge>>(() => new Map());
+  useEffect(() => {
+    let previous: typeof client.state.activity;
+    let ready: boolean | undefined;
+    return client.watchState((connection) => {
+      const nextReady = connection.status === 'ready';
+      if (connection.activity === previous && nextReady === ready) return;
+      previous = connection.activity;
+      ready = nextReady;
+      setBadges(tracker.update(connection.activity, nextReady));
+    });
+  }, [client, tracker]);
+  const markRead = useCallback(
+    (sessionId: string, turnId: string, status: SessionActivity['status']) => {
+      const next = tracker.read(sessionId, turnId, status);
+      if (next) setBadges(next);
+    },
+    [tracker],
+  );
+  return { badges, markRead };
 }
 
 export function useSessions(client: RuntimeClient, available: boolean) {

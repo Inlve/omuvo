@@ -68,6 +68,21 @@ The common category appears in `error.code`. The domain reason appears in `error
 | `unsupported_method` | `agent_capability_unavailable` | The adapter lacks or cannot verify the native capability required by the method    |
 | `unavailable`        | `agent_unavailable`            | An otherwise supported native endpoint is unreachable                              |
 
+## Background session activity
+
+A connection that negotiates `Session.activity` receives `result.activity` in its hello response. The array is a snapshot of Runtime-cached sessions with turns under the same visibility rules as workspace-scoped subscriptions. Session IDs are unique. Obtaining the snapshot does not scan native history, start an Agent, or acquire a write lease.
+
+Each `SessionActivity` contains `sessionId` and, for an existing activity entry, both `turnId` and `status`. The optional `attention` is `approval` or `input` and is valid only while the turn is `starting`, `running`, or `stopping`. When both kinds of interaction are open, approval takes precedence. Unknown or finished turns can still have activity entries without attention.
+
+The Runtime sends ordered activity updates after hello on the same connection. Each event replaces that session's activity entry. An event with only `sessionId` in `data` removes the entry. A removal never appears in the initial snapshot. Reconnect replaces activity from the next hello. There is no activity cursor, sequence number, replay, or separate subscription. On overflow the Runtime closes the connection so the client can obtain a fresh snapshot. Full session subscriptions retain their existing format and recovery rules.
+
+Activity carries only the session and turn IDs, status, and attention. It includes no conversation text, titles, Agent names, filesystem paths, or operation parameters.
+
+```jsonl
+{"kind":"event","event":"Session.activity","data":{"sessionId":"session-a","turnId":"turn-a","status":"running","attention":"approval"}}
+{"kind":"event","event":"Session.activity","data":{"sessionId":"session-a"}}
+```
+
 ## Projections and incremental updates
 
 Snapshots use the following objects. Arrays follow the authoritative projection order, with empty arrays for empty collections. Omit `turn` when no turn has started. Keep the final state of the most recent turn so clients can determine its state after reconnecting.

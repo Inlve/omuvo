@@ -18,7 +18,8 @@ use omuvo_protocol::{
     AGENT_PROFILE_STATUS_CAPABILITY, AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed,
     ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method,
     NegotiationError, PositiveSafeInteger, ProfileStatus, Request, Response, ResponseKind,
-    ResponseResult, SessionUnsubscribeResult, Version, WireError, negotiate_v1,
+    ResponseResult, SESSION_ACTIVITY_CAPABILITY, SessionUnsubscribeResult, Version, WireError,
+    negotiate_v1,
 };
 use tokio::sync::mpsc;
 
@@ -174,7 +175,7 @@ impl Runtime {
     ) -> std::result::Result<Self, StartupError> {
         let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
         let store = Store::open(state_directory)?;
-        let mut state = State::new(store).map_err(|_| StartupError::State)?;
+        let mut state = State::new(store, workspace.clone()).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
         let mut event_streams = Vec::new();
         if let Some(executable) = executables.codex {
@@ -387,7 +388,10 @@ impl Runtime {
     }
 
     async fn route(&self, peer: &ConnectionID, request: Request) -> Result<Option<ResponseResult>> {
-        if let Request::Hello { params, .. } = request {
+        if let Request::Hello {
+            request_id, params, ..
+        } = request
+        {
             let mut state = self.state();
             let client = state
                 .peers
@@ -450,10 +454,14 @@ impl Runtime {
             let capabilities = selected.iter().copied().map(capability).collect();
             let profile_status =
                 reports_profile_status.then(|| self.profile_status(&state, &selected, &[]));
-            let client = state.peers.get_mut(peer).expect("negotiating peer exists");
-            client.reports_profile_status = reports_profile_status;
-            client.methods = Some(selected);
-            return Ok(Some(ResponseResult::Hello(HelloResult {
+            let activity = (selected.contains(&Method::SessionList)
+                && selected.contains(&Method::SessionSubscribe)
+                && params
+                    .requested_capabilities
+                    .iter()
+                    .any(|capability| capability.as_str() == SESSION_ACTIVITY_CAPABILITY))
+            .then(|| state.activity_snapshot());
+            let result = ResponseResult::Hello(HelloResult {
                 version: Version::V1,
                 capabilities,
                 profiles: discovers_profiles
@@ -471,13 +479,30 @@ impl Runtime {
                     })
                     .filter(|profiles| !profiles.is_empty()),
                 profile_status,
+                activity: activity.clone(),
                 limits: Limits {
                     max_control_message_bytes: PositiveSafeInteger::new(
                         omuvo_protocol::MAX_CONTROL_MESSAGE_BYTES as u64,
                     )
                     .expect("control message budget is a safe integer"),
                 },
-            })));
+            });
+            let response = success(request_id, result);
+            if !within_message_budget(&response) {
+                return Err(public_error(ErrorCode::ResourceExhausted));
+            }
+            if state.deliver(peer, response) {
+                let client = state.peers.get_mut(peer).expect("negotiating peer exists");
+                client.reports_profile_status = reports_profile_status;
+                client.methods = Some(selected);
+                client.activity = activity.map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| (entry.session_id.clone(), entry))
+                        .collect()
+                });
+            }
+            return Ok(None);
         }
         let (principal, reports_profile_status) = {
             let state = self.state();
@@ -595,6 +620,12 @@ struct Workspace {
 }
 
 impl Workspace {
+    fn contains(&self, workspace: &Self) -> bool {
+        self.verify().is_ok()
+            && workspace.path.starts_with(&self.path)
+            && (workspace == self || workspace.verify().is_ok())
+    }
+
     fn pin(path: &Path) -> Option<Self> {
         let path = path.canonicalize().ok()?;
         let metadata = fs::metadata(&path).ok()?;

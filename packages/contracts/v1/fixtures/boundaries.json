@@ -1,5 +1,89 @@
 [
   {
+    "name": "activity-hello-null",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":null}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-hello-no-list",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.subscribe\"],\"activity\":[]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-hello-no-subscribe",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\"],\"activity\":[]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-hello-duplicate-session",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":[{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"approval\"},{\"sessionId\":\"active-session\",\"turnId\":\"turn-b\",\"status\":\"failed\"}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-hello-clear",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":[{\"sessionId\":\"active-session\"}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-status-without-turn-id",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"status\":\"running\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-turn-id-without-status",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-attention-without-turn",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"attention\":\"approval\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-attention-on-completed",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"completed\",\"attention\":\"approval\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-attention-on-unknown",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"unknown\",\"attention\":\"approval\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-unknown-attention",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"tool\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-null-turn",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":null,\"status\":\"running\",\"attention\":\"approval\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-with-title",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"approval\",\"title\":\"sensitive title\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "activity-event-with-stream-sequence",
+    "valid": false,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"approval\"},\"seq\":\"1\",\"cursor\":\"cursor-a\"}",
+    "code": "invalid_request"
+  },
+  {
     "name": "profile-status-null-list",
     "valid": false,
     "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":null}}",

@@ -1,5 +1,7 @@
 import {
   AGENT_PROFILE_STATUS_CAPABILITY,
+  SESSION_ACTIVITY_CAPABILITY,
+  type ActivityEvent,
   type AgentProfile,
   decodeControlMessage,
   MAX_CONTROL_MESSAGE_BYTES,
@@ -12,6 +14,7 @@ import {
   type ProfileStatus,
   type Request,
   type ResponseResult,
+  type SessionActivity,
   type SessionCreateParams,
   type SessionListParams,
   type SessionListResult,
@@ -31,6 +34,7 @@ export type {
   OperationReceipt,
   ProfileStatus,
   Question,
+  SessionActivity,
   SessionSnapshot,
   SessionSummary,
   TimelineItem,
@@ -47,10 +51,16 @@ const capabilities: Capability[] = [
   'Turn.stop',
   'Interaction.respond',
 ];
-const requestedCapabilities = [...capabilities, 'Agent.profiles', AGENT_PROFILE_STATUS_CAPABILITY];
+const requestedCapabilities = [
+  ...capabilities,
+  'Agent.profiles',
+  AGENT_PROFILE_STATUS_CAPABILITY,
+  SESSION_ACTIVITY_CAPABILITY,
+];
 const encoder = new TextEncoder();
 const pendingLimit = 12;
 const subscriptionLimit = 8;
+const activityLimit = 256;
 
 export class RequestError extends Error {
   readonly code: string;
@@ -74,6 +84,7 @@ export type ConnectionState = Readonly<{
   status: 'connecting' | 'ready' | 'disconnected' | 'closed';
   capabilities: readonly Capability[];
   profiles?: readonly Readonly<AgentProfile>[];
+  activity?: readonly Readonly<SessionActivity>[];
   profileStatus?: readonly Readonly<
     Omit<ProfileStatus, 'capabilities'> & {
       capabilities: readonly Capability[];
@@ -124,6 +135,7 @@ type Connection = {
   socket: Socket;
   pending: Map<string, Pending>;
   routes: Map<string, Subscription>;
+  slots: Set<Subscription>;
   hello?: HelloResult;
   latestList?: symbol;
   openTimer?: Timer;
@@ -313,7 +325,7 @@ export class RuntimeClient {
       this.subscribers.delete(sessionId);
       const connection = this.connection;
       if (connection && subscription.nativeId) {
-        void this.release(connection, subscription.nativeId);
+        void this.release(connection, subscription.nativeId, subscription);
       }
     };
   }
@@ -399,7 +411,12 @@ export class RuntimeClient {
       this.retry(connectionLost());
       return;
     }
-    const connection: Connection = { socket, pending: new Map(), routes: new Map() };
+    const connection: Connection = {
+      socket,
+      pending: new Map(),
+      routes: new Map(),
+      slots: new Set(),
+    };
     this.connection = connection;
     connection.openTimer = setTimeout(
       () => this.disconnect(connection, connectionLost()),
@@ -422,6 +439,7 @@ export class RuntimeClient {
       const hello = ensureResult(result, (value): value is HelloResult => 'capabilities' in value);
       if (
         hello.version !== '1' ||
+        (hello.activity?.length ?? 0) > activityLimit ||
         hello.capabilities.some((capability) => !capabilities.includes(capability))
       ) {
         throw invalidResponse();
@@ -435,6 +453,8 @@ export class RuntimeClient {
         profiles:
           hello.profiles && Object.freeze(hello.profiles.map((profile) => Object.freeze(profile))),
         profileStatus: hello.profileStatus && freezeProfileStatus(hello.profileStatus),
+        activity:
+          hello.activity && Object.freeze(hello.activity.map((entry) => Object.freeze(entry))),
       });
       for (const entry of this.subscribers.values()) void this.attach(connection, entry);
     } catch (error) {
@@ -458,7 +478,8 @@ export class RuntimeClient {
       }
       const message = decodeControlMessage(encoder.encode(data));
       if (message.kind === 'event') {
-        this.applyEvent(connection, message);
+        if (message.event === 'Session.activity') this.applyActivity(message);
+        else this.applyEvent(connection, message);
       } else if (message.kind === 'response') {
         const pending = connection.pending.get(message.requestId);
         if (!pending) return;
@@ -499,6 +520,7 @@ export class RuntimeClient {
     connection: Connection,
     request: Uncorrelated,
     onLateResult?: (result: ResponseResult) => void,
+    onLateError?: () => void,
   ): Promise<ResponseResult> {
     if (connection !== this.connection || connection.socket.readyState !== 1) {
       throw fault('not_connected', '运行层尚未连接');
@@ -528,7 +550,7 @@ export class RuntimeClient {
         if (onLateResult) {
           connection.pending.set(requestId, {
             resolve: onLateResult,
-            reject: () => {},
+            reject: () => onLateError?.(),
             timer: setTimeout(
               () => this.disconnect(connection, connectionLost()),
               this.requestTimeout,
@@ -553,6 +575,7 @@ export class RuntimeClient {
       connection !== this.connection ||
       !connection.hello ||
       this.subscribers.get(entry.sessionId) !== entry ||
+      (!fresh && connection.slots.size >= subscriptionLimit) ||
       (entry.attempted === connection && !fresh)
     )
       return;
@@ -567,6 +590,7 @@ export class RuntimeClient {
       });
       return;
     }
+    connection.slots.add(entry);
     const previous = fresh ? undefined : entry.position;
     try {
       const reply = await this.request(
@@ -580,8 +604,9 @@ export class RuntimeClient {
             this.disconnect(connection, invalidResponse());
             return;
           }
-          void this.release(connection, late.subscriptionId);
+          void this.release(connection, late.subscriptionId, entry);
         },
+        () => this.freeSubscriptionSlot(connection, entry),
       );
       if (connection !== this.connection) return;
       const result = ensureResult(
@@ -590,7 +615,7 @@ export class RuntimeClient {
       );
       if (connection.routes.has(result.subscriptionId)) throw invalidResponse();
       if (this.subscribers.get(entry.sessionId) !== entry) {
-        await this.release(connection, result.subscriptionId);
+        await this.release(connection, result.subscriptionId, entry);
         return;
       }
       const next = { epoch: result.epoch, seq: BigInt(result.seq), cursor: result.cursor };
@@ -609,21 +634,34 @@ export class RuntimeClient {
       connection.routes.set(result.subscriptionId, entry);
       this.publishSubscription(entry, { status: 'ready', snapshot });
     } catch (error) {
-      if (connection !== this.connection || this.subscribers.get(entry.sessionId) !== entry) return;
+      if (connection !== this.connection) return;
       const failure = asRequestError(error);
+      if (failure.code === 'invalid_response') {
+        this.disconnect(connection, failure);
+        return;
+      }
+      if (this.subscribers.get(entry.sessionId) !== entry) {
+        if (failure.code !== 'timeout') this.freeSubscriptionSlot(connection, entry);
+        return;
+      }
       if (failure.reason === 'invalid_cursor' && previous) {
         entry.position = undefined;
         await this.attach(connection, entry, true);
-      } else if (['invalid_response', 'timeout'].includes(failure.code)) {
+      } else if (failure.code === 'timeout') {
         this.disconnect(connection, failure);
       } else {
         entry.position = undefined;
         this.publishSubscription(entry, { status: 'error', error: failure });
+        this.freeSubscriptionSlot(connection, entry);
       }
     }
   }
 
-  private async release(connection: Connection, subscriptionId: string): Promise<void> {
+  private async release(
+    connection: Connection,
+    subscriptionId: string,
+    entry: Subscription,
+  ): Promise<void> {
     if (connection !== this.connection) return;
     connection.routes.delete(subscriptionId);
     try {
@@ -633,9 +671,16 @@ export class RuntimeClient {
       });
       if (!('closed' in result) || result.subscriptionId !== subscriptionId)
         throw invalidResponse();
+      this.freeSubscriptionSlot(connection, entry);
     } catch (error) {
       this.disconnect(connection, asRequestError(error));
     }
+  }
+
+  private freeSubscriptionSlot(connection: Connection, entry: Subscription): void {
+    if (connection !== this.connection) return;
+    connection.slots.delete(entry);
+    for (const subscriber of this.subscribers.values()) void this.attach(connection, subscriber);
   }
 
   private applyEvent(connection: Connection, event: SessionEvent): void {
@@ -675,6 +720,7 @@ export class RuntimeClient {
     }
     connection.pending.clear();
     connection.routes.clear();
+    connection.slots.clear();
     if (connection.readyAt && Date.now() - connection.readyAt > this.requestTimeout)
       this.failures = 0;
     for (const subscription of this.subscribers.values()) {
@@ -687,6 +733,19 @@ export class RuntimeClient {
       }
     }
     if (this.lifecycle) this.retry(error, canRetry);
+  }
+
+  private applyActivity({ data }: ActivityEvent): void {
+    const current = this.currentState.activity;
+    if (!current) throw invalidResponse();
+    const index = current.findIndex(({ sessionId }) => sessionId === data.sessionId);
+    if (data.turnId === undefined && index < 0) return;
+    if (index < 0 && current.length >= activityLimit) throw invalidResponse();
+    const activity = [...current];
+    if (data.turnId === undefined) activity.splice(index, 1);
+    else if (index < 0) activity.push(Object.freeze(data));
+    else activity[index] = Object.freeze(data);
+    this.publishState({ ...this.currentState, activity: Object.freeze(activity) });
   }
 
   private retry(error: RequestError, allowed = true): void {

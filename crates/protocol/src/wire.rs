@@ -351,6 +351,14 @@ object!(Limits {
 });
 pub const AGENT_PROFILES_CAPABILITY: &str = "Agent.profiles";
 pub const AGENT_PROFILE_STATUS_CAPABILITY: &str = "Agent.profileStatus";
+pub const SESSION_ACTIVITY_CAPABILITY: &str = "Session.activity";
+
+string_enum!(ActivityAttention, "lowercase", Approval, Input);
+object!(SessionActivity { session_id: Id, } optional {
+    turn_id: Id,
+    status: TurnStatus,
+    attention: ActivityAttention,
+});
 
 object!(AgentProfile {
     profile_id: Id,
@@ -370,6 +378,7 @@ object!(HelloResult {
 } optional {
     profiles: Vec<AgentProfile>,
     profile_status: Vec<ProfileStatus>,
+    activity: Vec<SessionActivity>,
 });
 object!(SessionListResult { sessions: Vec<SessionSummary>, } optional {
     next_cursor: Id,
@@ -642,12 +651,25 @@ object!(Event {
     data: ChangeData,
 });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum ActivityEventName {
+    #[serde(rename = "Session.activity")]
+    SessionActivity,
+}
+
+object!(ActivityEvent {
+    kind: EventKind,
+    event: ActivityEventName,
+    data: SessionActivity,
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Message {
     Request(Request),
     Response(Response),
     Event(Event),
+    Activity(ActivityEvent),
 }
 
 impl Request {
@@ -766,6 +788,14 @@ impl Message {
                                         .all(|capability| hello.capabilities.contains(capability))
                                 })
                         })
+                        && hello.activity.as_ref().is_none_or(|activity| {
+                            hello.capabilities.contains(&Capability::SessionList)
+                                && hello.capabilities.contains(&Capability::SessionSubscribe)
+                                && unique(activity.iter().map(|entry| &entry.session_id))
+                                && activity
+                                    .iter()
+                                    .all(|entry| entry.status.is_some() && entry.valid_shape())
+                        })
                 }
                 ResponseResult::SessionList(list) => list
                     .profile_status
@@ -781,8 +811,20 @@ impl Message {
                 _ => true,
             },
             Self::Event(event) => !event.data.changes.is_empty(),
+            Self::Activity(event) => event.data.valid_shape(),
             _ => true,
         }
+    }
+}
+
+impl SessionActivity {
+    fn valid_shape(&self) -> bool {
+        self.status.is_some() == self.turn_id.is_some()
+            && (self.attention.is_none()
+                || matches!(
+                    self.status,
+                    Some(TurnStatus::Starting | TurnStatus::Running | TurnStatus::Stopping)
+                ))
     }
 }
 

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { SessionSummary } from '@omuvo/protocol/v1';
 import { BrandMark } from '@omuvo/ui';
+import type { ActivityBadge } from './activity';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
@@ -23,6 +24,7 @@ import './sidebar.css';
 interface SidebarProps {
   localModelFixture: boolean;
   sessions: SessionSummary[];
+  badges: ReadonlyMap<string, ActivityBadge>;
   currentId: string | null;
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -46,6 +48,7 @@ function activityDate({ updatedAt, createdAt }: SessionSummary) {
 export function Sidebar({
   localModelFixture,
   sessions,
+  badges,
   currentId,
   open,
   setOpen,
@@ -112,6 +115,8 @@ export function Sidebar({
     const active = currentId === session.sessionId;
     const agent = describeAgent(session, localModelFixture);
     const date = showDates ? activityDate(session) : undefined;
+    const badge = badges.get(session.sessionId);
+    const status = badge?.kind && labels.sessionActivity[badge.kind];
     return (
       <div className={`organization-row ${active ? 'current' : ''}`} key={session.sessionId}>
         <button
@@ -122,7 +127,9 @@ export function Sidebar({
             onSelect(session.sessionId);
           }}
           aria-current={active ? 'page' : undefined}
-          aria-description={agent}
+          aria-description={[agent, status, badge?.unread && labels.unreadResult]
+            .filter(Boolean)
+            .join(' · ')}
           title={session.title}
         >
           <MessageSquare size={14} />
@@ -130,6 +137,14 @@ export function Sidebar({
           <small className="session-agent" title={agent} aria-hidden="true">
             {agent}
           </small>
+          {status && (
+            <small className="session-activity" title={status} aria-hidden="true">
+              {status}
+            </small>
+          )}
+          {badge?.unread && (
+            <span className="session-unread" title={labels.unreadResult} aria-hidden="true" />
+          )}
           {date && <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>}
         </button>
         <button
@@ -182,6 +197,10 @@ export function Sidebar({
   }
 
   const unassigned = visible.filter(({ sessionId }) => !organization.assignments[sessionId]);
+  const sessionTitles = new Map(sessions.map(({ sessionId, title }) => [sessionId, title]));
+  const waiting = [...badges].filter(
+    ([, badge]) => badge.kind === 'approval' || badge.kind === 'input',
+  );
 
   return (
     <>
@@ -220,6 +239,24 @@ export function Sidebar({
           />
         </label>
         <nav className="session-nav" aria-label="会话">
+          {waiting.length > 0 && (
+            <section className="organization-section session-attention">
+              <h2>{labels.sessionAttention}</h2>
+              {waiting.map(([id, badge]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="session-entry"
+                  onClick={() => onSelect(id)}
+                >
+                  <span>{sessionTitles.get(id) ?? labels.backgroundSession}</span>
+                  <small className="session-activity">
+                    {labels.sessionActivity[badge.kind === 'approval' ? 'approval' : 'input']}
+                  </small>
+                </button>
+              ))}
+            </section>
+          )}
           {showUnassigned && unassigned.length > 0 && (
             <section className="organization-section">
               <h2>未归类</h2>

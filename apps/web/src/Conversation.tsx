@@ -1,4 +1,14 @@
-import { isValidElement, memo, type ReactNode, useEffect, useRef } from 'react';
+import {
+  isValidElement,
+  memo,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ChevronRight, ListChecks, type LucideIcon, Sparkles, Terminal } from 'lucide-react';
 import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
@@ -161,7 +171,26 @@ function TimelineItem({
   );
 }
 
+type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
+export type ReadingPositions = Map<string, ReadingPosition>;
+
+function timelineElements(node: HTMLDivElement) {
+  return Array.from(node.querySelectorAll<HTMLElement>('[data-timeline-item]'));
+}
+
+function whenVisible(node: HTMLDivElement) {
+  return (
+    document.visibilityState === 'visible' &&
+    document.hasFocus() &&
+    node.clientHeight > 0 &&
+    !node.closest('[inert]')
+  );
+}
+
 export function Conversation({
+  sessionId,
+  readingPositions,
+  onReadLatest,
   agentName,
   items,
   earlier,
@@ -170,6 +199,9 @@ export function Conversation({
   onChangeSelect,
   children,
 }: {
+  sessionId: string;
+  readingPositions: ReadingPositions;
+  onReadLatest: () => void;
   agentName: string;
   items: TimelineEntry[];
   earlier: Earlier;
@@ -179,40 +211,140 @@ export function Conversation({
   children?: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
+  const restoredScrollTop = useRef<number | undefined>(undefined);
+  const [readingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
+  const marker = useMemo(
+    () =>
+      JSON.stringify([
+        requestCount,
+        items.map((item) => [
+          item.itemId,
+          item.kind,
+          item.status,
+          item.truncated,
+          'text' in item ? item.text?.length : 0,
+          item.kind === 'tool' ? item.exitCode : undefined,
+          item.kind === 'plan'
+            ? item.steps?.map(({ status, text }) => [status, text.length])
+            : undefined,
+        ]),
+      ]),
+    [items, requestCount],
+  );
+  const newOutput = Boolean(
+    readingStatus && !readingStatus.follow && readingStatus.latest !== marker,
+  );
+
+  function remember(node: HTMLDivElement, follow: boolean) {
+    const top = node.getBoundingClientRect().top;
+    const first = follow
+      ? undefined
+      : timelineElements(node).find((item) => item.getBoundingClientRect().bottom > top);
+    const lastRead = !follow && newOutput ? readingPositions.get(sessionId)?.latest : marker;
+    const position = {
+      follow,
+      itemId: first?.dataset.timelineItem,
+      offset: first ? first.getBoundingClientRect().top - top : 0,
+      latest: lastRead,
+    };
+    readingPositions.delete(sessionId);
+    readingPositions.set(sessionId, position);
+    if (readingStatus?.follow !== follow || readingStatus?.latest !== lastRead) {
+      setReadingStatus(position);
+    }
+    if (readingPositions.size > 64) {
+      const oldest = readingPositions.keys().next();
+      if (!oldest.done) readingPositions.delete(oldest.value);
+    }
+  }
+
+  const restore = useEffectEvent(() => {
+    const node = viewport.current;
+    if (!node || !whenVisible(node)) return;
+    const position = readingPositions.get(sessionId);
+    const before = node.scrollTop;
+    if (!position || position.follow) {
+      node.scrollTop = node.scrollHeight;
+      if (node.scrollTop !== before) restoredScrollTop.current = node.scrollTop;
+      onReadLatest();
+      return;
+    }
+    const item = timelineElements(node).find(
+      ({ dataset }) => dataset.timelineItem === position.itemId,
+    );
+    node.scrollTop = item
+      ? node.scrollTop +
+        item.getBoundingClientRect().top -
+        node.getBoundingClientRect().top -
+        position.offset
+      : 0;
+    if (node.scrollTop !== before) restoredScrollTop.current = node.scrollTop;
+  });
+
+  useLayoutEffect(() => {
+    restore();
+  }, [earlier, items, onReadLatest, readingPositions, requestCount, running, sessionId]);
 
   useEffect(() => {
-    if (pinned.current && viewport.current) {
-      viewport.current.scrollTop = viewport.current.scrollHeight;
-    }
-  }, [items, running, requestCount]);
+    const node = viewport.current;
+    if (!node) return;
+    const resize = new ResizeObserver(restore);
+    resize.observe(node);
+    document.addEventListener('visibilitychange', restore);
+    window.addEventListener('focus', restore);
+    return () => {
+      resize.disconnect();
+      document.removeEventListener('visibilitychange', restore);
+      window.removeEventListener('focus', restore);
+    };
+  }, []);
 
   return (
-    <div
-      ref={viewport}
-      className="conversation"
-      onScroll={(event) => {
-        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-        pinned.current = scrollHeight - scrollTop - clientHeight < 96;
-      }}
-    >
-      <div className="timeline">
-        {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
-        {items.map((item) => (
-          <TimelineItem
-            key={item.itemId}
-            agentName={agentName}
-            item={item}
-            onChangeSelect={onChangeSelect}
-          />
-        ))}
-        {children}
-        {running && (
-          <div className="thinking" role="status">
-            <span /> {agentName} 正在处理
-          </div>
-        )}
+    <div className="conversation-shell">
+      <div
+        ref={viewport}
+        className="conversation"
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          if (!whenVisible(node)) return;
+          const restored = restoredScrollTop.current === node.scrollTop;
+          restoredScrollTop.current = undefined;
+          if (restored) return;
+          const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+          remember(node, follow);
+          if (follow) onReadLatest();
+        }}
+      >
+        <div className="timeline">
+          {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
+          {items.map((item) => (
+            <div key={item.itemId} data-timeline-item={item.itemId}>
+              <TimelineItem agentName={agentName} item={item} onChangeSelect={onChangeSelect} />
+            </div>
+          ))}
+          {children}
+          {running && (
+            <div className="thinking" role="status">
+              <span /> {agentName} 正在处理
+            </div>
+          )}
+        </div>
       </div>
+      {newOutput && (
+        <button
+          className="workbench-button jump-to-latest"
+          type="button"
+          onClick={() => {
+            const node = viewport.current;
+            if (!node) return;
+            node.scrollTop = node.scrollHeight;
+            remember(node, true);
+            onReadLatest();
+          }}
+        >
+          {labels.newOutput}
+        </button>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -164,7 +164,7 @@ type ClaudeFixtureSetup = (paths: {
 
 export async function bootstrap(
   context: TestContext,
-  mode: 'native' | 'scripted' | 'claude' | 'pi',
+  mode: 'native' | 'scripted' | 'claude' | 'pi' | 'activity',
   setupClaude?: ClaudeFixtureSetup,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
@@ -257,6 +257,28 @@ export async function bootstrap(
     const wrapper = join(root, 'tracked-pi');
     await installPidWrapper(wrapper, process.env.OMUVO_TEST_PI ?? 'pi', piPids, '--mode');
     args.push('--pi', wrapper);
+  }
+  if (mode === 'activity') {
+    const fixtures = [
+      {
+        name: 'claude',
+        source: '../../crates/adapters/claude/fixtures/claude.mjs',
+      },
+      {
+        name: 'pi',
+        source: '../../crates/runtime/tests/fixtures/conformance-pi.mjs',
+      },
+    ];
+    await Promise.all([mkdir(claudeHome), mkdir(piSessions, { recursive: true })]);
+    for (const { name, source } of fixtures) {
+      const executable = join(root, `fixture-${name}.mjs`);
+      await copyFile(new URL(source, import.meta.url), executable);
+      await chmod(executable, 0o700);
+      args.push(`--${name}`, executable);
+    }
+    env.CLAUDE_CONFIG_DIR = claudeHome;
+    env.PI_CODING_AGENT_DIR = piAgent;
+    env.PI_CODING_AGENT_SESSION_DIR = piSessions;
   }
   async function boot() {
     const started = await startRustRuntime({
