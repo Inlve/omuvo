@@ -333,6 +333,54 @@ test(
 );
 
 test(
+  'workbench protects group drafts and keeps removed group notes accessible',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page } = await bootstrap(context, 'scripted');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    await button('新建工作区').click();
+    await dialog.getByLabel('工作区名称').fill('Atlas');
+    await button('创建工作区').click();
+    await button('Atlas 操作').click();
+    await button('在这里新建对话').click();
+
+    await button('资料空间').click();
+    await button('新建记忆').click();
+    await dialog.getByLabel('标题').fill('Archive this note');
+    await dialog.getByLabel('内容').fill('Keep the workspace note accessible.');
+    await button('保存到此工作区').click();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+    const composer = page.getByRole('textbox', { name: '消息', exact: true });
+    await composer.fill('Do not lose this group draft');
+    const openRemoval = async () => {
+      await button('Atlas 操作').click();
+      await button('移除工作区分组').click();
+    };
+    await openRemoval();
+    assert.equal(await button('确认移除分组').isDisabled(), true);
+    await dialog.getByRole('button', { name: '关闭', exact: true }).first().click();
+    assert.equal(await composer.inputValue(), 'Do not lose this group draft');
+    await composer.clear();
+    await openRemoval();
+    await button('确认移除分组').click();
+    await button('Atlas 操作').waitFor({ state: 'detached' });
+    await button('已移除分组的资料').click();
+    await dialog
+      .locator('summary')
+      .filter({ hasText: /^Atlas$/u })
+      .click();
+    await dialog
+      .locator('summary')
+      .filter({ hasText: /^Archive this note$/u })
+      .click();
+    await dialog.getByText('Keep the workspace note accessible.', { exact: true }).waitFor();
+  },
+);
+
+test(
   'workbench groups live sessions and keeps captured memory within its workspace',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {

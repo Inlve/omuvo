@@ -51,6 +51,7 @@ import {
   defaultSidebar,
   adoptReadingPositions,
   rememberPosition,
+  removesProtectedOwners,
   restoreLayout,
   restoreShortcut,
   restoreSidebar,
@@ -320,7 +321,28 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     positions,
     ...(lastSessionId ? { lastSessionId } : {}),
   };
-  const canApplyPreferences = !organization.attachment;
+  function hasGroupDraft(ownerId: string) {
+    const groupKey = 'draft:' + ownerId;
+    const groupDraft = drafts.get(groupKey);
+    return Boolean(
+      (groupDraft &&
+        (hasDraft(groupDraft) || groupDraft.importing || groupDraft.attachmentError)) ||
+      queued.has(groupKey) ||
+      pending.has(groupKey) ||
+      inflight.current.has(groupKey) ||
+      notices.get(groupKey)?.recovery ||
+      (organization.attachment &&
+        (organization.location?.workspaceId === ownerId ||
+          organization.location?.projectId === ownerId)),
+    );
+  }
+
+  function applyBlock(state: WorkbenchState) {
+    if (organization.hasPendingAssignments) return 'assignment';
+    if (organization.attachment) return 'attachment';
+    if (removesProtectedOwners(organization.saved.workspaces, state.workspaces, hasGroupDraft))
+      return 'draft';
+  }
 
   function applyPreferences(state: WorkbenchState, initial: boolean) {
     organization.restore(state);
@@ -357,7 +379,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     connection,
     preferences,
     applyPreferences,
-    canApplyPreferences,
+    (state) => !applyBlock(state),
   );
 
   function rememberReadingPosition(sessionId: string, itemId?: string, offset = 0) {
@@ -665,6 +687,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setNotice(key, { text: labels.promptSize });
       return;
     }
+    const releaseAssignment = currentId ? undefined : organization.reserveDraftAssignment();
+    if (releaseAssignment === false) {
+      setNotice(key, { text: labels.organizationLimits.assignments });
+      return;
+    }
     const profileId = draftProfile?.profileId;
     if (!currentId && draftProfile && !pinnedProfile) {
       setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
@@ -684,9 +711,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           (receipt) => {
             const target = receipt.details?.sessionId;
             if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
-            createdId = target;
             const stillSelected = selectionVersion.current === version;
-            organization.created(target, stillSelected);
+            if (!organization.created(target, stillSelected))
+              throw new Error(labels.organizationLimits.assignments);
+            createdId = target;
             setDrafts((previous) => {
               const moved = new Map(previous);
               if (!moved.has(target)) moved.set(target, draft);
@@ -764,7 +792,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           });
         },
       );
-    });
+    }).finally(releaseAssignment);
   }
 
   function relay(action: () => Promise<OperationReceipt>) {
@@ -820,7 +848,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           preferences={preferences}
           sessionId={authorizedSessionId}
           text={draft.text}
-          canApply={canApplyPreferences}
+          applyBlock={continuity.conflict?.state && applyBlock(continuity.conflict.state)}
           canRestore={
             !hasDraft(draft) &&
             !draft.importing &&
@@ -869,6 +897,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           cursor={list.cursor}
           onMore={list.loadPage}
           organization={organization}
+          hasGroupDraft={hasGroupDraft}
           preferences={sidebarPreferences}
           updatePreferences={(value) =>
             setSidebarPreferences((current) => ({ ...current, ...value }))

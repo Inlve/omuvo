@@ -1,4 +1,12 @@
-import { MAX_SAVED_OFFSET, MAX_SAVED_POSITIONS } from '@omuvo/protocol/v1';
+import {
+  MAX_SAVED_ASSIGNMENTS,
+  MAX_SAVED_DRAFTS,
+  MAX_SAVED_OFFSET,
+  MAX_SAVED_POSITIONS,
+  MAX_SAVED_PROJECTS,
+  MAX_SAVED_WORKSPACES,
+  MAX_WORKBENCH_STATE_BYTES,
+} from '@omuvo/protocol/v1';
 import type {
   SavedLayout,
   SavedPosition,
@@ -27,6 +35,38 @@ export type SidebarPreferences = typeof defaultSidebar;
 export type Preferences = Omit<WorkbenchState, 'drafts'>;
 export type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
 export type ReadingPositions = Map<string, ReadingPosition>;
+const encoder = new TextEncoder();
+
+export function removesProtectedOwners(
+  previous: WorkbenchState['workspaces'],
+  incoming: WorkbenchState['workspaces'],
+  isProtected: (ownerId: string) => boolean,
+) {
+  const incomingOwners = new Set(
+    incoming.flatMap(({ id, projects }) => [id, ...projects.map(({ id }) => id)]),
+  );
+  return previous.some(({ id, projects }) =>
+    [id, ...projects.map(({ id }) => id)].some(
+      (ownerId) => !incomingOwners.has(ownerId) && isProtected(ownerId),
+    ),
+  );
+}
+
+export function workbenchCapacityIssue(
+  state?: WorkbenchState,
+): 'workspaces' | 'projects' | 'assignments' | 'positions' | 'drafts' | 'bytes' | undefined {
+  if (!state) return;
+  if (state.workspaces.length > MAX_SAVED_WORKSPACES) return 'workspaces';
+  if (
+    state.workspaces.reduce((count, workspace) => count + workspace.projects.length, 0) >
+    MAX_SAVED_PROJECTS
+  )
+    return 'projects';
+  if (state.assignments.length > MAX_SAVED_ASSIGNMENTS) return 'assignments';
+  if (state.positions.length > MAX_SAVED_POSITIONS) return 'positions';
+  if (state.drafts && state.drafts.length > MAX_SAVED_DRAFTS) return 'drafts';
+  if (encoder.encode(JSON.stringify(state)).length > MAX_WORKBENCH_STATE_BYTES) return 'bytes';
+}
 
 export function adoptReadingPositions(
   cache: ReadingPositions,
@@ -104,7 +144,10 @@ export function withSavedDrafts(
   preferences: Preferences,
   drafts: WorkbenchState['drafts'],
 ): WorkbenchState {
-  return { ...preferences, ...(drafts ? { drafts } : {}) };
+  const state: WorkbenchState = { ...preferences };
+  if (drafts) state.drafts = drafts;
+  else delete state.drafts;
+  return state;
 }
 
 export function savedStateKey(state?: WorkbenchState) {

@@ -5,6 +5,7 @@ import {
   reconcileSave,
   savedStateKey,
   withSavedDrafts,
+  workbenchCapacityIssue,
   type Preferences,
 } from './workbenchPreferences';
 
@@ -21,7 +22,7 @@ export function useWorkbenchContinuity(
   connection: ConnectionState,
   preferences: Preferences,
   apply: (state: WorkbenchState, initial: boolean) => void,
-  canApply: boolean,
+  canApply: (state: WorkbenchState) => boolean,
 ) {
   const available = allowsContinuity(connection);
   const current = useRef({ preferences, apply, canApply });
@@ -39,6 +40,8 @@ export function useWorkbenchContinuity(
   const [busy, setBusy] = useState(false);
   const ready = available && checked === epoch && Boolean(conflict ?? record);
   const preferencesKey = savedStateKey(preferences);
+  const target = conflict ?? record;
+  const capacityIssue = workbenchCapacityIssue(withSavedDrafts(preferences, target?.state?.drafts));
 
   useLayoutEffect(() => {
     current.current = { preferences, apply, canApply };
@@ -92,7 +95,7 @@ export function useWorkbenchContinuity(
       : { ...current.current.preferences, lastSessionId: initialPreferences.current.lastSessionId };
     const localChanged =
       savedStateKey(baseline) !== savedStateKey(known?.state ?? initialPreferences.current);
-    if (observed.state && (localChanged || !current.current.canApply)) {
+    if (observed.state && (localChanged || !current.current.canApply(observed.state))) {
       setIssue(undefined);
       setConflict(observed);
     } else {
@@ -133,6 +136,7 @@ export function useWorkbenchContinuity(
       !base ||
       running.current ||
       uncertain.current ||
+      workbenchCapacityIssue(state) ||
       !allowsContinuity(client.state) ||
       generation.current !== checked
     )
@@ -172,19 +176,19 @@ export function useWorkbenchContinuity(
   }, [client]);
 
   const savePreferences = useEffectEvent(() => {
-    if (!ready || busy || issue || conflict || !record?.state) return;
+    if (!ready || busy || issue || conflict || capacityIssue || !record?.state) return;
     const state = withSavedDrafts(current.current.preferences, record.state.drafts);
     if (savedStateKey(state) !== savedStateKey(record.state)) void write(state, record);
   });
 
   useEffect(() => {
-    if (!ready || busy || issue || conflict || !record?.state) return;
+    if (!ready || busy || issue || conflict || capacityIssue || !record?.state) return;
     const timer = window.setTimeout(savePreferences, 650);
     return () => window.clearTimeout(timer);
-  }, [ready, busy, issue, conflict, record, preferencesKey]);
+  }, [ready, busy, issue, conflict, capacityIssue, record, preferencesKey]);
 
   const editable = ready && !busy && !conflict && issue !== 'uncertain' && issue !== 'read';
-  const clearBase = conflict ?? record;
+  const clearBase = target;
   const clearRevision =
     ready && !busy && issue !== 'uncertain' && issue !== 'read' && clearBase?.state
       ? clearBase.revision
@@ -197,6 +201,7 @@ export function useWorkbenchContinuity(
     record,
     conflict,
     issue,
+    capacityIssue,
     refresh,
     clearRevision,
     clear: (revision: string) => {
@@ -206,7 +211,13 @@ export function useWorkbenchContinuity(
       if (editable) void write(state);
     },
     useRuntimeState: () => {
-      if (conflict && !busy && canApply && available && checked === epoch)
+      if (
+        conflict &&
+        !busy &&
+        available &&
+        checked === epoch &&
+        (!conflict.state || current.current.canApply(conflict.state))
+      )
         adopt(conflict, true, false);
     },
     saveLocalPreferences: () => {

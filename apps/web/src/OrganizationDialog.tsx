@@ -8,6 +8,7 @@ import {
   type Workspace,
 } from './organization';
 import { organizationNameIssue, trimOrganizationName } from './organizationName';
+import { groupOwnerIds } from './organizationStructure';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 export function OrganizationDialog({
@@ -54,15 +55,19 @@ export type OrganizationAction =
   | { kind: 'rename'; destination: Destination; name: string }
   | { kind: 'promote'; workspace: Workspace }
   | { kind: 'move'; session: SessionSummary }
+  | { kind: 'remove'; destination: Destination; name: string }
+  | { kind: 'archive' }
   | { kind: 'directory'; title: string };
 
 export function OrganizationActionDialog({
   action,
   organization,
+  hasGroupDraft,
   onClose,
 }: {
   action: OrganizationAction;
   organization: Organization;
+  hasGroupDraft: (ownerId: string) => boolean;
   onClose: () => void;
 }) {
   const [name, setName] = useState(action.kind === 'rename' ? action.name : '');
@@ -83,6 +88,13 @@ export function OrganizationActionDialog({
     action.kind === 'project' || (renaming && Boolean(action.destination.projectId));
   const needsDirectory = action.kind === 'project' || promoting;
   const targetWorkspace = organization.workspaces.find(({ id }) => id === target);
+  const moveDestination = targetWorkspace
+    ? { workspaceId: targetWorkspace.id }
+    : (organization.workspaces.flatMap(({ id, projects }) =>
+        projects
+          .filter((project) => project.id === target)
+          .map(({ id: projectId }) => ({ workspaceId: id, projectId })),
+      )[0] ?? null);
   const projectGroup =
     action.kind === 'project'
       ? action.workspace.id
@@ -111,12 +123,76 @@ export function OrganizationActionDialog({
     ? organization.workspaces.filter(({ id }) => id !== action.workspace.id)
     : organization.workspaces;
   const blocked = promoting && (action.workspace.projects.length > 0 || targets.length === 0);
+  const capacityIssue =
+    action.kind === 'workspace' && !organization.capacity.workspaces
+      ? labels.organizationLimits.workspaces
+      : (action.kind === 'project' || promoting) && !organization.capacity.projects
+        ? labels.organizationLimits.projects
+        : moving && !organization.canAssign(action.session.sessionId, moveDestination)
+          ? labels.organizationLimits.assignments
+          : undefined;
   const valid =
     !duplicate &&
     !nameIssue &&
+    !capacityIssue &&
     !invalidPromotion &&
+    (!moving || !target || Boolean(moveDestination)) &&
     (!needsDirectory || directory === 'local') &&
     (!promoting || (!blocked && Boolean(targetWorkspace)));
+
+  if (action.kind === 'remove') {
+    const { destination } = action;
+    const removeBlocked =
+      !organization.canRemoveGroup(destination) ||
+      groupOwnerIds(organization.workspaces, destination).some(hasGroupDraft);
+    return (
+      <OrganizationDialog
+        title={destination.projectId ? labels.removeProjectGroup : labels.removeWorkspaceGroup}
+        onClose={onClose}
+      >
+        <p>{action.name}</p>
+        <p>{labels.removeGroupDisclosure}</p>
+        {removeBlocked && <p role="alert">{labels.removeGroupProtected}</p>}
+        <footer>
+          <button type="button" onClick={onClose}>
+            {labels.close}
+          </button>
+          <button
+            type="button"
+            className="organization-primary"
+            disabled={removeBlocked}
+            onClick={() => {
+              if (removeBlocked) return;
+              organization.removeGroup(destination);
+              onClose();
+            }}
+          >
+            {labels.removeGroupConfirm}
+          </button>
+        </footer>
+      </OrganizationDialog>
+    );
+  }
+
+  if (action.kind === 'archive') {
+    return (
+      <OrganizationDialog title={labels.removedGroupArchives} onClose={onClose}>
+        <p className="organization-muted">{labels.removedGroupArchiveDisclosure}</p>
+        {organization.removedArchives.map(({ id, name, notes }) => (
+          <details key={id} className="workspace-memory-note">
+            <summary>{name}</summary>
+            {notes.map((note) => (
+              <details className="workspace-memory-note" key={note.id}>
+                <summary>{note.title}</summary>
+                <small className="organization-muted">{note.source}</small>
+                <p>{note.text}</p>
+              </details>
+            ))}
+          </details>
+        ))}
+      </OrganizationDialog>
+    );
+  }
 
   if (action.kind === 'directory') {
     return (
@@ -165,15 +241,9 @@ export function OrganizationActionDialog({
               case 'promote':
                 organization.promote(action.workspace.id, target);
                 break;
-              case 'move': {
-                let destination: Destination | null = null;
-                for (const group of organization.workspaces) {
-                  if (group.id === target) destination = { workspaceId: group.id };
-                  const project = group.projects.find(({ id }) => id === target);
-                  if (project) destination = { workspaceId: group.id, projectId: project.id };
-                }
-                organization.assign(action.session.sessionId, destination);
-              }
+              case 'move':
+                organization.assign(action.session.sessionId, moveDestination);
+                break;
             }
             onClose();
           }}
@@ -256,6 +326,7 @@ export function OrganizationActionDialog({
           {moving && <p className="organization-muted">移动会话会保留原执行目录。</p>}
           {invalidPromotion && <p role="alert">{labels.repairWorkspaceBeforePromotion}</p>}
           {duplicate && <p role="alert">目标位置已有同名条目。</p>}
+          {capacityIssue && <p role="alert">{capacityIssue}</p>}
           <footer>
             <button type="button" onClick={onClose}>
               取消

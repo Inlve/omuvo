@@ -1,4 +1,9 @@
 import { locale } from './i18n';
+import {
+  MAX_SAVED_ASSIGNMENTS,
+  MAX_SAVED_PROJECTS,
+  MAX_SAVED_WORKSPACES,
+} from '@omuvo/protocol/v1';
 
 const labels = {
   'zh-CN': {
@@ -55,6 +60,20 @@ const labels = {
       length: '名称超过字节上限，请缩短后再试。',
     },
     repairWorkspaceBeforePromotion: '请先修正工作区名称，再转为项目。',
+    organizationLimits: {
+      workspaces: `工作区已达 ${MAX_SAVED_WORKSPACES} 个上限。移除一个工作区分组后再试。`,
+      projects: `项目已达 ${MAX_SAVED_PROJECTS} 个上限。移除一个项目分组后再试。`,
+      assignments: `归类已达 ${MAX_SAVED_ASSIGNMENTS} 条上限。取消某个会话的归类后重试，或使用未归类的新对话。`,
+    },
+    removeWorkspaceGroup: '移除工作区分组',
+    removeProjectGroup: '移除项目分组',
+    removeGroupConfirm: '确认移除分组',
+    removeGroupDisclosure:
+      '分组中的会话将变为未归类。项目文件、会话记录和已有会话的草稿均保留。分组资料可在侧栏的归档中查看。',
+    removeGroupProtected:
+      '请先发送或清空该分组中未发送的草稿、等待会话创建完成，或取消附加的资料，再移除分组。',
+    removedGroupArchives: '已移除分组的资料',
+    removedGroupArchiveDisclosure: '资料为只读，保留在当前窗口内。',
     width: '侧栏宽度',
     readingWidth: '正文宽度',
     left: '左侧',
@@ -225,6 +244,20 @@ const labels = {
       length: 'Shorten the name to fit the byte limit.',
     },
     repairWorkspaceBeforePromotion: 'Fix the workspace name before converting it into a project.',
+    organizationLimits: {
+      workspaces: `The ${MAX_SAVED_WORKSPACES}-workspace limit is reached. Remove a workspace group and try again.`,
+      projects: `The ${MAX_SAVED_PROJECTS}-project limit is reached. Remove a project group and try again.`,
+      assignments: `The ${MAX_SAVED_ASSIGNMENTS}-assignment limit is reached. Unassign a session and try again, or start an unassigned conversation.`,
+    },
+    removeWorkspaceGroup: 'Remove workspace group',
+    removeProjectGroup: 'Remove project group',
+    removeGroupConfirm: 'Confirm group removal',
+    removeGroupDisclosure:
+      'The grouped sessions will become unassigned. Project files, session history, and existing session drafts are preserved. Group notes remain available in the sidebar archive.',
+    removeGroupProtected:
+      'Send or clear unsent group drafts, wait for session creation, or detach group material before removing the group.',
+    removedGroupArchives: 'Notes from removed groups',
+    removedGroupArchiveDisclosure: 'Notes are read-only and kept in this window.',
     width: 'Sidebar width',
     readingWidth: 'Reading width',
     left: 'Left',

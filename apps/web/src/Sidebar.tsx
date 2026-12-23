@@ -39,6 +39,7 @@ interface SidebarProps {
   cursor: string | null;
   onMore: (cursor: string | null) => Promise<void>;
   organization: Organization;
+  hasGroupDraft: (ownerId: string) => boolean;
   preferences: SidebarPreferences;
   updatePreferences: (value: Partial<SidebarPreferences>) => void;
 }
@@ -65,6 +66,7 @@ export function Sidebar({
   cursor,
   onMore,
   organization,
+  hasGroupDraft,
   preferences: { order, showDates, showUnassigned },
   updatePreferences,
 }: SidebarProps) {
@@ -365,6 +367,18 @@ export function Sidebar({
                       <button type="button" onClick={() => show({ kind: 'promote', workspace })}>
                         转为项目
                       </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          show({
+                            kind: 'remove',
+                            destination: { workspaceId },
+                            name: workspace.name,
+                          })
+                        }
+                      >
+                        {labels.removeWorkspaceGroup}
+                      </button>
                       {organizationNameIssue(workspace.name) && (
                         <button
                           type="button"
@@ -415,6 +429,18 @@ export function Sidebar({
                                   }
                                 >
                                   查看绑定目录
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    show({
+                                      kind: 'remove',
+                                      destination: { workspaceId, projectId },
+                                      name: project.name,
+                                    })
+                                  }
+                                >
+                                  {labels.removeProjectGroup}
                                 </button>
                                 {organizationNameIssue(project.name) && (
                                   <button
@@ -483,6 +509,11 @@ export function Sidebar({
             </button>
           )}
         </nav>
+        {organization.removedArchives.length > 0 && (
+          <button className="load-more" type="button" onClick={() => show({ kind: 'archive' })}>
+            {labels.removedGroupArchives}
+          </button>
+        )}
         {organization.workspaces.length > 0 && (
           <p className="organization-session-notice">归类与工作区记忆仅保留在此窗口。</p>
         )}
@@ -491,6 +522,7 @@ export function Sidebar({
         <OrganizationActionDialog
           action={action}
           organization={organization}
+          hasGroupDraft={hasGroupDraft}
           onClose={() => setAction(null)}
         />
       )}

@@ -1,9 +1,38 @@
 import { useState } from 'react';
-import { MAX_SAVED_DRAFTS, MAX_WORKBENCH_STATE_BYTES } from '@omuvo/protocol/v1';
 import { validPrompt } from './composerDraft';
+import { locale } from './i18n';
 import type { useWorkbenchContinuity } from './useWorkbenchContinuity';
 import { workbenchLabels as labels } from './workbenchLabels';
-import { withSavedDrafts, type Preferences } from './workbenchPreferences';
+import { withSavedDrafts, workbenchCapacityIssue, type Preferences } from './workbenchPreferences';
+
+const capacityLabels = {
+  'zh-CN': {
+    workspaces: '工作区数量超过接续上限。请移除不再需要的工作区分组。',
+    projects: '项目总数超过接续上限。请移除不再需要的项目分组。',
+    assignments: '会话归类数量超过接续上限。请将部分会话移至未归类。',
+    positions: '阅读位置数量超过接续上限。请在部分会话中跳到最新位置。',
+    drafts: '已保存的草稿数量达到上限。请删除一份旧草稿。',
+    bytes:
+      '工作台设置和草稿合计超过 32 KiB。请减少分组、取消部分会话归类，或缩短或删除已保存的草稿。',
+    assignmentPending: '请等分组中的会话创建完成，再应用运行层分组。',
+    groupedDraft:
+      '运行层已移除含本机草稿或待确认操作的分组。请先处理这些草稿或操作，或保留此窗口的分组。',
+  },
+  en: {
+    workspaces: 'The workbench has too many workspace groups. Remove groups you no longer need.',
+    projects: 'The workbench has too many project groups. Remove groups you no longer need.',
+    assignments: 'The workbench has too many assigned conversations. Move some to Unassigned.',
+    positions:
+      'The workbench has too many saved reading positions. Jump to the latest message in some conversations.',
+    drafts: 'The saved draft limit has been reached. Remove an older saved draft.',
+    bytes:
+      'Workbench settings and drafts exceed 32 KiB. Remove groups, unassign conversations, or shorten or remove saved drafts.',
+    assignmentPending:
+      'Wait for the grouped conversation to finish being created before applying Runtime organization.',
+    groupedDraft:
+      'Runtime settings remove a group with a local draft or pending operation. Finish that work or save this window’s groups.',
+  },
+}[locale];
 
 export function ContinuitySettings({
   continuity,
@@ -12,7 +41,7 @@ export function ContinuitySettings({
   text,
   onRestore,
   canRestore,
-  canApply,
+  applyBlock,
 }: {
   continuity: ReturnType<typeof useWorkbenchContinuity>;
   preferences: Preferences;
@@ -20,28 +49,35 @@ export function ContinuitySettings({
   text: string;
   onRestore: (text: string) => void;
   canRestore: boolean;
-  canApply: boolean;
+  applyBlock?: 'assignment' | 'attachment' | 'draft';
 }) {
   const [confirmation, setConfirmation] = useState<{
     target: 'all' | 'drafts';
     revision: string;
   }>();
-  const { available, busy, clearRevision, conflict, editable, issue, ready, record } = continuity;
+  const {
+    available,
+    busy,
+    capacityIssue,
+    clearRevision,
+    conflict,
+    editable,
+    issue,
+    ready,
+    record,
+  } = continuity;
   const saved = record?.state;
   const effectiveState = conflict ? conflict.state : saved;
   const drafts = saved?.drafts;
   const archivedDraft = drafts?.find((draft) => draft.sessionId === sessionId);
   const nextDraftState =
-    sessionId && drafts && validPrompt(text) && (archivedDraft || drafts.length < MAX_SAVED_DRAFTS)
+    sessionId && drafts && validPrompt(text)
       ? withSavedDrafts(preferences, [
           ...drafts.filter((draft) => draft.sessionId !== sessionId),
           { sessionId, text },
         ])
       : undefined;
-  const overBudget = Boolean(
-    nextDraftState &&
-    new TextEncoder().encode(JSON.stringify(nextDraftState)).length > MAX_WORKBENCH_STATE_BYTES,
-  );
+  const draftCapacityIssue = workbenchCapacityIssue(nextDraftState);
   const targetRevision = confirmation?.target === 'all' ? clearRevision : record?.revision;
   const confirmClear = confirmation?.revision === targetRevision ? confirmation?.target : undefined;
 
@@ -52,8 +88,8 @@ export function ContinuitySettings({
 
   function clear() {
     if (confirmClear === 'all' && clearRevision) continuity.clear(clearRevision);
-    else if (confirmClear === 'drafts' && editable)
-      continuity.setState(withSavedDrafts(preferences, undefined));
+    else if (confirmClear === 'drafts' && editable && saved)
+      continuity.setState(withSavedDrafts(saved, undefined));
     setConfirmation(undefined);
   }
 
@@ -71,6 +107,7 @@ export function ContinuitySettings({
                 ? labels.continuityOn
                 : labels.continuityOff}
           </p>
+          {capacityIssue && <p role="alert">{capacityLabels[capacityIssue]}</p>}
           {issue && <p role="alert">{labels.continuityIssues[issue]}</p>}
           {conflict && (
             <>
@@ -79,7 +116,7 @@ export function ContinuitySettings({
                 <button
                   type="button"
                   className="workbench-button"
-                  disabled={busy || !canApply}
+                  disabled={busy || Boolean(applyBlock)}
                   onClick={continuity.useRuntimeState}
                 >
                   {labels.continuityUseRuntime}
@@ -88,14 +125,22 @@ export function ContinuitySettings({
                   <button
                     type="button"
                     className="workbench-button"
-                    disabled={busy}
+                    disabled={busy || Boolean(capacityIssue)}
                     onClick={continuity.saveLocalPreferences}
                   >
                     {labels.continuityUseLocal}
                   </button>
                 )}
               </div>
-              {!canApply && <p>{labels.continuityDetachMemory}</p>}
+              {applyBlock && (
+                <p>
+                  {applyBlock === 'assignment'
+                    ? capacityLabels.assignmentPending
+                    : applyBlock === 'attachment'
+                      ? labels.continuityDetachMemory
+                      : capacityLabels.groupedDraft}
+                </p>
+              )}
             </>
           )}
           <div className="composer-secondary">
@@ -123,7 +168,7 @@ export function ContinuitySettings({
                   <button
                     type="button"
                     className="workbench-button"
-                    disabled={!editable}
+                    disabled={!editable || Boolean(capacityIssue)}
                     onClick={continuity.saveLocalPreferences}
                   >
                     {labels.continuityUseLocal}
@@ -133,7 +178,7 @@ export function ContinuitySettings({
                 <button
                   type="button"
                   className="workbench-button"
-                  disabled={!editable || !ready}
+                  disabled={!editable || !ready || Boolean(capacityIssue)}
                   onClick={() => continuity.setState(preferences)}
                 >
                   {labels.continuityEnable}
@@ -158,7 +203,7 @@ export function ContinuitySettings({
                   <button
                     type="button"
                     className="workbench-button"
-                    disabled={!editable}
+                    disabled={!editable || Boolean(capacityIssue)}
                     onClick={() => continuity.setState(withSavedDrafts(preferences, []))}
                   >
                     {labels.savedDraftEnable}
@@ -169,9 +214,10 @@ export function ContinuitySettings({
                     <button
                       type="button"
                       className="workbench-button"
-                      disabled={!editable || !nextDraftState || overBudget}
+                      disabled={!editable || !nextDraftState || Boolean(draftCapacityIssue)}
                       onClick={() => {
-                        if (nextDraftState && !overBudget) continuity.setState(nextDraftState);
+                        if (nextDraftState && !draftCapacityIssue)
+                          continuity.setState(nextDraftState);
                       }}
                     >
                       {archivedDraft ? labels.savedDraftReplace : labels.savedDraftSave}
@@ -193,7 +239,7 @@ export function ContinuitySettings({
                           onClick={() =>
                             continuity.setState(
                               withSavedDrafts(
-                                preferences,
+                                saved,
                                 drafts.filter((draft) => draft.sessionId !== sessionId),
                               ),
                             )
@@ -207,7 +253,9 @@ export function ContinuitySettings({
                 )}
               </div>
               {drafts && !sessionId && <p>{labels.savedDraftChooseSession}</p>}
-              {overBudget && <p>{labels.savedDraftOverBudget}</p>}
+              {draftCapacityIssue && draftCapacityIssue !== capacityIssue && (
+                <p role="alert">{capacityLabels[draftCapacityIssue]}</p>
+              )}
               {archivedDraft && !canRestore && <p>{labels.savedDraftFieldUsed}</p>}
             </>
           )}

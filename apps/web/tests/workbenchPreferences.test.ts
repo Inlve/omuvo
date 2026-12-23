@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_SAVED_OFFSET, MAX_SAVED_POSITIONS } from '@omuvo/protocol/v1';
+import {
+  MAX_SAVED_ASSIGNMENTS,
+  MAX_SAVED_DRAFTS,
+  MAX_SAVED_OFFSET,
+  MAX_SAVED_POSITIONS,
+  MAX_SAVED_PROJECTS,
+  MAX_SAVED_WORKSPACES,
+  MAX_WORKBENCH_STATE_BYTES,
+} from '@omuvo/protocol/v1';
 import type { WorkbenchState } from '@omuvo/protocol/v1';
 import {
   defaultLayout,
@@ -8,7 +16,9 @@ import {
   adoptReadingPositions,
   reconcileSave,
   rememberPosition,
+  removesProtectedOwners,
   withSavedDrafts,
+  workbenchCapacityIssue,
   type Preferences,
   type ReadingPositions,
 } from '../src/workbenchPreferences.ts';
@@ -19,6 +29,109 @@ const preferences: Preferences = {
   positions: [],
   layout: { ...defaultLayout, ...defaultSidebar, sendShortcut: 'enter' },
 };
+
+test('remote group removal only blocks adoption when it would strand a protected owner', () => {
+  const previous = [{ id: 'work', name: 'Work', projects: [{ id: 'project', name: 'Project' }] }];
+  const protectedProject = (ownerId: string) => ownerId === 'project';
+  assert.equal(removesProtectedOwners(previous, [], protectedProject), true);
+  assert.equal(
+    removesProtectedOwners(previous, [], () => false),
+    false,
+  );
+  const moved = [{ id: 'new', name: 'New', projects: previous[0].projects }];
+  assert.equal(removesProtectedOwners(previous, moved, protectedProject), false);
+  assert.equal(
+    removesProtectedOwners(previous, moved, (ownerId) => ownerId === 'work'),
+    true,
+  );
+});
+
+test('checks each shared workbench count and allows the inclusive boundary', () => {
+  const workspace = { id: 'workspace', name: 'Workspace', projects: [] };
+  const counts = [
+    [
+      'workspaces',
+      MAX_SAVED_WORKSPACES,
+      (count: number) => ({
+        ...preferences,
+        workspaces: Array.from({ length: count }, (_, index) => ({
+          ...workspace,
+          id: String(index),
+        })),
+      }),
+    ],
+    [
+      'projects',
+      MAX_SAVED_PROJECTS,
+      (count: number) => ({
+        ...preferences,
+        workspaces: [
+          {
+            ...workspace,
+            projects: Array.from({ length: count }, (_, index) => ({
+              id: String(index),
+              name: 'Project',
+            })),
+          },
+        ],
+      }),
+    ],
+    [
+      'assignments',
+      MAX_SAVED_ASSIGNMENTS,
+      (count: number) => ({
+        ...preferences,
+        workspaces: [workspace],
+        assignments: Array.from({ length: count }, (_, index) => ({
+          sessionId: String(index),
+          workspaceId: workspace.id,
+        })),
+      }),
+    ],
+    [
+      'positions',
+      MAX_SAVED_POSITIONS,
+      (count: number) => ({
+        ...preferences,
+        positions: Array.from({ length: count }, (_, index) => ({
+          sessionId: String(index),
+          itemId: 'entry',
+          offset: 0,
+        })),
+      }),
+    ],
+    [
+      'drafts',
+      MAX_SAVED_DRAFTS,
+      (count: number) => ({
+        ...preferences,
+        drafts: Array.from({ length: count }, (_, index) => ({
+          sessionId: String(index),
+          text: 'draft',
+        })),
+      }),
+    ],
+  ] as const;
+  for (const [issue, limit, project] of counts) {
+    assert.equal(workbenchCapacityIssue(project(limit)), undefined);
+    assert.equal(workbenchCapacityIssue(project(limit + 1)), issue);
+  }
+});
+
+test('bounds serialized UTF-8 content and can delete saved drafts without changing known preferences', () => {
+  const drafts = Array.from({ length: 5 }, (_, index) => ({ sessionId: String(index), text: '' }));
+  const empty = withSavedDrafts(preferences, drafts);
+  const free = MAX_WORKBENCH_STATE_BYTES - new TextEncoder().encode(JSON.stringify(empty)).length;
+  for (const draft of drafts) draft.text = '界'.repeat(Math.floor(free / 15));
+  drafts[0].text += 'x'.repeat(free % 15);
+  assert.equal(workbenchCapacityIssue(empty), undefined);
+  drafts[0].text += 'x';
+  assert.equal(workbenchCapacityIssue(empty), 'bytes');
+  const reduced = withSavedDrafts(empty, undefined);
+  assert.deepEqual(reduced, preferences);
+  assert.equal(workbenchCapacityIssue(reduced), undefined);
+  assert.equal(workbenchCapacityIssue(undefined), undefined);
+});
 
 test('a lost save response is reconciled against Runtime state without replay', () => {
   const state = withSavedDrafts(preferences, []);

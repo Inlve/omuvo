@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
-import type { Message } from '../../packages/protocol/src/v1.ts';
+import { MAX_WORKBENCH_STATE_BYTES } from '../../packages/protocol/src/v1.ts';
+import type { Message, WorkbenchState } from '../../packages/protocol/src/v1.ts';
+import { defaultLayout, defaultSidebar } from '../../apps/web/src/workbenchPreferences.ts';
 import { bootstrap, open, ready } from './fixture.ts';
 
 function button(page: Page, name: string) {
@@ -25,6 +27,112 @@ async function settings(page: Page) {
   await dialog.waitFor();
   return dialog;
 }
+
+test(
+  'oversized local workbench changes wait for recovery without sending invalid saves',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page } = await bootstrap(context, 'composer');
+    let invalidSaves = 0;
+    let seed: WorkbenchState | undefined;
+    let stored: WorkbenchState | undefined;
+    await page.routeWebSocket(/^ws:\/\/127\.0\.0\.1:[0-9]+\/v1$/u, (socket) => {
+      const server = socket.connectToServer();
+      let seeded = false;
+      const saveRequests = new Set<string>();
+      socket.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (message.kind === 'request' && message.method === 'Workbench.save') {
+          if (seeded) return;
+          saveRequests.add(message.requestId);
+          if (seed) {
+            message.params.state = seed;
+            seed = undefined;
+            seeded = true;
+            server.send(JSON.stringify(message));
+            return;
+          }
+          if (
+            message.params.state &&
+            Buffer.byteLength(JSON.stringify(message.params.state)) > MAX_WORKBENCH_STATE_BYTES
+          )
+            invalidSaves++;
+        }
+        server.send(frame);
+      });
+      server.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (
+          message.kind === 'response' &&
+          saveRequests.delete(message.requestId) &&
+          'result' in message &&
+          'revision' in message.result
+        )
+          stored = message.result.state;
+        socket.send(frame);
+      });
+    });
+    await open(page, runtime.ready.controlUrls[0]);
+    await selectSession(page, 'Existing history');
+    const sessionId = new URL(page.url()).searchParams.get('session');
+    assert.ok(sessionId);
+    const groupName = 'Budget recovery group';
+    const draft = { sessionId, text: '' };
+    const state: WorkbenchState = {
+      workspaces: [
+        {
+          id: 'fixture-budget',
+          name: 'Stored groups',
+          projects: Array.from({ length: 108 }, (_, index) => ({
+            id: `budget-project-${index}`.padEnd(127, 'x'),
+            name: `Project ${index}`.padEnd(126, 'x'),
+          })),
+        },
+      ],
+      assignments: [],
+      positions: [],
+      layout: { ...defaultLayout, ...defaultSidebar, sendShortcut: 'enter' },
+      lastSessionId: sessionId,
+      drafts: [draft],
+    };
+    const budget = MAX_WORKBENCH_STATE_BYTES - Buffer.byteLength(JSON.stringify(state)) - 35;
+    assert.ok(budget > 0 && budget < 8192);
+    draft.text = 'x'.repeat(budget);
+    seed = state;
+    const initial = await settings(page);
+    await button(page, '开启工作台接续').click();
+    await initial.getByText('工作台接续已开启', { exact: true }).waitFor();
+    assert.equal(stored?.drafts?.length, 1);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    await page.getByText('Stored groups', { exact: true }).waitFor();
+
+    await button(page, '新建工作区').click();
+    const newGroup = page.getByRole('dialog', { name: '新建工作区' });
+    await newGroup.getByRole('textbox', { name: '工作区名称', exact: true }).fill(groupName);
+    await newGroup.getByRole('textbox').press('Enter');
+    await page.getByText(groupName, { exact: true }).waitFor();
+    const dialog = await settings(page);
+    const capacity = dialog.getByRole('alert').filter({ hasText: '超过 32 KiB' });
+    await capacity.waitFor();
+    await delay(800);
+    assert.equal(invalidSaves, 0);
+    assert.equal(stored?.workspaces.length, 1);
+
+    await button(page, '删除此保存项').click();
+    await capacity.waitFor({ state: 'detached' });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (stored?.workspaces.some(({ name }) => name === groupName)) {
+        assert.deepEqual(stored.drafts, []);
+        assert.equal(invalidSaves, 0);
+        return;
+      }
+      await delay(50);
+    }
+    assert.fail('The waiting local groups did not resume saving after reducing storage');
+  },
+);
 
 test(
   'an explicit URL restores an older reading position after the conversation has mounted',
