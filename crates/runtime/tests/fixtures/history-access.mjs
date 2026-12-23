@@ -49,7 +49,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       const turn = {
         id: turnId,
         status: 'completed',
-        items: [{ id: `item-${turnId}`, type: 'agentMessage', text: 'local response' }],
+        items: [
+          { id: `user-${turnId}`, type: 'userMessage', content: params.input },
+          { id: `answer-${turnId}`, type: 'agentMessage', text: 'local response' },
+        ],
       };
       thread.turns.push(turn);
       thread.updatedAt += 1;
@@ -59,10 +62,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         method: 'turn/started',
         params: { threadId: thread.id, turn: { ...turn, status: 'inProgress' } },
       });
-      emit({
-        method: 'item/completed',
-        params: { threadId: thread.id, turnId, item: turn.items[0] },
-      });
+      for (const item of turn.items) {
+        emit({ method: 'item/completed', params: { threadId: thread.id, turnId, item } });
+      }
       reply({ turn });
       emit({ method: 'turn/completed', params: { threadId: thread.id, turn } });
       break;

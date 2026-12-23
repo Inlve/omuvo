@@ -9,8 +9,8 @@ use std::{
 
 use omuvo_protocol::{
     Change, ErrorReason, Event, Id, Message, ResetReason, Response, ResponseResult,
-    SessionListResult, SessionSnapshot, SessionSubscribeResult, SubscriptionView, TurnStatus,
-    decode_message,
+    SessionListResult, SessionSnapshot, SessionSubscribeResult, SubscriptionView, TimelineItem,
+    TurnStatus, decode_message,
 };
 use omuvo_runtime::{Access, Connection, Runtime};
 use serde_json::{Value, json};
@@ -246,6 +246,9 @@ async fn idle_history_drift_revises_subscribers_and_forces_cold_native_resume() 
             _ => None,
         })
         .unwrap();
+    fixture.edit_turns(|turns| {
+        turns.last_mut().unwrap()["items"][0]["id"] = json!("history-user-id");
+    });
     let mut observer = Peer::connect(&runtime, Access::Observe).await;
     let unchanged = observer.subscribe(json!({ "sessionId": session })).await;
     let cursor = unchanged.cursor.clone();
@@ -302,6 +305,65 @@ async fn idle_history_drift_revises_subscribers_and_forces_cold_native_resume() 
         blocked.error.details.unwrap().reason,
         ErrorReason::SessionBusy
     );
+    assert_eq!(
+        fs::read_to_string(&fixture.journal).unwrap(),
+        "resume\nsend\nrelease\nresume\nsend\n"
+    );
+}
+
+#[tokio::test]
+async fn edit_to_latest_local_turn_before_first_refresh_rejects_stale_send() {
+    let fixture = Fixture::new();
+    let runtime = fixture.runtime(&fixture.inside, "state").await;
+    let mut controller = Peer::connect(&runtime, Access::Control).await;
+    let session = controller.list(8).await.sessions[0].session_id.clone();
+    let initial = snapshot(controller.subscribe(json!({ "sessionId": session })).await);
+    assert!(matches!(
+        send(&mut controller, &session, &initial.revision).await,
+        Response::Success(_)
+    ));
+    let completed = controller
+        .changes(|change| matches!(change, Change::TurnSet { turn, .. } if turn.status == TurnStatus::Completed))
+        .await;
+    let previous_revision = completed
+        .iter()
+        .find_map(|change| match change {
+            Change::TurnSet { revision, .. } => Some(revision),
+            _ => None,
+        })
+        .unwrap();
+    fixture.edit_turns(|turns| {
+        let assistant = turns.last_mut().unwrap()["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["type"] == "agentMessage")
+            .unwrap();
+        assistant["text"] = json!("latest response edited externally");
+    });
+    let Response::Error(stale) = send(&mut controller, &session, previous_revision).await else {
+        panic!("editing the latest turn must invalidate its revision before dispatch");
+    };
+    assert_eq!(
+        stale.error.details.unwrap().reason,
+        ErrorReason::StaleRevision
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.journal).unwrap(),
+        "resume\nsend\n"
+    );
+    let refreshed = snapshot(controller.subscribe(json!({ "sessionId": session })).await);
+    assert_ne!(&refreshed.revision, previous_revision);
+    assert!(refreshed.timeline.items.iter().any(|item| {
+        matches!(item, TimelineItem::Assistant { text, .. } if text == "latest response edited externally")
+    }));
+    assert!(matches!(
+        send(&mut controller, &session, &refreshed.revision).await,
+        Response::Success(_)
+    ));
+    controller
+        .changes(|change| matches!(change, Change::TurnSet { turn, .. } if turn.status == TurnStatus::Completed))
+        .await;
     assert_eq!(
         fs::read_to_string(&fixture.journal).unwrap(),
         "resume\nsend\nrelease\nresume\nsend\n"

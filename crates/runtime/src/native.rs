@@ -1000,17 +1000,50 @@ impl Session {
         if previous.and_then(|view| view.turn.as_ref()) == Some(turn) {
             return false;
         }
-        let prefix = incoming
+        let prefix_len = incoming
             .timeline
             .items
             .iter()
             .take_while(|item| item_turn(item) != &turn.turn_id)
-            .cloned()
-            .collect::<Vec<_>>();
+            .count();
+        let (prefix, persisted) = incoming.timeline.items.split_at(prefix_len);
+        let mut observed = self
+            .snapshot
+            .timeline
+            .items
+            .iter()
+            .filter(|item| item_turn(item) == &turn.turn_id);
+        if !persisted.iter().all(|item| {
+            observed
+                .next()
+                .is_some_and(|live| same_item_content(live, item))
+        }) || observed.next().is_some()
+        {
+            return false;
+        }
         let original = previous.map_or(&[][..], |view| view.timeline.items.as_slice());
         original == prefix
-            || (incoming.timeline.earlier == Earlier::Omitted && original.ends_with(&prefix))
+            || (incoming.timeline.earlier == Earlier::Omitted && original.ends_with(prefix))
     }
+}
+
+fn same_item_content(live: &TimelineItem, persisted: &TimelineItem) -> bool {
+    let persisted_id = item_id(persisted);
+    if item_id(live) == persisted_id {
+        return live == persisted;
+    }
+    let mut live = live.clone();
+    match &mut live {
+        TimelineItem::User { item_id, .. }
+        | TimelineItem::Assistant { item_id, .. }
+        | TimelineItem::ReasoningSummary { item_id, .. }
+        | TimelineItem::Plan { item_id, .. }
+        | TimelineItem::Tool { item_id, .. }
+        | TimelineItem::Diff { item_id, .. }
+        | TimelineItem::Attachment { item_id, .. }
+        | TimelineItem::Unknown { item_id, .. } => item_id.clone_from(persisted_id),
+    }
+    &live == persisted
 }
 
 fn item_turn(item: &TimelineItem) -> &Id {
