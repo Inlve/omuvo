@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  decodeControlMessage,
   MAX_SAVED_ASSIGNMENTS,
   MAX_SAVED_DRAFTS,
   MAX_SAVED_OFFSET,
@@ -13,6 +14,7 @@ import type { WorkbenchState } from '@omuvo/protocol/v1';
 import {
   defaultLayout,
   defaultSidebar,
+  normalizeLayoutWidth,
   adoptReadingPositions,
   reconcileSave,
   rememberPosition,
@@ -29,6 +31,30 @@ const preferences: Preferences = {
   positions: [],
   layout: { ...defaultLayout, ...defaultSidebar, sendShortcut: 'enter' },
 };
+
+test('fractional layout widths are rounded and clamped before a workbench save', () => {
+  const sidebarWidth = normalizeLayoutWidth('sidebarWidth', defaultLayout.sidebarWidth + 0.5);
+  const readingWidth = normalizeLayoutWidth('readingWidth', defaultLayout.readingWidth + 0.5);
+  assert.equal(sidebarWidth, 293);
+  assert.equal(readingWidth, 777);
+  assert.equal(normalizeLayoutWidth('sidebarWidth', 209.2), 210);
+  assert.equal(normalizeLayoutWidth('sidebarWidth', 400.8), 400);
+  assert.equal(normalizeLayoutWidth('readingWidth', 539.2), 540);
+  assert.equal(normalizeLayoutWidth('readingWidth', 960.8), 960);
+  const request = {
+    kind: 'request',
+    requestId: 'resize',
+    method: 'Workbench.save',
+    params: {
+      expectedRevision: 'current',
+      state: { ...preferences, layout: { ...preferences.layout, sidebarWidth, readingWidth } },
+    },
+  };
+  assert.deepEqual(
+    decodeControlMessage(new TextEncoder().encode(JSON.stringify(request))),
+    request,
+  );
+});
 
 test('remote group removal only blocks adoption when it would strand a protected owner', () => {
   const previous = [{ id: 'work', name: 'Work', projects: [{ id: 'project', name: 'Project' }] }];

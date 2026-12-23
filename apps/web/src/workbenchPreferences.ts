@@ -31,6 +31,19 @@ export const defaultSidebar = {
 };
 
 export type Layout = typeof defaultLayout;
+export const layoutWidthBounds = {
+  sidebarWidth: { min: 210, max: 400 },
+  readingWidth: { min: 540, max: 960 },
+};
+export type LayoutWidth = keyof typeof layoutWidthBounds;
+
+export function normalizeLayoutWidth(key: LayoutWidth, width: number): number {
+  const { min, max } = layoutWidthBounds[key];
+  return Number.isFinite(width)
+    ? Math.max(min, Math.min(max, Math.round(width)))
+    : defaultLayout[key];
+}
+
 export type SidebarPreferences = typeof defaultSidebar;
 export type Preferences = Omit<WorkbenchState, 'drafts'>;
 export type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
