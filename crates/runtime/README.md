@@ -36,7 +36,9 @@ Rust Runtime 复用一个本机 Codex `app-server` 进程。Claude Code 首轮�
 
 支持图片输入的 Profile 可为控制端协商 `Turn.startImage`。会话写锁、版本校验和操作回执沿用文本发送规则。Runtime 在接收操作前校验规范 Base64 编码、解码后大小、PNG 文件头及宽高，再将单张 PNG 和随附文字交给该会话的原生适配器。配置的模型服务可能收到图片，原生历史也可能保留。Runtime 沿用操作意图摘要，时间线使用图片占位符。
 
-私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。
+私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。
+
+结果未确认的轮次仍会阻止普通发送。使用 Claude Code 文本模式时，控制端可通过 [`Turn.continueAfterUnknown`](../../packages/contracts/v1/sessions.md#上一轮结果未知后继续) 确认发送一条新消息。Runtime 会复核会话版本、工作区、当前适配器及受管进程的释放状态，并要求最新原生用户轮次与写入记录一致且没有工具活动。用户仍需确认独立客户端没有在执行同一会话。Runtime 在同一个 SQLite 事务中记录新一轮的派发状态并替换原写入保留记录，保留原操作结果，不会重发原消息。
 
 默认探测 PATH 中的 `codex`、`claude` 和 `pi`，并注册成功打开的适配器。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code，通过 `--pi PATH` 或 `OMUVO_PI_EXECUTABLE` 指定 Pi。显式配置可执行文件时，仅探测已指定的适配器。Runtime 启动至少需要一个可用适配器。支持 `Agent.profileStatus` 的客户端可看到显式配置失败的 Profile 及已打开的 Profile 后续发生的故障。自动启动探测未通过的候选不会进入 Profile 状态。未加载默认 Codex Profile 时，客户端须请求 Profile 发现才能新建会话。Claude 和 Pi 适配器提供工作区内的历史、流式文本和停止，当前文本模式关闭原生工具和审批。Pi 使用原生 RPC 与会话文件，并沿用本机的模型配置。启动和验证命令见[开发指南](../../docs/development.md)。
 

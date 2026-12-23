@@ -30,7 +30,7 @@ One conversation view can offer different actions on different devices. Componen
 
 ## Local files
 
-The code toolbar consumes platform actions. Copy appears when the browser exposes the clipboard method. The desktop host contributes Save As. The main process owns target selection and bounds the write. The renderer supplies only text. Cancellation or denial never sends content to the Runtime.
+The code toolbar consumes platform actions. Web copy uses the browser clipboard when available. Desktop copy uses a dedicated plain-text action. The preload bridge requires active user interaction, and the main process checks that the request came from the trusted workbench's main frame and enforces a size limit. The desktop host also contributes Save As. Its main process owns target selection and bounds the write. The renderer supplies only text. Neither action sends content to the Runtime.
 
 Future file reads should distinguish picking and reading a file, reopening a previously authorized file and reading a workspace file. The first two use local client authority. The last belongs to the execution host. A picker alone confers no persistent access. Keep any durable grant with the host and expose a scoped reference to the view. Opening a file does not authorize attaching its contents to a model request. General file reading is outside this phase.
 
@@ -75,6 +75,7 @@ Register each new adapter in the shared conformance suite. Verify these behavior
 ### Recovery checks
 
 - Restart the Runtime after a confirmed stop. Even when native history contains only the user message, the bound turn keeps its confirmed status and the next turn can proceed. Unconfirmed writes stay protected.
+- If the Profile supports explicit continuation after an unknown turn, interrupt a dispatched message, reopen the original session and check the history before sending. Race two confirmations and verify exactly one new dispatch. A stale confirmation preserves its draft. Verify that the next ordinary message succeeds on the first attempt.
 - Exercise a consumed approval followed by a tool failure, a native withdrawal and a disconnect after sending a decision. Check the receipt, interaction closure and tool status independently against the evidence.
 - Abandon empty sessions or reject their first turns. Reclaim safe reservations so other Profiles can create sessions. Preserve active work and unresolved writes.
 - Exhaust release checks and deliver a late close notification. Only verified evidence from the current release attempt can restore write access.

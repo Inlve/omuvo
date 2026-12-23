@@ -31,6 +31,7 @@ struct HistoryTurn {
     assistant: Option<String>,
     tools: ToolHistory,
     status: TurnStatus,
+    allows_text_continuation: bool,
 }
 
 enum ToolChange {
@@ -41,27 +42,37 @@ enum ToolChange {
 struct HistoryLink {
     parent: Option<Uuid>,
     tools: Vec<ToolChange>,
+    assistant: Option<String>,
+    status: Option<TurnStatus>,
 }
 
 #[derive(Default)]
-struct ToolBranch {
+struct TranscriptBranch {
     links: HashMap<Uuid, HistoryLink>,
     leaf: Option<Uuid>,
 }
 
-impl ToolBranch {
+impl TranscriptBranch {
     fn finish(&mut self, turn: Option<&mut HistoryTurn>, continuation: Option<Uuid>) {
         let Some(turn) = turn else { return };
         let mut leaf = continuation.or(self.leaf);
         let mut path = Vec::new();
         while let Some(link) = leaf.and_then(|entry| self.links.remove(&entry)) {
-            path.push(link.tools);
             leaf = link.parent;
+            path.push(link);
         }
-        for change in path.into_iter().rev().flatten() {
-            match change {
-                ToolChange::Started(id, name) => turn.tools.started(&id, &name),
-                ToolChange::Finished(id, failed) => turn.tools.finished(&id, failed),
+        for link in path.into_iter().rev() {
+            for change in link.tools {
+                match change {
+                    ToolChange::Started(id, name) => turn.tools.started(&id, &name),
+                    ToolChange::Finished(id, failed) => turn.tools.finished(&id, failed),
+                }
+            }
+            if let Some(text) = link.assistant {
+                append_text(turn.assistant.get_or_insert_with(String::new), &text);
+            }
+            if let Some(status) = link.status {
+                turn.status = status;
             }
         }
         self.links.clear();
@@ -303,23 +314,56 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
     }
     let mut turns: VecDeque<HistoryTurn> = VecDeque::new();
     let mut entries = HashSet::new();
-    let mut branch = ToolBranch::default();
+    let mut branch = TranscriptBranch::default();
     while next_record(&mut reader, &mut line)? {
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        let Some(value) = serde_json::from_slice::<Value>(&line)
+            .ok()
+            .filter(Value::is_object)
+        else {
+            if let Some(turn) = turns.back_mut() {
+                turn.allows_text_continuation = false;
+            }
             continue;
         };
+        let entry = value["uuid"].as_str().and_then(|uuid| parse_id(uuid).ok());
+        let record_type = value["type"].as_str();
+        let message = &value["message"];
+        let allows_text_continuation = line.ends_with(b"\n")
+            && !has_native_tool_record(message)
+            && (!matches!(record_type, Some("user" | "assistant"))
+                || (entry.is_some()
+                    && message["role"].as_str() == record_type
+                    && (message["content"].is_array() || message["content"].is_string())));
         if !belongs_to(&value, id) {
-            continue;
-        }
-        let Some(entry) = value["uuid"].as_str().and_then(|uuid| parse_id(uuid).ok()) else {
-            continue;
-        };
-        if !entries.insert(entry) {
+            if value["isSidechain"] != true
+                && value["sessionId"]
+                    .as_str()
+                    .and_then(|session| parse_id(session).ok())
+                    .is_none()
+                && !allows_text_continuation
+                && let Some(turn) = turns.back_mut()
+            {
+                turn.allows_text_continuation = false;
+            }
             continue;
         }
         let parent = value["parentUuid"]
             .as_str()
             .and_then(|uuid| parse_id(uuid).ok());
+        if !allows_text_continuation
+            && parent.is_none_or(|parent| {
+                branch.links.contains_key(&parent) || !entries.contains(&parent)
+            })
+            && let Some(turn) = turns.back_mut()
+        {
+            turn.allows_text_continuation = false;
+        }
+        let Some(entry) = entry else {
+            continue;
+        };
+        if !entries.insert(entry) {
+            continue;
+        }
         if value["type"] == "user"
             && value["isMeta"] != true
             && let Some(text) = authored_user_text(&value)
@@ -335,12 +379,15 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
                 assistant: None,
                 tools: ToolHistory::default(),
                 status: TurnStatus::Unknown,
+                allows_text_continuation,
             });
             branch.links.insert(
                 entry,
                 HistoryLink {
                     parent: None,
                     tools: Vec::new(),
+                    assistant: None,
+                    status: None,
                 },
             );
             branch.leaf = Some(entry);
@@ -351,34 +398,36 @@ fn transcript(mut file: File, id: Uuid) -> Result<(Vec<HistoryTurn>, bool), Erro
             continue;
         }
         let changes = tool_changes(&value);
-        if !changes.is_empty() || (value["type"] == "assistant" && value["isMeta"] != true) {
+        let assistant = value["type"] == "assistant"
+            && value["isMeta"] != true
+            && !is_resume_placeholder(&value);
+        if !changes.is_empty() || assistant {
             branch.leaf = Some(entry);
         }
+        let (text, status) = if assistant {
+            if value["isApiErrorMessage"] == true {
+                (None, Some(TurnStatus::Failed))
+            } else {
+                (
+                    public_text(&value["message"]["content"]),
+                    Some(match value["message"]["stop_reason"].as_str() {
+                        Some("end_turn" | "stop_sequence") => TurnStatus::Completed,
+                        _ => TurnStatus::Unknown,
+                    }),
+                )
+            }
+        } else {
+            (None, (!changes.is_empty()).then_some(TurnStatus::Unknown))
+        };
         branch.links.insert(
             entry,
             HistoryLink {
                 parent,
                 tools: changes,
+                assistant: text,
+                status,
             },
         );
-        if value["type"] != "assistant" || value["isMeta"] == true {
-            continue;
-        }
-        let Some(turn) = turns.back_mut() else {
-            continue;
-        };
-        if value["isApiErrorMessage"] == true {
-            turn.status = TurnStatus::Failed;
-        } else if let Some(text) = public_text(&value["message"]["content"]) {
-            let assistant = turn.assistant.get_or_insert_with(String::new);
-            append_text(assistant, &text);
-            if matches!(
-                value["message"]["stop_reason"].as_str(),
-                Some("end_turn" | "stop_sequence" | "max_tokens")
-            ) {
-                turn.status = TurnStatus::Completed;
-            }
-        }
     }
     branch.finish(turns.back_mut(), None);
     Ok((turns.into(), earlier))
@@ -406,8 +455,22 @@ impl HistoryTurn {
             identity,
             status: self.status,
             items,
+            allows_text_continuation: self.allows_text_continuation,
         }
     }
+}
+
+fn has_native_tool_record(message: &Value) -> bool {
+    message["stop_reason"] == "tool_use"
+        || message["content"].as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["type"].as_str().is_some_and(|kind| {
+                    matches!(kind, "tool_use" | "tool_result")
+                        || kind.ends_with("_tool_use")
+                        || kind.ends_with("_tool_result")
+                })
+            })
+        })
 }
 
 fn tool_changes(record: &Value) -> Vec<ToolChange> {
@@ -497,6 +560,18 @@ fn belongs_to(record: &Value, session: Uuid) -> bool {
         .and_then(|id| parse_id(id).ok())
         == Some(session)
         && record["isSidechain"] != true
+}
+
+fn is_resume_placeholder(record: &Value) -> bool {
+    let message = &record["message"];
+    record["isApiErrorMessage"] == false
+        && message["role"] == "assistant"
+        && message["model"] == "<synthetic>"
+        && message["stop_reason"] == "stop_sequence"
+        && message["content"].as_array().is_some_and(|blocks| {
+            matches!(blocks.as_slice(), [block]
+                if block["type"] == "text" && block["text"] == "No response requested.")
+        })
 }
 
 fn authored_user_text(value: &Value) -> Option<String> {

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Runtime, Workspace,
-    agents::Error as AgentError,
+    agents::{Binding, Error as AgentError},
     new_id, public_error, reason,
     state::{Page, Pending, Result, Session, item_id},
     storage_error,
@@ -270,13 +270,24 @@ impl Runtime {
     }
 
     pub(crate) async fn load_authoritative(&self, id: &Id) -> Result<()> {
+        self.read_authoritative(id, false).await
+    }
+
+    pub(crate) async fn load_for_recovery(&self, id: &Id) -> Result<()> {
+        self.read_authoritative(id, true).await
+    }
+
+    async fn read_authoritative(&self, id: &Id, recovery: bool) -> Result<()> {
         self.0.workspace.verify()?;
         let (profile, native, anchor, history_request) = {
             let mut state = self.state();
             let history_request = state.next_history_request();
             if let Some(session) = state.sessions.get_mut(id) {
                 session.last_access = Instant::now();
-                if session.retains_projection() {
+                if recovery && !session.can_recover() {
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
+                if !recovery && session.retains_projection() {
                     return self
                         .can_read_cached(session)
                         .then_some(())
@@ -289,6 +300,9 @@ impl Runtime {
                     history_request,
                 )
             } else {
+                if recovery {
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
                 let (profile, native) = state
                     .store
                     .native(id)
@@ -299,6 +313,9 @@ impl Runtime {
         };
         let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
         let binding = agent.binding()?;
+        if recovery && !binding.backend.released(&native, false).await {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
         let history = binding
             .backend
             .read(&native)
@@ -325,7 +342,13 @@ impl Runtime {
             workspace,
         )?;
         if let Some(current) = state.sessions.get(id) {
-            let Some(anchor) = anchor.as_ref().filter(|_| !current.retains_projection()) else {
+            let Some(anchor) = anchor
+                .as_ref()
+                .filter(|_| !current.retains_projection() || (recovery && current.can_recover()))
+            else {
+                if recovery {
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
                 return (workspace.is_some() && self.can_read_cached(current))
                     .then_some(())
                     .ok_or_else(|| reason(ErrorReason::SessionMissing));
@@ -334,6 +357,9 @@ impl Runtime {
                 return Err(reason(ErrorReason::SessionBusy));
             }
             if history_request <= current.history_observed_at {
+                if recovery {
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
                 return (workspace == current.workspace.as_ref() && self.can_read_cached(current))
                     .then_some(())
                     .ok_or_else(|| reason(ErrorReason::SessionBusy));
@@ -370,7 +396,10 @@ impl Runtime {
             .bind_workspace(id, &workspace.identity())
             .map_err(storage_error)?;
         let active = state.store.active_turn(id).map_err(storage_error)?;
-        let latest = history.turns.last().map(|turn| turn.identity.clone());
+        let latest = history.turns.last();
+        let mut matching_recovery = false;
+        let allows_text_continuation = latest.is_some_and(|turn| turn.allows_text_continuation);
+        let latest = latest.map(|turn| turn.identity.clone());
         populate_history(
             &state.store,
             id,
@@ -380,30 +409,32 @@ impl Runtime {
         )?;
         session.trim();
         if let Some((public_turn, native_turn)) = active {
-            let verified = latest.as_ref().is_some_and(|identity| {
-                let matches = match native_turn.as_deref() {
+            let matches = latest
+                .as_ref()
+                .is_some_and(|identity| match native_turn.as_deref() {
                     Some(bound) => identity.native_id == bound,
                     None => identity
                         .public_hint
                         .as_ref()
                         .is_some_and(|hint| hint.as_str() == public_turn),
-                };
-                matches
-                    && session.snapshot.turn.as_ref().is_some_and(|turn| {
-                        turn.turn_id.as_str() == public_turn && is_terminal(turn.status)
-                    })
-            });
+                });
+            let verified = matches
+                && session.snapshot.turn.as_ref().is_some_and(|turn| {
+                    turn.turn_id.as_str() == public_turn && is_terminal(turn.status)
+                });
+            matching_recovery = recovery && matches && allows_text_continuation && !verified;
+            if (verified || matching_recovery)
+                && native_turn.is_none()
+                && let Some(identity) = latest.as_ref()
+            {
+                let public_id = Id::new(public_turn.clone())
+                    .map_err(|_| public_error(ErrorCode::InternalError))?;
+                state
+                    .store
+                    .bind_turn(id, &public_id, &identity.native_id)
+                    .map_err(storage_error)?;
+            }
             if verified {
-                if native_turn.is_none()
-                    && let Some(identity) = latest
-                {
-                    let public_id =
-                        Id::new(public_turn).map_err(|_| public_error(ErrorCode::InternalError))?;
-                    state
-                        .store
-                        .bind_turn(id, &public_id, &identity.native_id)
-                        .map_err(storage_error)?;
-                }
                 state.store.release_turn(id).map_err(storage_error)?;
             } else {
                 session.snapshot.turn = Some(Turn {
@@ -418,7 +449,7 @@ impl Runtime {
             current.history_observed_at = history_request;
             current.history_scope_seen_at = current.history_scope_seen_at.max(history_request);
             let restored = std::mem::replace(&mut current.history_out_of_scope, false);
-            let changes = current.refresh_history(session);
+            let changes = current.refresh_history(session, matching_recovery);
             state.commit(id, changes, None);
             if restored {
                 state.publish_activity(id);
@@ -426,6 +457,9 @@ impl Runtime {
         } else {
             session.last_native_snapshot = Some(session.snapshot.clone());
             state.insert_session(id.clone(), session);
+        }
+        if recovery && !matching_recovery {
+            return Err(reason(ErrorReason::StaleTurn));
         }
         Ok(())
     }
@@ -472,12 +506,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) async fn native_event(
-        &self,
-        profile: &Id,
-        event: Event,
-        backend: Option<&crate::agents::Backend>,
-    ) {
+    pub(crate) async fn native_event(&self, profile: &Id, event: Event, binding: Option<&Binding>) {
         match event {
             Event::Started {
                 session_id,
@@ -494,7 +523,10 @@ impl Runtime {
                 status,
             } => {
                 if let Some(session) = self.session_id(profile, &session_id) {
-                    self.complete_turn(&session, &turn, status);
+                    let release = self
+                        .verify_unknown_release(profile, binding, &session_id, status)
+                        .await;
+                    self.complete_turn(&session, &turn, status, release);
                 }
             }
             Event::FinishedWithTimeline {
@@ -513,7 +545,10 @@ impl Runtime {
                 status,
             } => {
                 if let Some(session) = self.session_id(profile, &session_id) {
-                    self.unconfirmed_turn(&session, &turn, status);
+                    let release = self
+                        .verify_unknown_release(profile, binding, &session_id, status)
+                        .await;
+                    self.unconfirmed_turn(&session, &turn, status, release);
                 }
             }
             Event::Item {
@@ -551,9 +586,12 @@ impl Runtime {
                     .is_some_and(|session| {
                         self.open_interaction(&session, &turn, handle.clone(), projection)
                     })
-                    && let Some(backend) = backend
+                    && let Some(binding) = binding
                 {
-                    let _ = backend.respond(&handle, InteractionResponse::Reject).await;
+                    let _ = binding
+                        .backend
+                        .respond(&handle, InteractionResponse::Reject)
+                        .await;
                 }
             }
             Event::InteractionResolved {
@@ -565,6 +603,26 @@ impl Runtime {
                     self.resolve_interaction(&session, &handle, resolution);
                 }
             }
+        }
+    }
+
+    async fn verify_unknown_release(
+        &self,
+        profile: &Id,
+        binding: Option<&Binding>,
+        native: &str,
+        status: TurnStatus,
+    ) -> Option<u64> {
+        let binding = binding?;
+        if status == TurnStatus::Unknown
+            && self
+                .agent(profile.as_str())
+                .is_some_and(|agent| agent.supports(Action::ContinueAfterUnknown))
+            && binding.backend.released(native, false).await
+        {
+            Some(binding.generation)
+        } else {
+            None
         }
     }
 
@@ -1002,6 +1060,21 @@ fn assistant_status(status: TurnStatus) -> TextStatus {
 }
 
 impl Session {
+    pub(crate) fn can_recover(&self) -> bool {
+        self.active.is_none()
+            && !self.preparing
+            && !self.loaded
+            && !self.lease_releasing
+            && !self.fresh
+            && self.interactions.is_empty()
+            && self.snapshot.interactions.is_empty()
+            && self
+                .snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Unknown)
+    }
+
     fn retains_projection(&self) -> bool {
         self.active.is_some()
             || self.preparing
@@ -1013,16 +1086,17 @@ impl Session {
                 .is_some_and(|turn| turn.status == TurnStatus::Unknown)
     }
 
-    fn refresh_history(&mut self, native: Self) -> Vec<Change> {
+    fn refresh_history(&mut self, native: Self, matching_recovery: bool) -> Vec<Change> {
         let incoming = native.snapshot;
         let previous = self.last_native_snapshot.replace(incoming.clone());
         let authority_changed = self.workspace != native.workspace
             || self.workspace_changed != native.workspace_changed;
         self.workspace = native.workspace;
         self.workspace_changed = native.workspace_changed;
-        let context_changed = !previous.as_ref().is_some_and(|previous| {
-            previous.turn == incoming.turn && previous.timeline == incoming.timeline
-        }) && !self.is_own_history_advance(previous.as_ref(), &incoming);
+        let context_changed =
+            !previous.as_ref().is_some_and(|previous| {
+                previous.turn == incoming.turn && previous.timeline == incoming.timeline
+            }) && !self.is_own_history_advance(previous.as_ref(), &incoming, matching_recovery);
         self.native_history_stale |= self.loaded && (context_changed || authority_changed);
 
         let summary_changed = self.snapshot.session != incoming.session;
@@ -1083,12 +1157,12 @@ impl Session {
         &self,
         previous: Option<&SessionSnapshot>,
         incoming: &SessionSnapshot,
+        matching_recovery: bool,
     ) -> bool {
-        let Some(turn) = incoming
-            .turn
-            .as_ref()
-            .filter(|turn| is_terminal(turn.status) && Some(*turn) == self.snapshot.turn.as_ref())
-        else {
+        let Some(turn) = incoming.turn.as_ref().filter(|turn| {
+            (is_terminal(turn.status) || (matching_recovery && turn.status == TurnStatus::Unknown))
+                && Some(*turn) == self.snapshot.turn.as_ref()
+        }) else {
             return previous.is_none()
                 && incoming.turn.is_none()
                 && incoming.timeline.items.is_empty();

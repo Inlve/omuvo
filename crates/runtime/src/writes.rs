@@ -10,7 +10,8 @@ use omuvo_agent_core::{
 use omuvo_protocol::{
     ApprovalDecision, Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction,
     InteractionResponse, MAX_PROMPT_BYTES, Method, OperationDetails, OperationReceipt,
-    OperationStatus, Question, Request, Turn, TurnStatus, WireError,
+    OperationStatus, Question, Request, Turn, TurnContinueAfterUnknownParams, TurnStatus,
+    WireError,
 };
 
 use crate::{
@@ -33,7 +34,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Dispatch {
     Create(Id, Binding),
-    Start(TurnInput, Option<u64>),
+    Start(TurnInput, Option<u64>, Option<Id>),
     Stop,
     Interaction(Binding, InteractionHandle, NativeResponse),
 }
@@ -48,6 +49,7 @@ impl Runtime {
         let operation_id = match &request {
             Request::SessionCreate { operation_id, .. }
             | Request::TurnStart { operation_id, .. }
+            | Request::TurnContinueAfterUnknown { operation_id, .. }
             | Request::TurnStartImage { operation_id, .. }
             | Request::TurnStop { operation_id, .. }
             | Request::InteractionRespond { operation_id, .. } => operation_id.clone(),
@@ -66,9 +68,20 @@ impl Runtime {
                 return Ok(receipt);
             }
         }
+        let mut recovery_load = Ok(None);
         match &request {
             Request::TurnStart { params, .. } => {
                 self.load_authoritative(&params.session_id).await?;
+            }
+            Request::TurnContinueAfterUnknown { params, .. } => {
+                let generation = {
+                    let state = self.state();
+                    self.validate_recovery(&state, params)?
+                };
+                recovery_load = self
+                    .load_for_recovery(&params.session_id)
+                    .await
+                    .map(|()| Some(generation));
             }
             Request::TurnStartImage { params, .. } => {
                 validate_png(&params.png_base64)?;
@@ -84,6 +97,7 @@ impl Runtime {
         if let Some(receipt) = existing(&state, principal, &operation_id, &signature)? {
             return Ok(receipt);
         }
+        let recovery_generation = recovery_load?;
 
         let (details, dispatch) = match request {
             Request::SessionCreate { params, .. } => {
@@ -122,7 +136,26 @@ impl Runtime {
                     model: params.model,
                     effort: params.effort,
                 },
+                None,
             )?,
+            Request::TurnContinueAfterUnknown { params, .. } => {
+                if Some(self.validate_recovery(&state, &params)?) != recovery_generation {
+                    return Err(reason(ErrorReason::AgentUnavailable));
+                }
+                self.validate_start(
+                    &mut state,
+                    peer,
+                    params.session_id,
+                    &params.expected_revision,
+                    TurnInput {
+                        text: params.text.as_str().into(),
+                        png_base64: None,
+                        model: None,
+                        effort: None,
+                    },
+                    Some(params.previous_turn_id),
+                )?
+            }
             Request::TurnStartImage { params, .. } => self.validate_start(
                 &mut state,
                 peer,
@@ -134,6 +167,7 @@ impl Runtime {
                     model: params.model,
                     effort: params.effort,
                 },
+                None,
             )?,
             Request::TurnStop { params, .. } => {
                 let session = state
@@ -219,12 +253,13 @@ impl Runtime {
                         .await;
                 });
             }
-            Dispatch::Start(input, inspected_generation) => {
+            Dispatch::Start(input, inspected_generation, previous) => {
                 let turn_id = details.turn_id.expect("start reserved a turn ID");
-                if state
-                    .store
-                    .reserve_turn(&details.session_id, &turn_id)
-                    .is_err()
+                if previous.is_none()
+                    && state
+                        .store
+                        .reserve_turn(&details.session_id, &turn_id)
+                        .is_err()
                 {
                     let mut operation = operation;
                     finish(
@@ -241,6 +276,7 @@ impl Runtime {
                     .expect("session held for turn reservation");
                 session.active = Some(ActiveTurn {
                     id: turn_id.clone(),
+                    supersedes: previous,
                     native: None,
                     start: operation,
                     stop: None,
@@ -256,7 +292,12 @@ impl Runtime {
                 state.commit(&details.session_id, vec![changed], None);
                 tokio::spawn(async move {
                     runtime
-                        .start_native(details.session_id, turn_id, input, inspected_generation)
+                        .start_native(
+                            details.session_id,
+                            turn_id,
+                            input,
+                            recovery_generation.or(inspected_generation),
+                        )
                         .await;
                 });
             }
@@ -307,6 +348,42 @@ impl Runtime {
         Ok(receipt)
     }
 
+    fn validate_recovery(
+        &self,
+        state: &State,
+        params: &TurnContinueAfterUnknownParams,
+    ) -> Result<u64> {
+        let session = state
+            .sessions
+            .get(&params.session_id)
+            .filter(|session| !session.history_out_of_scope)
+            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let agent = self.require_action(
+            Some(&session.snapshot.session.profile_id),
+            Action::ContinueAfterUnknown,
+        )?;
+        if session.snapshot.revision != params.expected_revision {
+            return Err(reason(ErrorReason::StaleRevision));
+        }
+        if !session.can_recover() {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
+        if !session
+            .snapshot
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.turn_id == params.previous_turn_id)
+            || state
+                .store
+                .active_turn(&params.session_id)
+                .map_err(storage_error)?
+                .is_none_or(|(turn, _)| turn != params.previous_turn_id.as_str())
+        {
+            return Err(reason(ErrorReason::StaleTurn));
+        }
+        Ok(agent.binding()?.generation)
+    }
+
     fn validate_start(
         &self,
         state: &mut State,
@@ -314,6 +391,7 @@ impl Runtime {
         session_id: Id,
         revision: &Id,
         input: TurnInput,
+        previous: Option<Id>,
     ) -> Result<(OperationDetails, Dispatch)> {
         if input.text.len() > MAX_PROMPT_BYTES {
             return Err(public_error(ErrorCode::ResourceExhausted));
@@ -364,7 +442,7 @@ impl Runtime {
                 .snapshot
                 .turn
                 .as_ref()
-                .is_some_and(|turn| !is_terminal(turn.status))
+                .is_some_and(|turn| !is_terminal(turn.status) && previous.is_none())
         {
             return Err(reason(ErrorReason::SessionBusy));
         }
@@ -384,7 +462,7 @@ impl Runtime {
         workspace.verify()?;
         Ok((
             details(session_id, Some(new_id()), None),
-            Dispatch::Start(input, inspected_generation),
+            Dispatch::Start(input, inspected_generation, previous),
         ))
     }
 
@@ -481,7 +559,7 @@ impl Runtime {
         input: TurnInput,
         inspected_generation: Option<u64>,
     ) {
-        let (native, workspace, loaded, stale, generation, binding, profile_id) = {
+        let (native, workspace, loaded, stale, generation, binding, profile_id, recovery) = {
             let mut state = self.state();
             let Some(session) = state.sessions.get_mut(&session_id).filter(|session| {
                 session
@@ -522,6 +600,10 @@ impl Runtime {
                 session.generation,
                 binding,
                 profile.clone(),
+                session
+                    .active
+                    .as_ref()
+                    .is_some_and(|turn| turn.supersedes.is_some()),
             )
         };
         let options = binding
@@ -530,6 +612,9 @@ impl Runtime {
             .await
             .map_err(AgentError::wire);
         let preparation = match options {
+            Ok(()) if recovery && !binding.backend.released(&native, false).await => {
+                Err(reason(ErrorReason::SessionBusy))
+            }
             Ok(())
                 if self
                     .agent(profile_id.as_str())
@@ -576,7 +661,23 @@ impl Runtime {
                 return;
             }
             let mut start = active.start.clone();
-            if !mark_dispatch(&state, &mut start) {
+            let supersedes = active.supersedes.clone();
+            let marked = if let Some(previous) = supersedes.as_ref() {
+                start.receipt.status = OperationStatus::InProgress;
+                state
+                    .store
+                    .dispatch_recovery(
+                        &session_id,
+                        previous,
+                        &turn_id,
+                        &start.principal,
+                        &start.receipt,
+                    )
+                    .is_ok()
+            } else {
+                mark_dispatch(&state, &mut start)
+            };
+            if !marked {
                 self.close_turn(
                     &mut state,
                     &session_id,
@@ -771,7 +872,13 @@ impl Runtime {
         true
     }
 
-    pub(crate) fn complete_turn(&self, session_id: &Id, turn: &TurnIdentity, status: TurnStatus) {
+    pub(crate) fn complete_turn(
+        &self,
+        session_id: &Id,
+        turn: &TurnIdentity,
+        status: TurnStatus,
+        released_generation: Option<u64>,
+    ) {
         if turn.public_hint.is_some() && is_terminal(status) {
             self.complete_turn_with_timeline(session_id, turn, status, Vec::new());
             return;
@@ -793,6 +900,7 @@ impl Runtime {
                 },
                 None,
             );
+            self.detach_released_unknown(&mut state, session_id, released_generation);
         }
     }
 
@@ -907,6 +1015,7 @@ impl Runtime {
         session_id: &Id,
         turn: &TurnIdentity,
         status: TurnStatus,
+        released_generation: Option<u64>,
     ) {
         let mut state = self.state();
         if !state
@@ -936,6 +1045,48 @@ impl Runtime {
             _ => None,
         };
         self.close_turn(&mut state, session_id, status, error);
+        self.detach_released_unknown(&mut state, session_id, released_generation);
+    }
+
+    fn detach_released_unknown(
+        &self,
+        state: &mut State,
+        session_id: &Id,
+        released_generation: Option<u64>,
+    ) {
+        let Some(generation) = released_generation else {
+            return;
+        };
+        let Some(session) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        if !self
+            .agent(session.snapshot.session.profile_id.as_str())
+            .is_some_and(|agent| agent.is_current(generation))
+            || !session.snapshot.turn.as_ref().is_some_and(|turn| {
+                turn.status == TurnStatus::Unknown
+                    && session
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.dispatched && active.id == turn.turn_id)
+            })
+        {
+            return;
+        }
+        let unsent_stop = session
+            .active
+            .take()
+            .and_then(|mut turn| take_accepted(&mut turn.stop));
+        finish_release(session);
+        session.fresh = false;
+        if let Some(mut operation) = unsent_stop {
+            finish(
+                state,
+                &mut operation,
+                OperationStatus::Failed,
+                Some(reason(ErrorReason::AgentUnavailable)),
+            );
+        }
     }
 
     fn start_dispatch_unknown(&self, session_id: &Id, expected: &Id) {
@@ -970,7 +1121,8 @@ impl Runtime {
         let Some(mut turn) = session.active.take() else {
             return;
         };
-        let status = if status == TurnStatus::Unknown {
+        let restored = turn.supersedes.as_ref().filter(|_| !turn.dispatched);
+        let status = if status == TurnStatus::Unknown || restored.is_some() {
             status
         } else {
             let finalized = match turn.native.as_deref() {
@@ -986,10 +1138,17 @@ impl Runtime {
             }
         };
         let mut changes = vec![session.set_turn(Turn {
-            turn_id: turn.id.clone(),
-            status,
-            failure_code: failure_code(status),
+            turn_id: restored.unwrap_or(&turn.id).clone(),
+            status: if restored.is_some() {
+                TurnStatus::Unknown
+            } else {
+                status
+            },
+            failure_code: restored.is_none().then(|| failure_code(status)).flatten(),
         })];
+        if restored.is_some() {
+            session.loaded = false;
+        }
         changes.extend(Self::settle_text(session, &turn.id, status));
         let pending = std::mem::take(&mut session.interactions);
         session.snapshot.interactions.clear();

@@ -114,6 +114,7 @@ impl Fixture {
             failure_code: None,
         });
         session.active = Some(ActiveTurn {
+            supersedes: None,
             id: turn.clone(),
             native: None,
             start,
@@ -383,6 +384,43 @@ async fn correlated_start_with_unbindable_native_id_keeps_the_write_reservation(
         .await;
     assert_eq!(fixture.status(&session), TurnStatus::Running);
     assert_eq!(fixture.receipt(&operation), OperationStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn unknown_terminal_event_without_release_preserves_late_completion() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let session = fixture.session(&profile);
+    let (current, operation, _) = fixture.reserve(&session, true, false);
+    let turn = identity("active-native-turn", Some(current.clone()));
+    fixture.send(&profile, started(turn.clone())).await;
+    fixture
+        .send(&profile, finished(turn.clone(), TurnStatus::Unknown))
+        .await;
+
+    assert_eq!(fixture.status(&session), TurnStatus::Unknown);
+    assert_eq!(fixture.receipt(&operation), OperationStatus::Succeeded);
+    {
+        let state = fixture.runtime.state();
+        assert!(!state.sessions[&session].can_recover());
+        let reserved = state.store.active_turn(&session).unwrap().unwrap();
+        assert_eq!(reserved.0, current.as_str());
+        assert_eq!(reserved.1.as_deref(), Some("active-native-turn"));
+    }
+
+    fixture
+        .send(&profile, finished(turn, TurnStatus::Completed))
+        .await;
+    assert_eq!(fixture.status(&session), TurnStatus::Completed);
+    assert!(
+        fixture
+            .runtime
+            .state()
+            .store
+            .active_turn(&session)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -962,4 +1000,72 @@ fn disconnect_keeps_only_dispatched_reservations_unknown_and_is_profile_scoped()
     assert!(state.sessions[&dispatched].active.is_none());
     assert!(state.store.active_turn(&reserved).unwrap().is_none());
     assert!(state.store.active_turn(&dispatched).unwrap().is_some());
+}
+
+#[test]
+fn a_recovery_disconnected_before_dispatch_preserves_the_original_write_slot() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let session = fixture.session(&profile);
+    let (previous, original_operation, _) = fixture.reserve(&session, true, false);
+    let replacement = new_id();
+    let operation = new_id();
+    {
+        let mut state = fixture.runtime.state();
+        fixture.runtime.native_disconnected(&mut state, &profile);
+        state
+            .store
+            .bind_turn(&session, &previous, "original-native-turn")
+            .unwrap();
+        let receipt = state
+            .store
+            .accept(
+                "test",
+                operation.clone(),
+                b"continuation fixture",
+                OperationDetails {
+                    session_id: session.clone(),
+                    turn_id: Some(replacement.clone()),
+                    interaction_id: None,
+                },
+            )
+            .unwrap();
+        let cached = state.sessions.get_mut(&session).unwrap();
+        cached.preparing = true;
+        cached.set_turn(Turn {
+            turn_id: replacement.clone(),
+            status: TurnStatus::Starting,
+            failure_code: None,
+        });
+        cached.active = Some(ActiveTurn {
+            id: replacement,
+            supersedes: Some(previous.clone()),
+            native: None,
+            start: Operation {
+                principal: "test".into(),
+                receipt,
+            },
+            stop: None,
+            dispatched: false,
+            interrupt_target: None,
+        });
+
+        fixture.runtime.native_disconnected(&mut state, &profile);
+        let cached = &state.sessions[&session];
+        assert!(cached.can_recover());
+        assert!(matches!(&cached.snapshot.turn, Some(turn)
+            if turn.turn_id == previous && turn.status == TurnStatus::Unknown));
+        assert_eq!(
+            state.store.active_turn(&session).unwrap(),
+            Some((
+                previous.as_str().into(),
+                Some("original-native-turn".into())
+            ))
+        );
+    }
+    assert_eq!(
+        fixture.receipt(&original_operation),
+        OperationStatus::OutcomeUnknown
+    );
+    assert_eq!(fixture.receipt(&operation), OperationStatus::Failed);
 }

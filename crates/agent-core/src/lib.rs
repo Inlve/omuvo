@@ -21,6 +21,7 @@ pub enum Action {
     CreateSession,
     ResumeSession,
     StartTurn,
+    ContinueAfterUnknown,
     StartImage,
     StopTurn,
     Respond,
@@ -110,6 +111,7 @@ pub struct NativeHistoryTurn {
     pub identity: TurnIdentity,
     pub status: TurnStatus,
     pub items: Vec<NativeItem>,
+    pub allows_text_continuation: bool,
 }
 
 #[derive(Debug)]

@@ -136,6 +136,7 @@ pub(crate) fn profile_supports_method(profile: &Profile, method: Method) -> bool
         Method::SessionSubscribe | Method::SessionHistory => Action::ReadHistory,
         Method::SessionCreate => Action::CreateSession,
         Method::TurnStart => Action::StartTurn,
+        Method::TurnContinueAfterUnknown => Action::ContinueAfterUnknown,
         Method::TurnStartImage => Action::StartImage,
         Method::TurnStop => Action::StopTurn,
         Method::InteractionRespond => Action::Respond,

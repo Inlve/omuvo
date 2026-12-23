@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page, WebSocketRoute } from 'playwright-core';
@@ -284,6 +285,18 @@ test(
       context,
       'scripted',
     );
+    const copiedText = join(dirname(savedCode), 'clipboard.jsonl');
+    await chromePage.addInitScript(() => {
+      const values: string[] = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          async writeText(text: string) {
+            values.push(text);
+          },
+        },
+      });
+      Object.defineProperty(globalThis, 'copiedFixtureText', { value: values });
+    });
     const [alpha, beta, observer] = await Promise.all([
       watchWire(chromePage),
       watchWire(desktopPage),
@@ -295,6 +308,34 @@ test(
       desktopPage.reload(),
     ]);
     await ready(desktopPage);
+    const debugging = await desktopPage.context().newCDPSession(desktopPage);
+    try {
+      const activationDeadline = Date.now() + 10_000;
+      for (;;) {
+        const activation = await debugging.send('Runtime.evaluate', {
+          expression: 'navigator.userActivation.isActive',
+          userGesture: false,
+        });
+        if (activation.result.value === false) break;
+        assert.ok(Date.now() < activationDeadline, 'desktop transient activation should expire');
+        await delay(100);
+      }
+      const withoutGesture = await debugging.send('Runtime.evaluate', {
+        expression: 'window.omuvoPlatform.writeClipboardText("no user activation")',
+        awaitPromise: true,
+        userGesture: false,
+      });
+      assert.equal(withoutGesture.result.value, 'unavailable');
+      const oversize = await debugging.send('Runtime.evaluate', {
+        expression: 'window.omuvoPlatform.writeClipboardText("字".repeat(90000))',
+        awaitPromise: true,
+        userGesture: true,
+      });
+      assert.equal(oversize.result.value, 'failed');
+      await assert.rejects(readFile(copiedText), { code: 'ENOENT' });
+    } finally {
+      await debugging.detach();
+    }
     const entry = (page: Page, name = 'Existing history') =>
       page.getByRole('button', { name, exact: true });
     await Promise.all([
@@ -333,6 +374,11 @@ test(
       saveCode(desktopPage).waitFor(),
     ]);
     assert.equal(await saveCode(chromePage).count(), 0);
+    const fixtureCode = 'const fixtureValue = 42;\n';
+    for (const page of [desktopPage, chromePage]) {
+      await copyCode(page).click();
+      await codeBlock(page).getByRole('button', { name: '已复制', exact: true }).waitFor();
+    }
     await saveCode(desktopPage).click();
     await codeBlock(desktopPage).getByRole('button', { name: '已保存', exact: true }).waitFor();
     assert.equal(await readFile(savedCode, 'utf8'), 'const fixtureValue = 42;\n');
@@ -380,6 +426,18 @@ test(
     await chromePage.getByText(/当前轮次已经变化|任务已经结束/u).waitFor();
     alpha.deliverEvents();
     await stop(chromePage).waitFor({ state: 'detached' });
+    for (const page of [desktopPage, chromePage]) {
+      const message = page.locator('.assistant-message').filter({ has: codeBlock(page) });
+      const messageActions = message.locator('.message-actions');
+      await messageActions.getByRole('button', { name: '复制', exact: true }).click();
+      await messageActions.getByRole('button', { name: '已复制', exact: true }).waitFor();
+    }
+    const nativeText = (await readFile(copiedText, 'utf8'))
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line) as unknown);
+    assert.deepEqual(nativeText, [fixtureCode, 'Fixture turn 1\n\n```js\n' + fixtureCode + '```']);
+    assert.deepEqual(await chromePage.evaluate('window.copiedFixtureText'), nativeText);
     const actions = (await readFile(journal, 'utf8')).trim().split('\n');
     assert.equal(actions.filter((event) => event === 'turn/start').length, 1);
     assert.equal(actions.filter((event) => event === 'native/approval').length, 1);
@@ -443,6 +501,23 @@ test(
       finalActions.filter((event) => event.startsWith('native/interrupt:')),
       ['native/interrupt:native-turn-1', 'native/interrupt:native-turn-2'],
     );
+    const contentBeforeNavigation = await readFile(copiedText, 'utf8');
+    const otherDocument = await desktopPage.goto(new URL('/index.html', runtime.ready.origin).href);
+    assert.equal(otherDocument?.status(), 200);
+    const otherDebugging = await desktopPage.context().newCDPSession(desktopPage);
+    try {
+      const outsideWorkbench = await otherDebugging.send('Runtime.evaluate', {
+        expression: `navigator.userActivation.isActive
+          ? window.omuvoPlatform.writeClipboardText('outside workbench')
+          : 'missing user activation'`,
+        awaitPromise: true,
+        userGesture: true,
+      });
+      assert.equal(outsideWorkbench.result.value, 'unavailable');
+    } finally {
+      await otherDebugging.detach();
+    }
+    assert.equal(await readFile(copiedText, 'utf8'), contentBeforeNavigation);
   },
 );
 

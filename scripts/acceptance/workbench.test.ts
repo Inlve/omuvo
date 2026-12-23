@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
+import type { WebSocketRoute } from 'playwright-core';
+import type { Message } from '../../packages/protocol/src/v1.generated.ts';
 import { bootstrap, open, ready } from './fixture.ts';
 
 const fixtureImage = {
@@ -228,6 +230,96 @@ test(
     await old.getByRole('button', { name: '引用到草稿' }).click();
     assert.match(await draft.inputValue(), /^My unsent comment\n\n> Unique archived answer/u);
     assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/resume$|^turn\/start$/mu);
+  },
+);
+
+test(
+  'workbench retains loaded older records through a live window trim and cursor resume',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'reading');
+    const socketUrl = new URL('/v1', runtime.ready.origin);
+    socketUrl.protocol = 'ws:';
+    const resumed = Promise.withResolvers<{ kind: 'resume' | 'snapshot'; deliver: () => void }>();
+    const trimmed = new Set<string>();
+    let client: WebSocketRoute | undefined;
+    let server: WebSocketRoute | undefined;
+    await page.routeWebSocket(socketUrl.href, (route) => {
+      client = route;
+      const connection = route.connectToServer();
+      server = connection;
+      let resumeRequestId: string | undefined;
+      route.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (
+          message.kind === 'request' &&
+          message.method === 'Session.subscribe' &&
+          message.params.cursor
+        )
+          resumeRequestId = message.requestId;
+        connection.send(frame);
+      });
+      connection.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (message.kind === 'event' && message.event === 'Session.changed') {
+          for (const change of message.data.changes) {
+            if (change.kind === 'timeline_trimmed') {
+              for (const itemId of change.itemIds) trimmed.add(itemId);
+            }
+          }
+        }
+        if (
+          message.kind === 'response' &&
+          message.requestId === resumeRequestId &&
+          'result' in message &&
+          'view' in message.result
+        ) {
+          resumed.resolve({ kind: message.result.view.kind, deliver: () => route.send(frame) });
+          return;
+        }
+        route.send(frame);
+      });
+    });
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Existing history').click();
+    const sessionId = new URL(page.url()).searchParams.get('session');
+    assert.ok(sessionId);
+    const query = page.getByText('Reading query 9', { exact: true });
+    const firstLive = page.locator('[data-timeline-item]').filter({ has: query });
+    const firstLiveId = await firstLive.getAttribute('data-timeline-item');
+    assert.ok(firstLiveId);
+    const older = page.getByText('Unique archived answer', { exact: true });
+    assert.equal(await older.count(), 0);
+    await button('加载更早记录').click();
+    await older.waitFor();
+
+    await page
+      .getByRole('textbox', { name: '消息', exact: true })
+      .fill('Advance the live history window');
+    await button('发送消息').click();
+    await page.getByText('History trim output 5', { exact: true }).waitFor();
+    assert.ok(trimmed.has(firstLiveId), 'the Runtime must trim the former first live item');
+    assert.equal(await older.count(), 1);
+    assert.equal(await firstLive.count(), 1);
+
+    assert.ok(client && server);
+    await Promise.allSettled([
+      client.close({ code: 1012, reason: 'fixture disconnect' }),
+      server.close({ code: 1012, reason: 'fixture disconnect' }),
+    ]);
+    const resume = await resumed.promise;
+    assert.equal(resume.kind, 'resume');
+    assert.equal(await older.count(), 1);
+    assert.equal(await firstLive.count(), 1);
+    resume.deliver();
+    await page.locator('.composer button[aria-label="停止生成"]:enabled').waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('session'), sessionId);
+    assert.equal(await older.count(), 1);
+    assert.equal(await firstLive.count(), 1);
+    assert.equal((await readFile(journal, 'utf8')).match(/^turn\/start$/gmu)?.length, 1);
+    await button('停止生成').click();
+    await button('发送消息').waitFor();
   },
 );
 

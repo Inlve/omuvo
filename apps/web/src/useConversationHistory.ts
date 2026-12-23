@@ -1,91 +1,85 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { RuntimeClient } from '@omuvo/client';
 import type { Earlier, TimelineItem } from '@omuvo/protocol/v1';
 import {
+  emptyReading,
   extendHistory,
   MAX_READING_PAGES,
   prependHistory,
-  type HistoryWindow,
+  reconcileReading,
+  type HistoryAccess,
 } from './conversationReading';
-
-type ReadingState = HistoryWindow & {
-  root: { sessionId: string | null; first?: string; available: boolean };
-  loading?: boolean;
-  failed?: boolean;
-};
-
-const empty = { items: [], pages: 0 };
 
 export function useConversationHistory(
   client: RuntimeClient,
   sessionId: string | null,
   live: TimelineItem[],
   earlier: Earlier,
-  available: boolean,
+  access: HistoryAccess,
 ) {
-  const first = live[0]?.itemId;
-  const root = useMemo(() => ({ sessionId, first, available }), [sessionId, first, available]);
-  const generation = useRef<object | null>(null);
   const pending = useRef<object | null>(null);
-  const [state, setState] = useState<ReadingState>();
-  const current: ReadingState = state?.root === root ? state : { ...empty, root, earlier };
-  const shifted = Boolean(
-    state?.root.sessionId === sessionId && state.root.first !== first && state.pages > 0,
-  );
-  const boundary = current.items[0]?.itemId ?? first;
-  const atLimit = current.pages >= MAX_READING_PAGES && current.earlier !== 'none';
+  const input = { sessionId, live, earlier, access };
+  const [state, setState] = useState(() => emptyReading(input));
+  const current = reconcileReading(state, input);
+  if (current !== state) setState(current);
+  const { window, requestKey } = current;
+  const boundary = window.items[0]?.itemId ?? live[0]?.itemId;
+  const atLimit =
+    window.earlier !== 'none' && (window.pages >= MAX_READING_PAGES || window.atCapacity === true);
   const mayLoad = Boolean(
-    available &&
+    access === 'available' &&
     sessionId &&
     boundary &&
-    current.earlier !== 'none' &&
-    !current.exhausted &&
+    window.earlier !== 'none' &&
+    !window.exhausted &&
     !atLimit,
   );
 
-  useLayoutEffect(() => {
-    generation.current = root;
-    return () => {
-      generation.current = null;
-    };
-  }, [root]);
-
   const items = useMemo(
-    () => (current.items.length ? prependHistory(live, current.items) : live),
-    [current.items, live],
+    () => (window.items.length ? prependHistory(live, window.items) : live),
+    [window.items, live],
   );
 
   async function loadEarlier() {
-    if (!sessionId || !boundary || !mayLoad || pending.current === root) return;
-    pending.current = root;
-    const loading = { ...current, failed: false, loading: true };
-    setState(loading);
+    if (!sessionId || !boundary || !mayLoad || pending.current === requestKey) return;
+    pending.current = requestKey;
+    setState((latest) =>
+      latest.requestKey === requestKey ? { ...latest, failed: false, loading: true } : latest,
+    );
     try {
       const result = await client.history(sessionId, boundary);
-      if (generation.current === root) {
-        const liveIds = new Set(live.map(({ itemId }) => itemId));
+      setState((latest) => {
+        if (latest.requestKey !== requestKey) return latest;
+        const liveIds = new Set(latest.live.map(({ itemId }) => itemId));
         const page = {
           ...result.timeline,
           items: result.timeline.items.filter(({ itemId }) => !liveIds.has(itemId)),
         };
-        setState({ root, ...extendHistory(current, page) });
-      }
+        return {
+          ...latest,
+          window: extendHistory(latest.window, page),
+          loading: false,
+          shifted: false,
+        };
+      });
     } catch {
-      if (generation.current === root) setState({ ...current, failed: true, loading: false });
+      setState((latest) =>
+        latest.requestKey === requestKey ? { ...latest, failed: true, loading: false } : latest,
+      );
     } finally {
-      if (pending.current === root) pending.current = null;
+      if (pending.current === requestKey) pending.current = null;
     }
   }
 
   return {
     items,
     status: {
-      earlier: current.earlier,
+      earlier: window.earlier,
       atLimit,
       mayLoad,
       loading: current.loading,
       failed: current.failed,
-      shifted,
+      shifted: current.shifted,
       loadEarlier,
     },
   };

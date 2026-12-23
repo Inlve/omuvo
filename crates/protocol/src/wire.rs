@@ -306,6 +306,12 @@ object!(TurnStartImageParams {
     text: Prompt,
     png_base64: String,
 } optional { model: Id, effort: Id, });
+object!(TurnContinueAfterUnknownParams {
+    session_id: Id,
+    previous_turn_id: Id,
+    expected_revision: Id,
+    text: Prompt,
+});
 object!(TurnStopParams {
     session_id: Id,
     turn_id: Id,
@@ -349,6 +355,7 @@ requests! {
     SessionUnsubscribe = "Session.unsubscribe": SessionUnsubscribeParams;
     TurnStart = "Turn.start": TurnStartParams, operation_id;
     TurnStartImage = "Turn.startImage": TurnStartImageParams, operation_id;
+    TurnContinueAfterUnknown = "Turn.continueAfterUnknown": TurnContinueAfterUnknownParams, operation_id;
     TurnStop = "Turn.stop": TurnStopParams, operation_id;
     InteractionRespond = "Interaction.respond": InteractionRespondParams, operation_id;
     WorkbenchRead = "Workbench.read": WorkbenchReadParams;
@@ -375,6 +382,8 @@ pub enum Capability {
     TurnStart,
     #[serde(rename = "Turn.startImage")]
     TurnStartImage,
+    #[serde(rename = "Turn.continueAfterUnknown")]
+    TurnContinueAfterUnknown,
     #[serde(rename = "Turn.stop")]
     TurnStop,
     #[serde(rename = "Interaction.respond")]
@@ -805,6 +814,7 @@ impl Request {
             | Self::SessionUnsubscribe { request_id, .. }
             | Self::TurnStart { request_id, .. }
             | Self::TurnStartImage { request_id, .. }
+            | Self::TurnContinueAfterUnknown { request_id, .. }
             | Self::TurnStop { request_id, .. }
             | Self::InteractionRespond { request_id, .. }
             | Self::WorkbenchRead { request_id, .. }
@@ -825,6 +835,7 @@ impl Request {
             Self::SessionUnsubscribe { .. } => Some(Method::SessionUnsubscribe),
             Self::TurnStart { .. } => Some(Method::TurnStart),
             Self::TurnStartImage { .. } => Some(Method::TurnStartImage),
+            Self::TurnContinueAfterUnknown { .. } => Some(Method::TurnContinueAfterUnknown),
             Self::TurnStop { .. } => Some(Method::TurnStop),
             Self::InteractionRespond { .. } => Some(Method::InteractionRespond),
             Self::WorkbenchRead { .. } => Some(Method::WorkbenchRead),
@@ -909,6 +920,9 @@ impl Message {
                 params.text.as_str().len() <= MAX_PROMPT_BYTES
                     && valid_image_base64(&params.png_base64)
                     && valid_turn_options(params.model.as_ref(), params.effort.as_ref())
+            }
+            Self::Request(Request::TurnContinueAfterUnknown { params, .. }) => {
+                params.text.as_str().len() <= MAX_PROMPT_BYTES
             }
             Self::Response(Response::Error(response)) => response.error.valid_shape(),
             Self::Response(Response::Success(response)) => match &response.result {
@@ -1123,6 +1137,7 @@ fn valid_capabilities(capabilities: &[Capability]) -> bool {
                     Capability::SessionCreate
                         | Capability::TurnStart
                         | Capability::TurnStartImage
+                        | Capability::TurnContinueAfterUnknown
                         | Capability::TurnStop
                         | Capability::InteractionRespond
                 )

@@ -60,7 +60,7 @@ export type Answer = {
 
 export type ApprovalDecision = "acceptOnce" | "decline" | "cancel";
 
-export type Capability = "Agent.inspect" | "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.startImage" | "Turn.stop" | "Interaction.respond" | "Workbench.read" | "Workbench.save";
+export type Capability = "Agent.inspect" | "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.startImage" | "Turn.continueAfterUnknown" | "Turn.stop" | "Interaction.respond" | "Workbench.read" | "Workbench.save";
 
 export type CatalogStatus = "available" | "unsupported" | "unavailable" | "partial";
 
@@ -305,6 +305,12 @@ export type Request = {
   method: "Turn.startImage";
   operationId: Id;
   params: TurnStartImageParams;
+  requestId: Id;
+} | {
+  kind: RequestKind;
+  method: "Turn.continueAfterUnknown";
+  operationId: Id;
+  params: TurnContinueAfterUnknownParams;
   requestId: Id;
 } | {
   kind: RequestKind;
@@ -555,6 +561,13 @@ export type Turn = {
   failureCode?: ErrorCode;
   status: TurnStatus;
   turnId: Id;
+};
+
+export type TurnContinueAfterUnknownParams = {
+  expectedRevision: Id;
+  previousTurnId: Id;
+  sessionId: Id;
+  text: Prompt;
 };
 
 export type TurnStartImageParams = {

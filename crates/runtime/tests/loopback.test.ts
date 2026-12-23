@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import {
@@ -216,6 +218,335 @@ async function receipt(peer: Peer, operationId: string): Promise<OperationReceip
   }
   assert.fail('Runtime did not confirm the expected operation');
 }
+
+test(
+  'Claude continuation requires verified history and protects against double dispatch or replay',
+  { timeout: 20_000, skip: process.platform === 'win32' },
+  async () => {
+    const deadline = AbortSignal.timeout(17_000);
+    const temp = await realpath(await mkdtemp(join(tmpdir(), 'omuvo-claude-continuation-')));
+    const executable = join(temp, 'claude-fixture.mjs');
+    const state = join(temp, 'runtime');
+    const config = join(temp, 'claude');
+    const project = join(config, 'projects', temp.replace(/[^a-z0-9]/gi, '-'));
+    const webRoot = join(temp, 'web');
+    const peers: Peer[] = [];
+    let stopRuntime: (() => Promise<void>) | undefined;
+    try {
+      await mkdir(webRoot);
+      await mkdir(project, { recursive: true });
+      await writeFile(join(webRoot, 'index.html'), '<!doctype html><title>omuvo fixture</title>');
+      await writeFile(
+        executable,
+        await readFile(new URL('../../adapters/claude/fixtures/claude.mjs', import.meta.url)),
+        { mode: 0o700 },
+      );
+      const launch = () =>
+        launchRuntime(
+          [
+            '--workspace',
+            temp,
+            '--state-dir',
+            state,
+            '--web-root',
+            webRoot,
+            '--claude',
+            executable,
+          ],
+          temp,
+          { PATH: process.env.PATH, HOME: temp, CLAUDE_CONFIG_DIR: config },
+          deadline,
+        );
+      const initial = await launch();
+      await initial.stop();
+      const seed = async (
+        name: string,
+        reserved: boolean,
+        matching: boolean,
+        tail?: 'tool' | 'filtered tool' | 'unpaired result' | 'truncated',
+      ) => {
+        const sessionId = randomUUID();
+        const native = randomUUID();
+        const previous = randomUUID();
+        const uuid = matching ? previous : randomUUID();
+        const file = join(project, native + '.jsonl');
+        const records = [
+          {
+            cwd: temp,
+            sessionId: native,
+            type: 'user',
+            uuid,
+            message: { role: 'user', content: name },
+          },
+        ];
+        let original = records.map((record) => JSON.stringify(record) + '\n').join('');
+        if (tail === 'truncated') {
+          original += '{"type":"assistant","sessionId":"' + native + '","message":';
+        } else if (tail) {
+          const unpaired = tail === 'unpaired result';
+          const role = unpaired ? 'user' : 'assistant';
+          original +=
+            JSON.stringify({
+              cwd: temp,
+              sessionId: native,
+              type: role,
+              uuid: randomUUID(),
+              parentUuid: uuid,
+              message: {
+                role,
+                content: [
+                  unpaired
+                    ? { type: 'tool_result', tool_use_id: 'missing' }
+                    : {
+                        type: 'tool_use',
+                        id: tail === 'filtered tool' ? 'x'.repeat(129) : 'unfinished-tool',
+                        name: 'Read',
+                      },
+                ],
+              },
+            }) + '\n';
+        }
+        await writeFile(file, original);
+        const database = new DatabaseSync(join(state, 'runtime.sqlite3'));
+        try {
+          database
+            .prepare('INSERT INTO sessions (id, profile, native) VALUES (?, ?, ?)')
+            .run(sessionId, 'claude', native);
+          if (reserved) {
+            database
+              .prepare('INSERT INTO active_turns (session, turn) VALUES (?, ?)')
+              .run(sessionId, previous);
+          }
+        } finally {
+          database.close();
+        }
+        return { sessionId, file, original, reserved, previous };
+      };
+      const imported = await seed('Imported, with no Runtime write', false, true);
+      const mismatched = await seed('A different latest native turn', true, false);
+      const tool = await seed('An unfinished native tool request', true, true, 'tool');
+      const filtered = await seed('An oversized native tool ID', true, true, 'filtered tool');
+      const unpaired = await seed('An unpaired native tool result', true, true, 'unpaired result');
+      const truncated = await seed('A truncated native record', true, true, 'truncated');
+      const recoverable = await seed('An interrupted text turn', true, true);
+      const runtime = await launch();
+      stopRuntime = runtime.stop;
+
+      const recoveryMethod = 'Turn.continueAfterUnknown';
+      const connect = async (url: string) => {
+        const peer = await openPeer(runtime.ready.origin, await redeem(url), deadline);
+        peers.push(peer);
+        const methods = await helloResult(peer, [
+          ...capabilities,
+          recoveryMethod,
+          'Session.unsubscribe',
+        ]);
+        return { peer, methods: methods.capabilities };
+      };
+      const control = await connect(runtime.ready.controlUrls[0]);
+      const other = await connect(runtime.ready.controlUrls[1]);
+      const observer = await connect(runtime.ready.observeUrl);
+      assert.ok(control.methods.includes(recoveryMethod));
+      assert.ok(!observer.methods.includes(recoveryMethod));
+
+      const snapshot = async (peer: Peer, sessionId: string) => {
+        const response = await peer.call({
+          kind: 'request',
+          requestId: randomUUID(),
+          method: 'Session.subscribe',
+          params: { sessionId },
+        });
+        assert.ok('result' in response && 'view' in response.result, JSON.stringify(response));
+        assert.equal(response.result.view.kind, 'snapshot');
+        const closed = await peer.call({
+          kind: 'request',
+          requestId: randomUUID(),
+          method: 'Session.unsubscribe',
+          params: { subscriptionId: response.result.subscriptionId },
+        });
+        assert.ok('result' in closed && 'closed' in closed.result && closed.result.closed);
+        return response.result.view.snapshot;
+      };
+      const candidate = async (sessionId: string) => {
+        const current = await snapshot(control.peer, sessionId);
+        assert.equal(current.turn?.status, 'unknown');
+        return {
+          sessionId,
+          previousTurnId: current.turn.turnId,
+          expectedRevision: current.revision,
+          text: 'One confirmed new message',
+        };
+      };
+      const request = (
+        params: Awaited<ReturnType<typeof candidate>>,
+        operationId = randomUUID(),
+      ): Request => ({
+        kind: 'request',
+        method: recoveryMethod,
+        requestId: randomUUID(),
+        operationId,
+        params,
+      });
+      for (const session of [imported, mismatched, tool, filtered, unpaired, truncated]) {
+        const response = await control.peer.call(request(await candidate(session.sessionId)));
+        assert.ok('error' in response);
+        assert.equal(response.error.details?.reason, 'stale_turn');
+        assert.equal(await readFile(session.file, 'utf8'), session.original);
+        const database = new DatabaseSync(join(state, 'runtime.sqlite3'), { readOnly: true });
+        try {
+          const reservation = database
+            .prepare('SELECT turn, native FROM active_turns WHERE session = ?')
+            .get(session.sessionId);
+          assert.equal(reservation?.turn, session.reserved ? session.previous : undefined);
+          assert.equal(reservation?.native, session.reserved ? null : undefined);
+        } finally {
+          database.close();
+        }
+      }
+      for (const session of [filtered, unpaired, truncated]) {
+        const view = await snapshot(control.peer, session.sessionId);
+        assert.deepEqual(
+          view.timeline.items.map((item) => item.kind),
+          ['user'],
+        );
+      }
+      const current = await candidate(recoverable.sessionId);
+      const denied = await observer.peer.call(request(current));
+      assert.ok('error' in denied);
+      assert.equal(denied.error.code, 'unsupported_method');
+      const stale = await control.peer.call(
+        request({ ...current, expectedRevision: randomUUID() }),
+      );
+      assert.ok('error' in stale);
+      assert.equal(stale.error.details?.reason, 'stale_revision');
+      await assert.rejects(readFile(join(config, 'fixture-pids')), { code: 'ENOENT' });
+
+      const controlOperation = randomUUID();
+      const otherOperation = randomUUID();
+      const results = await Promise.all([
+        control.peer.call(request(current, controlOperation)),
+        other.peer.call(request(current, otherOperation)),
+      ]);
+      const winner = results.findIndex((response) => 'result' in response);
+      assert.notEqual(winner, -1);
+      const rejected = results[1 - winner];
+      assert.ok('error' in rejected);
+      assert.ok(['session_busy', 'stale_revision'].includes(rejected.error.details?.reason ?? ''));
+      const accepted = await receipt(
+        winner === 0 ? control.peer : other.peer,
+        [controlOperation, otherOperation][winner],
+      );
+      assert.equal(accepted.status, 'succeeded');
+      assert.equal(accepted.details?.sessionId, recoverable.sessionId);
+      assert.notEqual(accepted.details?.turnId, current.previousTurnId);
+      const lines = (await readFile(recoverable.file, 'utf8')).trim().split('\n');
+      assert.equal(lines[0] + '\n', recoverable.original);
+      assert.deepEqual(
+        lines
+          .map((line) => JSON.parse(line))
+          .filter((entry) => entry.type === 'user' && entry.isMeta !== true)
+          .map((entry) =>
+            typeof entry.message.content === 'string'
+              ? entry.message.content
+              : entry.message.content[0].text,
+          ),
+        ['An interrupted text turn', current.text],
+      );
+
+      const live = winner === 0 ? control.peer : other.peer;
+      const readTurn = async (status: 'unknown' | 'completed') => {
+        const until = Date.now() + 3_000;
+        while (Date.now() < until) {
+          const view = await snapshot(live, recoverable.sessionId);
+          if (view.turn?.status === status) return { view, turn: view.turn };
+          await setTimeout(25);
+        }
+        assert.fail(`Claude turn did not reach ${status}`);
+      };
+      const completed = await readTurn('completed');
+      const ordinary = (expectedRevision: string, text: string, operationId = randomUUID()) =>
+        live.call({
+          kind: 'request',
+          method: 'Turn.start',
+          requestId: randomUUID(),
+          operationId,
+          params: { sessionId: recoverable.sessionId, expectedRevision, text },
+        });
+      const exitOperation = randomUUID();
+      const exit = await ordinary(completed.view.revision, 'exit after echo', exitOperation);
+      assert.ok('result' in exit, JSON.stringify(exit));
+      const interrupted = await readTurn('unknown');
+      const exitReceipt = await receipt(live, exitOperation);
+      assert.equal(exitReceipt.status, 'succeeded');
+      assert.equal(exitReceipt.details?.turnId, interrupted.turn.turnId);
+      const blocked = await ordinary(interrupted.view.revision, 'Do not send');
+      assert.ok('error' in blocked);
+      assert.equal(blocked.error.details?.reason, 'session_busy');
+      const before = await readFile(recoverable.file, 'utf8');
+      const afterExitOperation = randomUUID();
+      const nextText = 'New message after verified exit';
+      const continueTurn = (
+        { view, turn }: Awaited<ReturnType<typeof readTurn>>,
+        text: string,
+        operationId = randomUUID(),
+      ) =>
+        live.call(
+          request(
+            {
+              sessionId: recoverable.sessionId,
+              previousTurnId: turn.turnId,
+              expectedRevision: view.revision,
+              text,
+            },
+            operationId,
+          ),
+        );
+      const afterExit = await continueTurn(interrupted, nextText, afterExitOperation);
+      assert.ok('result' in afterExit, JSON.stringify(afterExit));
+      assert.equal((await receipt(live, afterExitOperation)).status, 'succeeded');
+      assert.deepEqual(await receipt(live, exitOperation), exitReceipt);
+      const afterEcho = await readTurn('completed');
+      const transcript = await readFile(recoverable.file, 'utf8');
+      assert.ok(transcript.startsWith(before));
+      const appended = transcript.slice(before.length);
+      assert.equal(appended.split(nextText).length, 2);
+      assert.doesNotMatch(appended, /Do not send|exit after echo/u);
+
+      const silentExitOperation = randomUUID();
+      assert.ok(
+        'result' in
+          (await ordinary(afterEcho.view.revision, 'exit before echo', silentExitOperation)),
+      );
+      const unseen = await readTurn('unknown');
+      assert.equal((await receipt(live, silentExitOperation)).status, 'outcomeUnknown');
+      assert.ok(!unseen.view.timeline.items.some((item) => item.turnId === unseen.turn.turnId));
+      const beforeRefresh = await readFile(recoverable.file, 'utf8');
+      const staleContext = await continueTurn(unseen, 'New message after reading persisted input');
+      assert.ok('error' in staleContext);
+      assert.equal(staleContext.error.details?.reason, 'stale_revision');
+      assert.equal(await readFile(recoverable.file, 'utf8'), beforeRefresh);
+      const refreshed = await readTurn('unknown');
+      assert.equal(refreshed.turn.turnId, unseen.turn.turnId);
+      assert.ok(
+        refreshed.view.timeline.items.some((item) => item.turnId === refreshed.turn.turnId),
+      );
+      const afterRefreshOperation = randomUUID();
+      const refreshedText = 'New message after reading persisted input';
+      const confirmed = await continueTurn(refreshed, refreshedText, afterRefreshOperation);
+      assert.ok('result' in confirmed, JSON.stringify(confirmed));
+      assert.equal((await receipt(live, afterRefreshOperation)).status, 'succeeded');
+      assert.equal((await receipt(live, silentExitOperation)).status, 'outcomeUnknown');
+      await readTurn('completed');
+      const finalHistory = await readFile(recoverable.file, 'utf8');
+      assert.ok(finalHistory.startsWith(beforeRefresh));
+      assert.equal(finalHistory.slice(beforeRefresh.length).split(refreshedText).length, 2);
+    } finally {
+      await Promise.allSettled(peers.map((peer) => peer.close()));
+      await stopRuntime?.();
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);
 
 test(
   'Rust loopback profile status and background activity follow negotiated permissions',

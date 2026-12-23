@@ -168,6 +168,26 @@ impl Store {
         Ok(())
     }
 
+    pub fn dispatch_recovery(
+        &self,
+        session: &Id,
+        previous: &Id,
+        turn: &Id,
+        principal: &str,
+        receipt: &OperationReceipt,
+    ) -> rusqlite::Result<()> {
+        let transaction = self.db.unchecked_transaction()?;
+        let updated = transaction.execute(
+            "UPDATE active_turns SET turn=?3, native=NULL WHERE session=?1 AND turn=?2",
+            params![session.as_str(), previous.as_str(), turn.as_str()],
+        )?;
+        if updated != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.update(principal, receipt)?;
+        transaction.commit()
+    }
+
     pub fn bind_turn(&self, session: &Id, turn: &Id, native: &str) -> rusqlite::Result<()> {
         let transaction = self.db.unchecked_transaction()?;
         transaction.execute(
@@ -887,6 +907,72 @@ mod tests {
         assert_eq!(
             recovered.active_turn(&session).unwrap(),
             Some((turn.as_str().into(), None))
+        );
+        let replacement = new_id();
+        let stale = new_id();
+        let mut next = recovered
+            .accept(
+                "control",
+                new_id(),
+                b"continuation intent",
+                OperationDetails {
+                    session_id: session.clone(),
+                    turn_id: Some(replacement.clone()),
+                    interaction_id: None,
+                },
+            )
+            .unwrap();
+        next.status = OperationStatus::InProgress;
+        assert!(
+            recovered
+                .dispatch_recovery(&session, &stale, &replacement, "control", &next)
+                .is_err()
+        );
+        recovered
+            .bind_turn(&session, &turn, "native-before")
+            .unwrap();
+        assert!(
+            recovered
+                .dispatch_recovery(&session, &turn, &replacement, "wrong-owner", &next)
+                .is_err()
+        );
+        assert_eq!(
+            recovered.active_turn(&session).unwrap(),
+            Some((turn.as_str().into(), Some("native-before".into())))
+        );
+        recovered
+            .dispatch_recovery(&session, &turn, &replacement, "control", &next)
+            .unwrap();
+        assert!(
+            recovered
+                .dispatch_recovery(&session, &turn, &stale, "control", &next)
+                .is_err()
+        );
+        assert_eq!(
+            recovered
+                .get("control", &next.operation_id)
+                .unwrap()
+                .unwrap()
+                .receipt
+                .status,
+            OperationStatus::InProgress
+        );
+        assert_eq!(
+            recovered
+                .get("control", &receipt.operation_id)
+                .unwrap()
+                .unwrap()
+                .receipt
+                .status,
+            OperationStatus::OutcomeUnknown
+        );
+        assert_eq!(
+            recovered.turn_id(&session, "native-before").unwrap(),
+            Some(turn)
+        );
+        assert_eq!(
+            recovered.active_turn(&session).unwrap(),
+            Some((replacement.as_str().into(), None))
         );
         drop(recovered);
         fs::remove_dir_all(path).unwrap();

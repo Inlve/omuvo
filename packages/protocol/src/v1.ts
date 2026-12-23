@@ -230,6 +230,7 @@ function validCapabilities(capabilities: readonly Capability[]): boolean {
           'Session.create',
           'Turn.start',
           'Turn.startImage',
+          'Turn.continueAfterUnknown',
           'Turn.stop',
           'Interaction.respond',
         ].includes(capability),
@@ -380,6 +381,9 @@ function validMessage(message: Message): boolean {
   if (message.kind === 'request' && message.method === 'Turn.start') {
     const { model, effort } = message.params;
     return validTurnOptions(model, effort);
+  }
+  if (message.kind === 'request' && message.method === 'Turn.continueAfterUnknown') {
+    return encoder.encode(message.params.text).byteLength <= MAX_PROMPT_BYTES;
   }
   if (message.kind === 'request' && message.method === 'Workbench.save') {
     return message.params.state === undefined || validWorkbenchState(message.params.state);

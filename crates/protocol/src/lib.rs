@@ -16,6 +16,7 @@ pub enum Method {
     SessionUnsubscribe,
     TurnStart,
     TurnStartImage,
+    TurnContinueAfterUnknown,
     TurnStop,
     InteractionRespond,
     WorkbenchRead,
@@ -34,6 +35,7 @@ impl Method {
             Self::SessionUnsubscribe => "Session.unsubscribe",
             Self::TurnStart => "Turn.start",
             Self::TurnStartImage => "Turn.startImage",
+            Self::TurnContinueAfterUnknown => "Turn.continueAfterUnknown",
             Self::TurnStop => "Turn.stop",
             Self::InteractionRespond => "Interaction.respond",
             Self::WorkbenchRead => "Workbench.read",
@@ -47,6 +49,7 @@ impl Method {
             Self::SessionCreate
                 | Self::TurnStart
                 | Self::TurnStartImage
+                | Self::TurnContinueAfterUnknown
                 | Self::TurnStop
                 | Self::InteractionRespond
         )
@@ -126,6 +129,23 @@ mod tests {
                 &[Method::TurnStop],
             ),
             Ok(vec![]),
+        );
+    }
+
+    #[test]
+    fn continue_after_unknown_requires_receipt_negotiation() {
+        let implemented = [Method::TurnContinueAfterUnknown, Method::OperationGet];
+        assert_eq!(
+            negotiate_v1(&[VERSION], &["Turn.continueAfterUnknown"], &implemented),
+            Ok(vec![]),
+        );
+        assert_eq!(
+            negotiate_v1(
+                &[VERSION],
+                &["Turn.continueAfterUnknown", "Operation.get"],
+                &implemented,
+            ),
+            Ok(implemented.to_vec()),
         );
     }
 

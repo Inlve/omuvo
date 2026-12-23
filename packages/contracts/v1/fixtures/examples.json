@@ -1,5 +1,15 @@
 [
   {
+    "name": "continue-after-unknown-receipt",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"continue-1\",\"result\":{\"operationId\":\"new-operation\",\"status\":\"accepted\",\"queryUntil\":\"2030-01-01T01:00:00.000Z\",\"details\":{\"sessionId\":\"session-a\",\"turnId\":\"turn-2\"}}}"
+  },
+  {
+    "name": "continue-after-unknown-negotiated",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Operation.get\",\"Turn.continueAfterUnknown\"],\"limits\":{\"maxControlMessageBytes\":65536}}}"
+  },
+  {
     "name": "workbench-read-request",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.read\",\"params\":{}}"
@@ -38,6 +48,11 @@
     "name": "turn-start-model-and-effort",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"operationId\":\"write\",\"method\":\"Turn.start\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"review\",\"model\":\"model-a\",\"effort\":\"low\"}}"
+  },
+  {
+    "name": "continue-after-unknown-request",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue\",\"operationId\":\"op-next\",\"method\":\"Turn.continueAfterUnknown\",\"params\":{\"sessionId\":\"s\",\"previousTurnId\":\"old-turn\",\"expectedRevision\":\"rev\",\"text\":\"Continue from the current context.\"}}"
   },
   {
     "name": "image-turn-request",

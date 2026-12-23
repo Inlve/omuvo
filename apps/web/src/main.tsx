@@ -8,7 +8,7 @@ import {
   PanelLeftOpen,
   ScanSearch,
 } from 'lucide-react';
-import { RequestError, RuntimeClient } from '@omuvo/client';
+import { RequestError, RuntimeClient, type TurnContinueAfterUnknownParams } from '@omuvo/client';
 import { createPlatformActions } from '@omuvo/platform';
 import type {
   AgentProfile,
@@ -38,7 +38,7 @@ import {
 import { normalizeImage } from './composerImage';
 import { CodeActionProvider } from './CodeBlockActions';
 import { Conversation } from './Conversation';
-import { quoteMessage } from './conversationReading';
+import { finishedWithoutReply, quoteMessage } from './conversationReading';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
@@ -129,6 +129,7 @@ type Confirmed = (receipt: OperationReceipt) => void;
 type Recovery = {
   operationId: string;
   confirm: Confirmed;
+  continuation?: boolean;
   checked?: boolean;
   released?: boolean;
 };
@@ -136,6 +137,13 @@ type Recovery = {
 type Notice = {
   text: string;
   recovery?: Recovery;
+};
+
+type ContinueConfirmation = {
+  params: TurnContinueAfterUnknownParams;
+  connection: RuntimeClient['state'];
+  draft: Draft;
+  selectionVersion: number;
 };
 
 const conflictMessages: Partial<Record<ErrorReason, string>> = {
@@ -149,9 +157,19 @@ const conflictMessages: Partial<Record<ErrorReason, string>> = {
   interaction_expired: '这项交互已过期。',
 };
 
-function describeError(error: unknown) {
+const continuationConflicts: Partial<Record<ErrorReason, string>> = {
+  stale_revision: labels.continueUnknownHistoryChanged,
+  stale_turn: labels.continueUnknownTurnChanged,
+  session_busy: labels.continueUnknownBusy,
+};
+
+function describeError(error: unknown, continuation = false) {
   if (error instanceof RequestError && error.reason) {
-    return conflictMessages[error.reason] ?? error.message;
+    return (
+      (continuation ? continuationConflicts[error.reason] : undefined) ??
+      conflictMessages[error.reason] ??
+      error.message
+    );
   }
   return error instanceof Error ? error.message : '操作失败';
 }
@@ -179,6 +197,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const inflight = useRef(new Set<string>());
   const selected = useRef(currentId);
   const selectionVersion = useRef(0);
+  const continueDialog = useRef<HTMLDialogElement>(null);
+  const continueConfirmation = useRef<ContinueConfirmation | undefined>(undefined);
 
   const connection = useRuntime(client);
   const { badges, markRead } = useSessionActivity(client);
@@ -196,13 +216,19 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const deferred = queued.get(key);
   const notice = notices.get(key);
   const items = snapshot?.timeline.items ?? noItems;
+  const canReadHistory = hasAgentCapability(connection, snapshot?.session, 'Session.history');
+  const historyAccess =
+    view?.status === 'ready' && canReadHistory
+      ? 'available'
+      : snapshot && view?.status === 'reconnecting' && (!connected || canReadHistory)
+        ? 'paused'
+        : 'unavailable';
   const historyView = useConversationHistory(
     client,
     currentId,
     items,
     snapshot?.timeline.earlier ?? 'unknown',
-    view?.status === 'ready' &&
-      hasAgentCapability(connection, snapshot?.session, 'Session.history'),
+    historyAccess,
   );
   const changes = historyView.items.filter(
     (item): item is Extract<TimelineItem, { kind: 'diff' }> => item.kind === 'diff',
@@ -297,15 +323,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     connection.profileStatus
       ?.filter(({ historyUnavailable }) => historyUnavailable)
       .map(({ label }) => label) ?? [];
-  const { running, maySend, mayStop, mayRespond, mayRelease, mayQueryReceipt, readOnly } =
-    sessionActions({
-      connection,
-      agent: selectedProfile,
-      view,
-      existingSession: currentId !== null,
-      locked,
-      receiptChecked: Boolean(recovery?.checked),
-    });
+  const {
+    running,
+    maySend,
+    mayStop,
+    mayRespond,
+    mayRelease,
+    mayQueryReceipt,
+    mayContinueAfterUnknown,
+    readOnly,
+  } = sessionActions({
+    connection,
+    agent: selectedProfile,
+    view,
+    existingSession: currentId !== null,
+    locked,
+    receiptChecked: Boolean(recovery?.checked),
+  });
   const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const agentName = currentId
     ? describeAgent(currentSession, localModelFixture)
@@ -315,6 +349,16 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const title = currentSession?.title || translate('session.new');
   const authorizedSessionId =
     view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
+  const canConfirmContinuation =
+    mayContinueAfterUnknown &&
+    Boolean(authorizedSessionId && snapshot?.revision && turn) &&
+    !pending.has(key) &&
+    !draft.importing &&
+    !draft.attachmentError &&
+    draft.attachments.length === 0 &&
+    !organization.attachment &&
+    !selection &&
+    validPrompt(draft.text);
   const preferences: Preferences = {
     ...organization.saved,
     layout: { ...layout, ...sidebarPreferences, sendShortcut },
@@ -560,10 +604,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     }
   }
 
-  function setNotice(id: string, next?: Notice) {
+  function setNotice(id: string, next?: Notice | ((current: Notice | undefined) => Notice)) {
     setNotices((previous) => {
       const updated = new Map(previous);
-      if (next) updated.set(id, next);
+      const notice = typeof next === 'function' ? next(previous.get(id)) : next;
+      if (notice) updated.set(id, notice);
       else updated.delete(id);
       return updated;
     });
@@ -598,6 +643,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     receipt: OperationReceipt,
     confirm: Confirmed,
     previousRecovery?: Recovery,
+    continuation = previousRecovery?.continuation,
   ) {
     if (receipt.status === 'succeeded') {
       confirm(receipt);
@@ -608,6 +654,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       const reason = receipt.error?.details?.reason;
       setNotice(id, {
         text:
+          (continuation && reason && continuationConflicts[reason]) ||
           (reason && conflictMessages[reason]) ||
           receipt.error?.message ||
           '操作执行失败，草稿已保留。',
@@ -621,6 +668,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         recovery: {
           operationId: receipt.operationId,
           confirm,
+          continuation,
           checked: Boolean(previousRecovery && receipt.status === 'outcomeUnknown'),
           released: previousRecovery?.released && receipt.status === 'outcomeUnknown',
         },
@@ -629,20 +677,31 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     return false;
   }
 
-  async function write(id: string, request: () => Promise<OperationReceipt>, confirm: Confirmed) {
-    setNotice(id);
+  async function write(
+    id: string,
+    request: () => Promise<OperationReceipt>,
+    confirm: Confirmed,
+    continuation = false,
+  ) {
+    if (!continuation) setNotice(id);
+    let receipt: OperationReceipt;
     try {
-      return applyReceipt(id, await request(), confirm);
+      receipt = await request();
     } catch (error) {
       if (error instanceof RequestError && error.operationId && error.code === 'outcome_unknown') {
         setNotice(id, {
           text: '执行结果未确认，草稿已保留。',
-          recovery: { operationId: error.operationId, confirm },
+          recovery: { operationId: error.operationId, confirm, continuation },
         });
+        return false;
+      }
+      if (continuation) {
+        setNotice(id, (current) => ({ ...current, text: describeError(error, continuation) }));
         return false;
       }
       throw error;
     }
+    return applyReceipt(id, receipt, confirm, undefined, continuation);
   }
 
   function recover() {
@@ -665,6 +724,78 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           recovery: { ...recovery, checked: recovery.checked || missing },
         });
       }
+    });
+  }
+
+  function recordSentTurn(sessionId: string, receipt: OperationReceipt) {
+    const turnId = receipt.details?.turnId;
+    if (turnId) setSent((current) => new Map(current).set(sessionId, { turnId, draft }));
+    setDrafts((previous) => {
+      const current = previous.get(sessionId);
+      if (!current) return previous;
+      const remaining = new Map(previous);
+      if (current === draft) {
+        if (selection) remaining.set(sessionId, { ...emptyDraft, modelSelection: selection });
+        else remaining.delete(sessionId);
+      } else {
+        const submitted = new Set(draft.attachments.map(({ id }) => id));
+        remaining.set(sessionId, {
+          ...current,
+          text:
+            current.textRevision === draft.textRevision && current.text === draft.text
+              ? ''
+              : current.text,
+          attachments: current.attachments.filter(({ id }) => !submitted.has(id)),
+        });
+      }
+      return remaining;
+    });
+  }
+
+  function proposeContinuation() {
+    if (!canConfirmContinuation || !authorizedSessionId || !snapshot || !turn) return;
+    continueConfirmation.current = {
+      params: {
+        sessionId: authorizedSessionId,
+        expectedRevision: snapshot.revision,
+        previousTurnId: turn.turnId,
+        text: draft.text,
+      },
+      connection,
+      draft,
+      selectionVersion: selectionVersion.current,
+    };
+    continueDialog.current?.showModal();
+  }
+
+  function confirmContinuation() {
+    const confirmed = continueConfirmation.current;
+    continueConfirmation.current = undefined;
+    continueDialog.current?.close();
+    if (!confirmed) return;
+    const { params } = confirmed;
+    if (
+      !canConfirmContinuation ||
+      confirmed.connection !== client.state ||
+      confirmed.selectionVersion !== selectionVersion.current ||
+      confirmed.draft !== draft ||
+      params.sessionId !== authorizedSessionId ||
+      params.expectedRevision !== snapshot?.revision ||
+      params.previousTurnId !== turn?.turnId
+    ) {
+      setNotice(params.sessionId, (current) => ({
+        ...current,
+        text: labels.continueUnknownChanged,
+      }));
+      return;
+    }
+    void withPending(params.sessionId, async () => {
+      await write(
+        params.sessionId,
+        () => client.continueAfterUnknown(params),
+        (receipt) => recordSentTurn(params.sessionId, receipt),
+        true,
+      );
     });
   }
 
@@ -768,28 +899,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
             : client.startTurn({ sessionId, expectedRevision, text, ...modelOptions }),
         (receipt) => {
           if (attachment) organization.clearAttachment(attachment);
-          const turnId = receipt.details?.turnId;
-          if (turnId) setSent((current) => new Map(current).set(sessionId, { turnId, draft }));
-          setDrafts((previous) => {
-            const current = previous.get(sessionId);
-            if (!current) return previous;
-            const remaining = new Map(previous);
-            if (current === draft) {
-              if (selection) remaining.set(sessionId, { ...emptyDraft, modelSelection: selection });
-              else remaining.delete(sessionId);
-            } else {
-              const submitted = new Set(draft.attachments.map(({ id }) => id));
-              remaining.set(sessionId, {
-                ...current,
-                text:
-                  current.textRevision === draft.textRevision && current.text === draft.text
-                    ? ''
-                    : current.text,
-                attachments: current.attachments.filter(({ id }) => !submitted.has(id)),
-              });
-            }
-            return remaining;
-          });
+          recordSentTurn(sessionId, receipt);
         },
       );
     }).finally(releaseAssignment);
@@ -999,14 +1109,20 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                     }}
                   />
                 ))}
+                {finishedWithoutReply(turn, historyView.items, requests.length) && (
+                  <p className="timeline-note" role="status">
+                    {labels.noPublicReply}
+                  </p>
+                )}
               </Conversation>
             )}
             <div className="compose-area">
-              {failure && (
+              {(failure || turn?.status === 'unknown') && (
                 <div className="message-error" role="alert">
                   <AlertCircle size={16} />
                   <div>
-                    <div>{failure}</div>
+                    {failure && <div>{failure}</div>}
+                    {turn?.status === 'unknown' && <div>{labels.unknownTurn}</div>}
                     {recovery && (
                       <>
                         <small>操作 ID {recovery.operationId}</small>
@@ -1035,9 +1151,43 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                         </div>
                       </>
                     )}
+                    {mayContinueAfterUnknown && (
+                      <>
+                        <small>{labels.continueUnknownRequirements}</small>
+                        <div className="message-error-actions">
+                          <button
+                            type="button"
+                            disabled={!canConfirmContinuation}
+                            onClick={proposeContinuation}
+                          >
+                            {labels.continueUnknown}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
+              <dialog
+                ref={continueDialog}
+                className="workbench-dialog"
+                aria-labelledby="continue-unknown-title"
+                aria-describedby="continue-unknown-description"
+                onClose={() => {
+                  if (!continueDialog.current?.open) continueConfirmation.current = undefined;
+                }}
+              >
+                <header className="workbench-dialog-header">
+                  <h2 id="continue-unknown-title">{labels.unknownTurn}</h2>
+                </header>
+                <p id="continue-unknown-description">{labels.continueUnknownDisclosure}</p>
+                <form method="dialog" className="continue-unknown-actions">
+                  <button className="workbench-button">{labels.continueUnknownCancel}</button>
+                  <button type="button" className="workbench-button" onClick={confirmContinuation}>
+                    {labels.continueUnknownConfirm}
+                  </button>
+                </form>
+              </dialog>
               <Composer
                 key={key}
                 agentName={agentName}

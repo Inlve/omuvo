@@ -10,8 +10,7 @@ use std::{
 use std::{io::Write, path::Component};
 
 use omuvo_agent_core::{
-    Event, InteractionHandle, InteractionResolution, InteractionResponse, ItemKey, NativeItem,
-    TurnIdentity,
+    Event, InteractionHandle, InteractionResolution, InteractionResponse, ToolHistory, TurnIdentity,
 };
 use omuvo_protocol::{ApprovalDecision, Id, Interaction, TextStatus, TimelineItem};
 use serde_json::{Value, json};
@@ -332,7 +331,7 @@ pub(crate) struct TurnControls {
     cwd: PathBuf,
     seen_requests: HashSet<String>,
     seen_tools: HashSet<String>,
-    answered: HashSet<String>,
+    answered: HashMap<String, Option<String>>,
     follow_up: bool,
     approval: Option<Approval>,
     snapshots: Vec<Snapshot>,
@@ -345,7 +344,7 @@ impl TurnControls {
             cwd: cwd.into(),
             seen_requests: HashSet::new(),
             seen_tools: HashSet::new(),
-            answered: HashSet::new(),
+            answered: HashMap::new(),
             follow_up: false,
             approval: None,
             snapshots: Vec::new(),
@@ -407,12 +406,12 @@ impl TurnControls {
                             .approval
                             .as_ref()
                             .is_some_and(|approval| approval.tool_id == tool_id);
-                        if !self.answered.remove(tool_id) {
+                        let Some(denied_read_turn) = self.answered.remove(tool_id) else {
                             if current {
                                 return Err(Error::OutcomeUnknown);
                             }
                             continue;
-                        }
+                        };
                         let is_error = match item.get("is_error") {
                             Some(Value::Bool(value)) => *value,
                             None => false,
@@ -421,6 +420,10 @@ impl TurnControls {
                         self.follow_up = true;
                         if current {
                             self.settle(session, turn, events, Some(is_error)).await?;
+                        } else if is_error
+                            && denied_read_turn.as_deref() == Some(turn.native_id.as_str())
+                        {
+                            emit_read(events, session, turn, tool_id, TextStatus::Failed).await?;
                         }
                     }
                 }
@@ -449,9 +452,9 @@ impl TurnControls {
         if !self.seen_tools.insert(tool_id.into()) {
             return Err(Error::OutcomeUnknown);
         }
+        let read_request = request["subtype"] == "can_use_tool" && request["tool_name"] == "Read";
         let eligible = self.approval.is_none()
-            && request["subtype"] == "can_use_tool"
-            && request["tool_name"] == "Read"
+            && read_request
             && request["decision_reason_type"] == "rule"
             && request["decision_reason_rule_source"] == "flagSettings"
             && request["server_policy_ask_only"] == false;
@@ -459,7 +462,8 @@ impl TurnControls {
             .then(|| self.controls.target(&self.cwd, &request["input"]))
             .flatten()
         else {
-            self.answered.insert(tool_id.into());
+            self.answered
+                .insert(tool_id.into(), read_request.then(|| turn.native_id.clone()));
             return Ok(Some(denial(request_id)));
         };
         let id = Id::new(Uuid::new_v4().to_string()).expect("UUID approval ID");
@@ -481,16 +485,8 @@ impl TurnControls {
             decision: None,
         };
         let label = approval.target.label.clone();
-        let item = tool_item(&approval, public_turn.clone(), TextStatus::Streaming);
         self.approval = Some(approval);
-        events
-            .send(Event::Item {
-                session_id: session.into(),
-                turn: turn.clone(),
-                item,
-            })
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        emit_read(events, session, turn, tool_id, TextStatus::Streaming).await?;
         events
             .send(Event::InteractionRequested {
                 session_id: session.into(),
@@ -517,7 +513,7 @@ impl TurnControls {
     pub(crate) fn decide(&mut self, approve: bool) -> Result<Value, Error> {
         let approval = self.approval.as_mut().ok_or(Error::OutcomeUnknown)?;
         approval.answer.take().ok_or(Error::OutcomeUnknown)?;
-        self.answered.insert(approval.tool_id.clone());
+        self.answered.insert(approval.tool_id.clone(), None);
         let snapshot = approve
             .then(|| self.controls.snapshot(&approval.target))
             .flatten();
@@ -546,7 +542,6 @@ impl TurnControls {
         let Some(approval) = self.approval.take() else {
             return Ok(());
         };
-        let public_turn = turn.public_hint.clone().ok_or(Error::OutcomeUnknown)?;
         let resolution = match approval.decision {
             Some(Decision {
                 honored: true,
@@ -559,17 +554,10 @@ impl TurnControls {
         };
         let status = match (resolution, evidence) {
             (InteractionResolution::Responded, Some(false)) => TextStatus::Completed,
-            (InteractionResolution::Unknown, _) => TextStatus::Unknown,
-            _ => TextStatus::Failed,
+            (_, Some(true)) => TextStatus::Failed,
+            _ => TextStatus::Unknown,
         };
-        events
-            .send(Event::Item {
-                session_id: session.into(),
-                turn: turn.clone(),
-                item: tool_item(&approval, public_turn, status),
-            })
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        emit_read(events, session, turn, &approval.tool_id, status).await?;
         events
             .send(Event::InteractionResolved {
                 session_id: session.into(),
@@ -602,21 +590,30 @@ fn response(request: &str, decision: Value) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": request, "response": decision}})
 }
 
-fn tool_item(approval: &Approval, turn_id: Id, status: TextStatus) -> NativeItem {
-    NativeItem {
-        key: ItemKey {
-            domain: "claude-tool",
-            value: approval.handle.as_str().into(),
-        },
-        projection: TimelineItem::Tool {
-            item_id: Id::new(approval.handle.as_str()).expect("UUID tool ID"),
-            turn_id,
-            status,
-            truncated: false,
-            title: "Read workspace file".into(),
-            tool_kind: "read".into(),
-            text: Some(approval.target.label.clone()),
-            exit_code: None,
-        },
+async fn emit_read(
+    events: &mpsc::Sender<Event>,
+    session: &str,
+    turn: &TurnIdentity,
+    tool_id: &str,
+    status: TextStatus,
+) -> Result<(), Error> {
+    let public_turn = turn.public_hint.as_ref().ok_or(Error::OutcomeUnknown)?;
+    let mut history = ToolHistory::default();
+    history.started(tool_id, "Read");
+    if let Some(mut item) = history.items("claude-history-tool", public_turn).next()
+        && let TimelineItem::Tool {
+            status: projected, ..
+        } = &mut item.projection
+    {
+        *projected = status;
+        events
+            .send(Event::Item {
+                session_id: session.into(),
+                turn: turn.clone(),
+                item,
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?;
     }
+    Ok(())
 }

@@ -37,6 +37,7 @@ pub(crate) fn history(thread: &Value, requested: &str, paging: bool) -> Option<N
             identity: identity(native_id),
             status: turn_status(native).unwrap_or(TurnStatus::Unknown),
             items: Vec::new(),
+            allows_text_continuation: false,
         };
         if let Some(items) = native["items"].as_array() {
             if items.len() > item_limit {

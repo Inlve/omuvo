@@ -6,6 +6,8 @@
 
 `startImage({sessionId, expectedRevision, text, pngBase64})` 沿用 `startTurn()` 的回执与恢复规则。仅当连接和所选 Profile 均声明 `Turn.startImage` 时开放操作。SDK 遇到失败不会重发图片或降级为纯文本轮次。详见[图片契约](../contracts/v1/sessions.md#图片轮次)。
 
+`continueAfterUnknown({sessionId, expectedRevision, previousTurnId, text})` 在明确确认后提交一条新消息。调用方须确认当前连接和 Profile 声明支持该方法，并绑定已确认的上轮 ID 和会话版本。SDK 沿用轮次回执机制，结果不明时仅查询原回执。
+
 Web 界面和 Electron 渲染进程共用此 SDK 连接 Rust Runtime。SDK 通过浏览器的已认证会话 Cookie，在同源 /v1 建立 WebSocket，使用 @omuvo/protocol/v1 校验消息，并只启用协商成功的方法。参见[会话契约](../contracts/v1/sessions.md)与[本地传输契约](../contracts/v1/transport.md)。
 
 创建 RuntimeClient，监听连接状态并调用 connect()。用会话 ID 和监听函数订阅，视图移除时释放监听，应用退出时调用 close()。最后一个监听释放后，SDK 会释放对应的服务端订阅。重新连接时，SDK 重新协商，并从各订阅最后成功应用的游标恢复。每个事件作为一次更新应用。序号、会话纪元或数据投影校验失败时会启动恢复。恢复期间可以继续展示已有快照，写入需要等连接和订阅都就绪。

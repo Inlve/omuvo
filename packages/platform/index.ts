@@ -9,6 +9,7 @@ export interface PlatformActions {
 }
 
 export interface DesktopPlatformBridge {
+  writeClipboardText(text: string): Promise<PlatformActionResult>;
   saveCode(text: string): Promise<PlatformActionResult>;
 }
 
@@ -44,6 +45,9 @@ export function createPlatformActions(environment = browserEnvironment()): Platf
     {
       capability: { id: 'clipboard.writeText', status: 'available' },
       resolve() {
+        const bridge = environment.getDesktopBridge();
+        if (typeof bridge?.writeClipboardText === 'function')
+          return (text: string) => bridge.writeClipboardText(text);
         const clipboard = environment.getClipboard();
         if (typeof clipboard?.writeText !== 'function') return;
         return async (text: string) => {

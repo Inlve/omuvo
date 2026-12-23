@@ -90,6 +90,7 @@ pub(crate) struct Session {
 
 pub(crate) struct ActiveTurn {
     pub id: Id,
+    pub supersedes: Option<Id>,
     pub native: Option<String>,
     pub start: Operation,
     pub stop: Option<Operation>,

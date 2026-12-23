@@ -33,6 +33,7 @@ pub fn default_profile() -> Profile {
             Action::CreateSession,
             Action::ResumeSession,
             Action::StartTurn,
+            Action::ContinueAfterUnknown,
             Action::StopTurn,
         ],
     }
