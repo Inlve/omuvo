@@ -1,5 +1,65 @@
 [
   {
+    "name": "profile-status-null-list",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":null}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-duplicate-id",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\",\"available\":false,\"capabilities\":[],\"historyUnavailable\":true},{\"profileId\":\"claude\",\"agentKind\":\"codex\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Session.list\",\"Operation.get\",\"Turn.start\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-unavailable-with-capability",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\",\"available\":false,\"capabilities\":[\"Session.list\"],\"historyUnavailable\":true}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-duplicate-capability",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Session.list\",\"Session.list\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-invalid-capability",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Agent.profileStatus\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-write-without-receipt-query",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Turn.start\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-undeclared-capability",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profileStatus\":[{\"profileId\":\"pi\",\"agentKind\":\"pi\",\"label\":\"Pi\",\"available\":true,\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"historyUnavailable\":true}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-blank-label",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"  \",\"available\":true,\"capabilities\":[\"Session.list\",\"Operation.get\",\"Turn.start\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-empty-kind",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Session.list\",\"Operation.get\",\"Turn.start\"],\"historyUnavailable\":false}]}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "profile-status-missing-history-status",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status-invalid\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\",\"available\":false,\"capabilities\":[]}]}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "optional-omission",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"list\",\"method\":\"Session.list\",\"params\":{}}"

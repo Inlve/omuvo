@@ -65,7 +65,7 @@ impl Runtime {
             }
         }
         if let Request::TurnStart { params, .. } = &request {
-            self.load(&params.session_id).await?;
+            self.load_authoritative(&params.session_id).await?;
         }
 
         let mut state = self.state();
@@ -112,7 +112,7 @@ impl Runtime {
                     .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
                 let profile_id = Some(&session.snapshot.session.profile_id);
                 self.require_action(profile_id, Action::StartTurn)?;
-                if !session.loaded {
+                if !session.loaded || session.native_history_stale {
                     self.require_action(profile_id, Action::ResumeSession)?;
                 }
                 if session.lease_releasing {
@@ -136,13 +136,16 @@ impl Runtime {
                 if params.expected_revision != session.snapshot.revision {
                     return Err(reason(ErrorReason::StaleRevision));
                 }
-                let workspace = session.workspace.as_ref().ok_or_else(|| {
-                    reason(if session.workspace_changed {
-                        ErrorReason::WorkspaceChanged
-                    } else {
-                        ErrorReason::WorkspaceMissing
-                    })
-                })?;
+                if session.history_retracted {
+                    return Err(reason(ErrorReason::SessionBusy));
+                }
+                if session.workspace_changed {
+                    return Err(reason(ErrorReason::WorkspaceChanged));
+                }
+                let workspace = session
+                    .workspace
+                    .as_ref()
+                    .ok_or_else(|| reason(ErrorReason::WorkspaceMissing))?;
                 workspace.verify()?;
                 (
                     details(params.session_id, Some(new_id()), None),
@@ -408,7 +411,7 @@ impl Runtime {
     }
 
     async fn start_native(&self, session_id: Id, turn_id: Id, text: String) {
-        let (native, workspace, loaded, generation, binding) = {
+        let (native, workspace, loaded, stale, generation, binding) = {
             let mut state = self.state();
             let Some(session) = state.sessions.get_mut(&session_id).filter(|session| {
                 session
@@ -437,11 +440,14 @@ impl Runtime {
                 session.native.clone(),
                 workspace,
                 session.loaded,
+                session.native_history_stale,
                 session.generation,
                 binding,
             )
         };
-        let preparation = self.prepare(&native, &workspace, &binding, loaded).await;
+        let preparation = self
+            .prepare(&native, &workspace, &binding, loaded, stale)
+            .await;
         {
             let mut state = self.state();
             let Some(session) = state
@@ -454,6 +460,7 @@ impl Runtime {
             session.preparing = false;
             if preparation.is_ok() {
                 session.loaded = true;
+                session.native_history_stale = false;
                 session.last_write = Some(Instant::now());
             }
             let Some(active) = session.active.as_mut() else {
@@ -540,11 +547,15 @@ impl Runtime {
         workspace: &Workspace,
         binding: &Binding,
         loaded: bool,
+        stale: bool,
     ) -> Result<()> {
         workspace.verify()?;
         self.0.workspace.verify()?;
-        if loaded {
+        if loaded && !stale {
             return Ok(());
+        }
+        if loaded && !binding.backend.released(native, true).await {
+            return Err(reason(ErrorReason::SessionBusy));
         }
         let record = binding
             .backend

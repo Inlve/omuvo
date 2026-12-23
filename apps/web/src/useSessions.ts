@@ -47,7 +47,15 @@ export function useSessions(client: RuntimeClient, available: boolean) {
         const result = await client.list({ archived: false, ...(cursor ? { cursor } : {}) });
         if (request !== generation.current) return;
         setSessions((current) => {
-          const contents = new Map(current.map((session) => [session.sessionId, session]));
+          const failed = new Set(
+            result.profileStatus
+              ?.filter(({ historyUnavailable }) => historyUnavailable)
+              .map(({ profileId }) => profileId),
+          );
+          const retained = cursor
+            ? current
+            : current.filter(({ profileId }) => failed.has(profileId));
+          const contents = new Map(retained.map((session) => [session.sessionId, session]));
           for (const session of result.sessions) {
             contents.set(session.sessionId, session);
           }

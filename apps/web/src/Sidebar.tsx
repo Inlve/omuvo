@@ -7,15 +7,17 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { SessionSummary } from '@omuvo/protocol/v1';
 import { BrandMark } from '@omuvo/ui';
 import { describeAgent } from './agent';
-import { translate } from './i18n';
+import { locale, translate } from './i18n';
 import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
 import type { Destination, Organization } from './organization';
+import { workbenchLabels as labels } from './workbenchLabels';
 import './sidebar.css';
 
 interface SidebarProps {
@@ -27,7 +29,9 @@ interface SidebarProps {
   onNew: () => void;
   onSelect: (id: string) => void;
   listing: boolean;
+  canList: boolean;
   listError: string;
+  unavailableHistory: readonly string[];
   cursor: string | null;
   onMore: (cursor: string | null) => Promise<void>;
   organization: Organization;
@@ -48,7 +52,9 @@ export function Sidebar({
   onNew,
   onSelect,
   listing,
+  canList,
   listError,
+  unavailableHistory,
   cursor,
   onMore,
   organization,
@@ -223,6 +229,18 @@ export function Sidebar({
           <section className="organization-section">
             <div className="organization-heading">
               <h2>工作区</h2>
+              {canList && (
+                <button
+                  type="button"
+                  className="icon-button organization-action"
+                  aria-label={labels.refreshHistory}
+                  title={labels.refreshHistory}
+                  disabled={listing}
+                  onClick={() => onMore(null)}
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-button organization-action"
@@ -362,14 +380,29 @@ export function Sidebar({
               {listError}
             </p>
           )}
-          {(cursor || listError) && (
+          {unavailableHistory.length > 0 && (
+            <p className="sidebar-empty" role="status">
+              {labels.historyUnavailable(new Intl.ListFormat(locale).format(unavailableHistory))}
+            </p>
+          )}
+          {(listError || unavailableHistory.length > 0) && (
+            <button
+              className="load-more"
+              type="button"
+              disabled={listing}
+              onClick={() => onMore(null)}
+            >
+              {labels.retryHistory}
+            </button>
+          )}
+          {cursor && (
             <button
               className="load-more"
               type="button"
               disabled={listing}
               onClick={() => onMore(cursor)}
             >
-              {listing ? '正在加载…' : listError ? '重试' : '加载更多'}
+              {listing ? '正在加载…' : '加载更多'}
             </button>
           )}
         </nav>

@@ -371,6 +371,15 @@ async fn check_pi_stop_recovery(executable: &Path, directory: &Path) {
     assert_eq!(native_turn.status, TurnStatus::Unknown);
     assert_ne!(native_turn.identity.native_id, turn.as_str());
 
+    let mut observer = Peer::connect(&runtime).await;
+    let live = observer.subscribe(json!({ "sessionId": session })).await;
+    let SubscriptionView::Snapshot { snapshot, .. } = live.view else {
+        panic!("expected a snapshot after a confirmed stop");
+    };
+    assert!(
+        matches!(snapshot.turn, Some(current) if current.turn_id == turn && current.status == TurnStatus::Stopped)
+    );
+    drop(observer);
     drop(peer);
     drop(runtime);
     let runtime = timeout(DEADLINE, async {
@@ -577,6 +586,10 @@ async fn check_codex_supervision(claude: &Path, directory: &Path) {
     let discovered = hello.profiles.unwrap();
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].profile_id.as_str(), "claude");
+    let disconnected = peer
+        .subscribe(json!({ "sessionId": idle, "cursor": original.cursor }))
+        .await;
+    assert!(matches!(disconnected.view, SubscriptionView::Resume {}));
     let Response::Error(unavailable) = second
         .request("Session.create", json!({}), Some(&new_id()))
         .await
@@ -615,7 +628,7 @@ async fn check_codex_supervision(claude: &Path, directory: &Path) {
     })
     .await;
     let reattached = peer
-        .subscribe(json!({ "sessionId": idle, "cursor": original.cursor }))
+        .subscribe(json!({ "sessionId": idle, "cursor": disconnected.cursor }))
         .await;
     assert!(matches!(reattached.view, SubscriptionView::Resume {}));
     let next = start(&runtime, &mut peer, idle, "resume after disconnect").await;

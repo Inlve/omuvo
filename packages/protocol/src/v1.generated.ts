@@ -2,6 +2,7 @@
 
 export const MAX_CONTROL_MESSAGE_BYTES = 65536;
 export const MAX_CONTROL_DEPTH = 32;
+export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
 
 export type AgentProfile = {
   agentKind: string;
@@ -101,6 +102,7 @@ export type HelloParams = {
 export type HelloResult = {
   capabilities: Array<Capability>;
   limits: Limits;
+  profileStatus?: Array<ProfileStatus>;
   profiles?: Array<AgentProfile>;
   version: Version;
 };
@@ -170,6 +172,15 @@ export type PlanStep = {
 };
 
 export type PositiveSafeInteger = number;
+
+export type ProfileStatus = {
+  agentKind: string;
+  available: boolean;
+  capabilities: Array<Capability>;
+  historyUnavailable: boolean;
+  label: string;
+  profileId: Id;
+};
 
 export type Prompt = string;
 
@@ -267,6 +278,7 @@ export type SessionListParams = {
 
 export type SessionListResult = {
   nextCursor?: Id;
+  profileStatus?: Array<ProfileStatus>;
   sessions: Array<SessionSummary>;
 };
 

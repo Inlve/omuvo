@@ -26,6 +26,7 @@ pub(crate) struct Peer {
     pub principal: String,
     pub access: Access,
     pub methods: Option<Vec<Method>>,
+    pub reports_profile_status: bool,
     pub tx: mpsc::Sender<Message>,
     subscriptions: HashMap<Id, Id>,
 }
@@ -34,6 +35,7 @@ pub(crate) struct State {
     pub store: Store,
     pub sessions: HashMap<Id, Session>,
     pub peers: HashMap<ConnectionID, Peer>,
+    pub unavailable_profiles: Vec<omuvo_agent_core::Profile>,
     pub pages: VecDeque<Page>,
     pub creating: usize,
     cursor_key: String,
@@ -52,8 +54,11 @@ pub(crate) struct Session {
     pub native: String,
     pub workspace: Option<crate::Workspace>,
     pub snapshot: SessionSnapshot,
+    pub last_native_snapshot: Option<SessionSnapshot>,
+    pub history_retracted: bool,
     pub active: Option<ActiveTurn>,
     pub loaded: bool,
+    pub native_history_stale: bool,
     pub generation: u64,
     pub preparing: bool,
     pub fresh: bool,
@@ -68,6 +73,7 @@ pub(crate) struct Session {
     epoch: Id,
     seq: u64,
     history: VecDeque<Commit>,
+    history_reset_at: Option<u64>,
 }
 
 pub(crate) struct ActiveTurn {
@@ -131,6 +137,7 @@ impl State {
             store,
             sessions: HashMap::new(),
             peers: HashMap::new(),
+            unavailable_profiles: Vec::new(),
             pages: VecDeque::new(),
             creating: 0,
         })
@@ -155,6 +162,7 @@ impl State {
                 principal: principal.to_owned(),
                 access,
                 methods: None,
+                reports_profile_status: false,
                 tx,
                 subscriptions: HashMap::new(),
             },
@@ -242,10 +250,12 @@ impl State {
                 return Err(reason(ErrorReason::InvalidCursor));
             } else if operation_view != Some(peer.can_query_operations()) {
                 reset = Some(ResetReason::ViewChanged);
-            } else if session
-                .history
-                .front()
-                .is_some_and(|front| offset < front.seq.saturating_sub(1))
+            } else if session.history_retracted
+                || session.history_reset_at.is_some_and(|reset| offset < reset)
+                || session
+                    .history
+                    .front()
+                    .is_some_and(|front| offset < front.seq.saturating_sub(1))
                 || session.seq.saturating_sub(offset) >= peer.tx.capacity() as u64
             {
                 reset = Some(ResetReason::CursorExpired);
@@ -447,7 +457,10 @@ impl Session {
                 },
             },
             active: None,
+            last_native_snapshot: None,
+            history_retracted: false,
             loaded: false,
+            native_history_stale: false,
             generation: 0,
             preparing: false,
             fresh: false,
@@ -462,7 +475,12 @@ impl Session {
             epoch: new_id(),
             seq: 0,
             history: VecDeque::new(),
+            history_reset_at: None,
         }
+    }
+
+    pub fn mark_history_reset(&mut self) {
+        self.history_reset_at = Some(self.seq + 1);
     }
 
     pub fn set_turn(&mut self, turn: Turn) -> Change {

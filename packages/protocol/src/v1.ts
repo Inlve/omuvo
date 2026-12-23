@@ -2,9 +2,13 @@ import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
 import schema from '../schema/v1.json' with { type: 'json' };
 import { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
-import type { Message } from './v1.generated.ts';
+import type { Capability, Message, ProfileStatus } from './v1.generated.ts';
 
-export { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
+export {
+  AGENT_PROFILE_STATUS_CAPABILITY,
+  MAX_CONTROL_DEPTH,
+  MAX_CONTROL_MESSAGE_BYTES,
+} from './v1.generated.ts';
 export type * from './v1.generated.ts';
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -172,6 +176,30 @@ function distinct(values: readonly string[]): boolean {
   return new Set(values).size === values.length;
 }
 
+function validCapabilities(capabilities: readonly Capability[]): boolean {
+  return (
+    distinct(capabilities) &&
+    (capabilities.includes('Operation.get') ||
+      !capabilities.some((capability) =>
+        ['Session.create', 'Turn.start', 'Turn.stop', 'Interaction.respond'].includes(capability),
+      ))
+  );
+}
+
+function validProfileStatus(profiles: readonly ProfileStatus[]): boolean {
+  const nonblank = /\P{White_Space}/u;
+  return (
+    distinct(profiles.map(({ profileId }) => profileId)) &&
+    profiles.every(
+      ({ agentKind, label, available, capabilities }) =>
+        nonblank.test(agentKind) &&
+        nonblank.test(label) &&
+        (available || capabilities.length === 0) &&
+        validCapabilities(capabilities),
+    )
+  );
+}
+
 function validMessage(message: Message): boolean {
   if (!validScalarConstraints(message)) {
     return false;
@@ -206,20 +234,23 @@ function validMessage(message: Message): boolean {
       );
     }
     if ('capabilities' in message.result) {
-      const { capabilities, profiles } = message.result;
+      const { capabilities, profiles, profileStatus } = message.result;
       return (
-        distinct(capabilities) &&
+        validCapabilities(capabilities) &&
         (profiles === undefined ||
           (profiles.length > 0 &&
             distinct(profiles.map(({ profileId }) => profileId)) &&
             profiles.every(({ agentKind, label }) => agentKind.length > 0 && label.length > 0))) &&
-        (capabilities.includes('Operation.get') ||
-          !capabilities.some((capability) =>
-            ['Session.create', 'Turn.start', 'Turn.stop', 'Interaction.respond'].includes(
-              capability,
-            ),
-          ))
+        (profileStatus === undefined ||
+          (validProfileStatus(profileStatus) &&
+            profileStatus.every((profile) =>
+              profile.capabilities.every((capability) => capabilities.includes(capability)),
+            )))
       );
+    }
+    if ('sessions' in message.result) {
+      const { profileStatus } = message.result;
+      return profileStatus === undefined || validProfileStatus(profileStatus);
     }
   }
   return true;

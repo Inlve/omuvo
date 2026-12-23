@@ -50,11 +50,6 @@ impl Options {
                 args.next().ok_or("A Runtime option is missing its path.")?,
             ));
         }
-        if codex.is_none() && claude.is_none() && pi.is_none() {
-            codex = Some(PathBuf::from("codex"));
-            claude = Some(PathBuf::from("claude"));
-            pi = Some(PathBuf::from("pi"));
-        }
         Ok(Self {
             workspace: match workspace {
                 Some(path) => path,
@@ -142,16 +137,19 @@ async fn run(options: Options) -> Result<(), &'static str> {
         .workspace
         .canonicalize()
         .map_err(|_| "Cannot access the workspace.")?;
-    let runtime = Runtime::open_configured_agents(
-        AgentExecutables {
-            codex: options.codex.as_deref(),
-            claude: options.claude.as_deref(),
-            pi: options.pi.as_deref(),
-        },
-        &workspace,
-        &state_directory,
-    )
-    .await
+    let executables = AgentExecutables {
+        codex: options.codex.as_deref(),
+        claude: options.claude.as_deref(),
+        pi: options.pi.as_deref(),
+    };
+    let runtime = if executables.codex.is_none()
+        && executables.claude.is_none()
+        && executables.pi.is_none()
+    {
+        Runtime::discover_agents(&workspace, &state_directory).await
+    } else {
+        Runtime::open_configured_agents(executables, &workspace, &state_directory).await
+    }
     .map_err(|_| "Cannot initialize the Runtime or find an available Agent adapter.")?;
     let server = server::prepare(runtime, &options.web_root)
         .await

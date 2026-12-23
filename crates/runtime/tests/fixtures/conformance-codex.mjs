@@ -74,6 +74,7 @@ for await (const line of lines) {
         items: [{ type: 'userMessage', id: `${turnId}-user`, content: params.input }],
       };
       notify('turn/started', { turn });
+      notify('item/completed', { turnId, item: turn.items[0] });
       reply({ turn });
       void finish(turn, params.input[0].text);
       break;

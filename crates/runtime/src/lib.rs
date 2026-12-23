@@ -15,10 +15,10 @@ use omuvo_agent_core::{Action, Event, Profile};
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{
-    AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed, ErrorCode, ErrorDetails,
-    ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method, NegotiationError,
-    PositiveSafeInteger, Request, Response, ResponseKind, ResponseResult, SessionUnsubscribeResult,
-    Version, WireError, negotiate_v1,
+    AGENT_PROFILE_STATUS_CAPABILITY, AGENT_PROFILES_CAPABILITY, AgentProfile, Capability, Closed,
+    ErrorCode, ErrorDetails, ErrorReason, ErrorResponse, HelloResult, Id, Limits, Message, Method,
+    NegotiationError, PositiveSafeInteger, ProfileStatus, Request, Response, ResponseKind,
+    ResponseResult, SessionUnsubscribeResult, Version, WireError, negotiate_v1,
 };
 use tokio::sync::mpsc;
 
@@ -146,32 +146,66 @@ impl Runtime {
         workspace: &Path,
         state_directory: &Path,
     ) -> std::result::Result<Self, StartupError> {
+        Self::probe_agents(executables, workspace, state_directory, true).await
+    }
+
+    pub async fn discover_agents(
+        workspace: &Path,
+        state_directory: &Path,
+    ) -> std::result::Result<Self, StartupError> {
+        Self::probe_agents(
+            AgentExecutables {
+                codex: Some(Path::new("codex")),
+                claude: Some(Path::new("claude")),
+                pi: Some(Path::new("pi")),
+            },
+            workspace,
+            state_directory,
+            false,
+        )
+        .await
+    }
+
+    async fn probe_agents(
+        executables: AgentExecutables<'_>,
+        workspace: &Path,
+        state_directory: &Path,
+        report_initial_failures: bool,
+    ) -> std::result::Result<Self, StartupError> {
         let workspace = Workspace::pin(workspace).ok_or(StartupError::InvalidWorkspace)?;
         let store = Store::open(state_directory)?;
-        let state = State::new(store).map_err(|_| StartupError::State)?;
+        let mut state = State::new(store).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
         let mut event_streams = Vec::new();
         if let Some(executable) = executables.codex {
             let restart = Restart::Codex(executable.to_path_buf());
+            let profile = omuvo_codex_adapter::default_profile();
             if let Ok((backend, events)) = restart.open().await {
-                let profile = omuvo_codex_adapter::default_profile();
                 event_streams.push((profile.id.clone(), (1, events), Some(restart)));
                 agents.push(Agent::new(profile, backend));
+            } else if report_initial_failures {
+                state.unavailable_profiles.push(profile);
             }
         }
-        if let Some(executable) = executables.claude
-            && let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await
-        {
-            let profile = adapter.profile();
-            event_streams.push((profile.id.clone(), (1, events), None));
-            agents.push(Agent::new(profile, Backend::Claude(adapter)));
+        if let Some(executable) = executables.claude {
+            if let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await {
+                let profile = adapter.profile();
+                event_streams.push((profile.id.clone(), (1, events), None));
+                agents.push(Agent::new(profile, Backend::Claude(adapter)));
+            } else if report_initial_failures {
+                state
+                    .unavailable_profiles
+                    .push(omuvo_claude_adapter::default_profile());
+            }
         }
-        if let Some(executable) = executables.pi
-            && let Ok((adapter, events)) = PiAdapter::open(executable, &workspace.path).await
-        {
+        if let Some(executable) = executables.pi {
             let profile = omuvo_pi_adapter::default_profile();
-            event_streams.push((profile.id.clone(), (1, events), None));
-            agents.push(Agent::new(profile, Backend::Pi(adapter)));
+            if let Ok((adapter, events)) = PiAdapter::open(executable, &workspace.path).await {
+                event_streams.push((profile.id.clone(), (1, events), None));
+                agents.push(Agent::new(profile, Backend::Pi(adapter)));
+            } else if report_initial_failures {
+                state.unavailable_profiles.push(profile);
+            }
         }
         if agents.is_empty() {
             return Err(StartupError::Adapter);
@@ -262,8 +296,17 @@ impl Runtime {
     }
 
     pub fn profile_health(&self, profile: &Id) -> Option<ProfileHealth> {
-        let _state = self.state();
-        self.agent(profile.as_str()).map(Agent::health)
+        let state = self.state();
+        self.agent(profile.as_str()).map(Agent::health).or_else(|| {
+            state
+                .unavailable_profiles
+                .iter()
+                .any(|entry| &entry.id == profile)
+                .then_some(ProfileHealth {
+                    generation: 0,
+                    available: false,
+                })
+        })
     }
 
     fn agent(&self, profile: &str) -> Option<&Agent> {
@@ -309,12 +352,46 @@ impl Runtime {
             .expect("runtime state mutex is not poisoned")
     }
 
+    fn profile_status(
+        &self,
+        state: &State,
+        methods: &[Method],
+        failed: &[Id],
+    ) -> Vec<ProfileStatus> {
+        self.0
+            .agents
+            .iter()
+            .map(|agent| (&agent.profile, agent.health().available))
+            .chain(
+                state
+                    .unavailable_profiles
+                    .iter()
+                    .map(|profile| (profile, false)),
+            )
+            .map(|(profile, available)| ProfileStatus {
+                profile_id: profile.id.clone(),
+                agent_kind: profile.agent_kind.into(),
+                label: profile.label.into(),
+                available,
+                capabilities: methods
+                    .iter()
+                    .copied()
+                    .filter(|method| available && profile_supports_method(profile, *method))
+                    .map(capability)
+                    .collect(),
+                history_unavailable: methods.contains(&Method::SessionList)
+                    && profile.supports(Action::ListHistory)
+                    && (!available || failed.contains(&profile.id)),
+            })
+            .collect()
+    }
+
     async fn route(&self, peer: &ConnectionID, request: Request) -> Result<Option<ResponseResult>> {
         if let Request::Hello { params, .. } = request {
             let mut state = self.state();
             let client = state
                 .peers
-                .get_mut(peer)
+                .get(peer)
                 .ok_or_else(|| public_error(ErrorCode::Unauthenticated))?;
             if client.methods.is_some() {
                 return Err(public_error(ErrorCode::Conflict));
@@ -327,14 +404,20 @@ impl Runtime {
                 .requested_capabilities
                 .iter()
                 .any(|capability| capability.as_str() == AGENT_PROFILES_CAPABILITY);
+            let reports_profile_status = params
+                .requested_capabilities
+                .iter()
+                .any(|capability| capability.as_str() == AGENT_PROFILE_STATUS_CAPABILITY);
             let allowed = allowed
                 .iter()
                 .copied()
                 .filter(|method| {
                     *method != Method::SessionCreate
                         || self.0.agents.iter().any(|agent| {
-                            (discovers_profiles || agent.profile.id.as_str() == LEGACY_PROFILE)
-                                && agent.health().available
+                            (discovers_profiles
+                                || reports_profile_status
+                                || agent.profile.id.as_str() == LEGACY_PROFILE)
+                                && (reports_profile_status || agent.health().available)
                                 && profile_supports_method(&agent.profile, *method)
                         })
                 })
@@ -365,6 +448,10 @@ impl Runtime {
                 })
             })?;
             let capabilities = selected.iter().copied().map(capability).collect();
+            let profile_status =
+                reports_profile_status.then(|| self.profile_status(&state, &selected, &[]));
+            let client = state.peers.get_mut(peer).expect("negotiating peer exists");
+            client.reports_profile_status = reports_profile_status;
             client.methods = Some(selected);
             return Ok(Some(ResponseResult::Hello(HelloResult {
                 version: Version::V1,
@@ -383,6 +470,7 @@ impl Runtime {
                             .collect::<Vec<_>>()
                     })
                     .filter(|profiles| !profiles.is_empty()),
+                profile_status,
                 limits: Limits {
                     max_control_message_bytes: PositiveSafeInteger::new(
                         omuvo_protocol::MAX_CONTROL_MESSAGE_BYTES as u64,
@@ -391,7 +479,7 @@ impl Runtime {
                 },
             })));
         }
-        let principal = {
+        let (principal, reports_profile_status) = {
             let state = self.state();
             let client = state
                 .peers
@@ -407,7 +495,7 @@ impl Runtime {
             {
                 return Err(public_error(ErrorCode::UnsupportedMethod));
             }
-            client.principal.clone()
+            (client.principal.clone(), client.reports_profile_status)
         };
         match request {
             Request::OperationGet { params, .. } => {
@@ -422,10 +510,21 @@ impl Runtime {
                 }
                 Ok(Some(ResponseResult::Receipt(record.receipt)))
             }
-            Request::SessionList { params, .. } => self
-                .list(&principal, params)
-                .await
-                .map(|result| Some(ResponseResult::SessionList(result))),
+            Request::SessionList { params, .. } => {
+                let (mut result, failed) = self
+                    .list(&principal, params, reports_profile_status)
+                    .await?;
+                let state = self.state();
+                if reports_profile_status {
+                    let methods = state
+                        .peers
+                        .get(peer)
+                        .and_then(|client| client.methods.as_deref())
+                        .ok_or_else(|| public_error(ErrorCode::Unauthenticated))?;
+                    result.profile_status = Some(self.profile_status(&state, methods, &failed));
+                }
+                Ok(Some(ResponseResult::SessionList(result)))
+            }
             Request::SessionSubscribe {
                 request_id, params, ..
             } => {
@@ -582,6 +681,8 @@ fn failure(request_id: Id, error: WireError) -> Message {
 mod adapter_conformance;
 #[cfg(all(test, unix))]
 mod lifecycle_tests;
+#[cfg(all(test, unix))]
+mod profile_status_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
