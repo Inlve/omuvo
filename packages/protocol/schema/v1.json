@@ -149,6 +149,7 @@
         "Session.unsubscribe",
         "Turn.start",
         "Turn.startImage",
+        "Turn.continueAfterUnknown",
         "Turn.stop",
         "Interaction.respond",
         "Workbench.read",
@@ -1223,6 +1224,35 @@
               "$ref": "#/$defs/RequestKind"
             },
             "method": {
+              "const": "Turn.continueAfterUnknown",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/TurnContinueAfterUnknownParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
               "const": "Turn.stop",
               "type": "string"
             },
@@ -2193,6 +2223,30 @@
       "required": [
         "turnId",
         "status"
+      ],
+      "type": "object"
+    },
+    "TurnContinueAfterUnknownParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "previousTurnId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/Prompt"
+        }
+      },
+      "required": [
+        "sessionId",
+        "previousTurnId",
+        "expectedRevision",
+        "text"
       ],
       "type": "object"
     },

@@ -97,19 +97,26 @@ async fn history_projects_only_tool_status_from_the_continued_branch() {
     let session = id.to_string();
     let mut continuation = user(&fixture.workspace, id, "next");
     continuation["parentUuid"] = json!(reply);
+    let continuation_id = continuation["uuid"].clone();
     fixture.transcript(&fixture.workspace, id, &[
         prompt.clone(),
         json!({"type":"assistant","uuid":call,"parentUuid":prompt["uuid"],"sessionId":session,"message":{"role":"assistant","content":[{"type":"tool_use","id":"read-abc","name":"Read","input":{"file_path":"/private/secret"}}]}}),
         json!({"type":"user","uuid":outcome,"parentUuid":call,"sessionId":session,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"read-abc","is_error":true,"content":"private result"}]}}),
         json!({"type":"assistant","uuid":reply,"parentUuid":outcome,"sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
         json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":prompt["uuid"],"sessionId":session,"message":{"role":"assistant","content":[{"type":"tool_use","id":"abandoned","name":"Bash","input":{"command":"secret command"}}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":prompt["uuid"],"sessionId":session,"isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"abandoned error"}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":prompt["uuid"],"sessionId":session,"message":{"role":"assistant","content":[{"type":"text","text":"abandoned answer"}]}}),
         json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":reply,"sessionId":session,"isSidechain":true,"message":{"role":"assistant","content":[{"type":"tool_use","id":"subagent","name":"Read"}]}}),
         continuation,
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":reply,"sessionId":session,"message":{"role":"assistant","content":[{"type":"tool_use","id":"older-branch","name":"Read"}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":continuation_id,"sessionId":Uuid::new_v4().to_string(),"message":{"role":"assistant","content":[{"type":"tool_use","id":"different-session","name":"Read"}]}}),
     ]);
     let (adapter, _) = fixture.open().await;
     let history = adapter.read(&id.to_string()).await.unwrap();
     assert_eq!(history.turns.len(), 2);
     assert_eq!(history.turns[0].status, TurnStatus::Completed);
+    assert!(!history.turns[0].allows_text_continuation);
+    assert!(history.turns[1].allows_text_continuation);
     let items = &history.turns[0].items;
     assert_eq!(items.len(), 3);
     assert!(matches!(
@@ -118,6 +125,131 @@ async fn history_projects_only_tool_status_from_the_continued_branch() {
             if tool_kind == "read"
     ));
     assert!(matches!(&items[2].projection, TimelineItem::Assistant { text, .. } if text == "done"));
+}
+
+#[tokio::test]
+async fn history_keeps_resumed_branch_without_projecting_its_synthetic_placeholder() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    let session = id.to_string();
+    let first = user(&fixture.workspace, id, "first");
+    let original_reply = json!({
+        "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
+        "parentUuid": first["uuid"],
+        "message": {"role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "original reply"}]}
+    });
+    let mut interrupted = user(&fixture.workspace, id, "interrupted");
+    interrupted["parentUuid"] = original_reply["uuid"].clone();
+    let placeholder = json!({
+        "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
+        "parentUuid": interrupted["uuid"], "isApiErrorMessage": false,
+        "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "No response requested."}]}
+    });
+    let sibling = json!({
+        "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
+        "parentUuid": interrupted["uuid"],
+        "message": {"role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "abandoned reply"}]}
+    });
+    let mut resumed = user(&fixture.workspace, id, "resumed");
+    resumed["parentUuid"] = placeholder["uuid"].clone();
+    let actual_reply = json!({
+        "type": "assistant", "uuid": Uuid::new_v4().to_string(), "sessionId": session,
+        "parentUuid": resumed["uuid"], "isApiErrorMessage": false,
+        "message": {"role": "assistant", "model": "fixture", "stop_reason": "stop_sequence",
+            "content": [{"type": "text", "text": "No response requested."}]}
+    });
+    let mut failed = user(&fixture.workspace, id, "failed");
+    failed["parentUuid"] = actual_reply["uuid"].clone();
+    let mut failure = placeholder.clone();
+    failure["uuid"] = json!(Uuid::new_v4().to_string());
+    failure["parentUuid"] = failed["uuid"].clone();
+    failure["isApiErrorMessage"] = json!(true);
+
+    fixture.transcript(
+        &fixture.workspace,
+        id,
+        &[
+            first,
+            original_reply,
+            interrupted,
+            placeholder,
+            sibling,
+            resumed,
+            actual_reply,
+            failed,
+            failure,
+        ],
+    );
+    let (adapter, _) = fixture.open().await;
+    let history = adapter.read(&session).await.unwrap();
+    assert_eq!(
+        history
+            .turns
+            .iter()
+            .map(|turn| turn.status)
+            .collect::<Vec<_>>(),
+        [
+            TurnStatus::Completed,
+            TurnStatus::Unknown,
+            TurnStatus::Completed,
+            TurnStatus::Failed
+        ],
+    );
+    assert!(matches!(
+        &history.turns[0].items[1].projection,
+        TimelineItem::Assistant { text, .. } if text == "original reply"
+    ));
+    assert_eq!(history.turns[1].items.len(), 1);
+    assert!(history.turns[1].allows_text_continuation);
+    assert!(matches!(
+        &history.turns[2].items[1].projection,
+        TimelineItem::Assistant { text, .. } if text == "No response requested."
+    ));
+    assert_eq!(history.turns[3].items.len(), 1);
+}
+
+#[tokio::test]
+async fn hidden_terminal_closes_history_without_projecting_private_text() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    let prompt = user(&fixture.workspace, id, "test");
+    fixture.transcript(&fixture.workspace, id, &[
+        prompt.clone(),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":prompt["uuid"],"sessionId":id.to_string(),"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"private"}]}}),
+    ]);
+    let (adapter, _) = fixture.open().await;
+    let history = adapter.read(&id.to_string()).await.unwrap();
+    assert_eq!(history.turns.len(), 1);
+    assert_eq!(history.turns[0].status, TurnStatus::Completed);
+    assert_eq!(history.turns[0].items.len(), 1);
+    assert!(matches!(
+        history.turns[0].items[0].projection,
+        TimelineItem::User { .. }
+    ));
+}
+
+#[tokio::test]
+async fn later_nonterminal_output_keeps_history_unknown() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    let prompt = user(&fixture.workspace, id, "test");
+    let first = Uuid::new_v4().to_string();
+    fixture.transcript(&fixture.workspace, id, &[
+        prompt.clone(),
+        json!({"type":"assistant","uuid":first,"parentUuid":prompt["uuid"],"sessionId":id.to_string(),"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"first fragment"}]}}),
+        json!({"type":"assistant","uuid":Uuid::new_v4().to_string(),"parentUuid":first,"sessionId":id.to_string(),"message":{"role":"assistant","stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"private"}]}}),
+    ]);
+    let (adapter, _) = fixture.open().await;
+    let history = adapter.read(&id.to_string()).await.unwrap();
+    assert_eq!(history.turns[0].status, TurnStatus::Unknown);
+    assert!(matches!(
+        &history.turns[0].items[1].projection,
+        TimelineItem::Assistant { text, status: TextStatus::Unknown, .. }
+            if text == "first fragment"
+    ));
 }
 
 async fn event(events: &mut mpsc::Receiver<Event>) -> Event {

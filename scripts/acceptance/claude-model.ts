@@ -4,7 +4,11 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export async function installClaudeFixture(home: string, cleanup: Array<() => Promise<unknown>>) {
+export async function installClaudeFixture(
+  home: string,
+  cleanup: Array<() => Promise<unknown>>,
+  holdRequest?: (requestNumber: number) => boolean,
+) {
   let requests = 0;
   const server = createServer((request, response) => {
     request.resume();
@@ -33,6 +37,7 @@ export async function installClaudeFixture(home: string, cleanup: Array<() => Pr
     for (const text of ['Local ', 'fixture answer']) {
       send('content_block_delta', { index: 0, delta: { type: 'text_delta', text } });
     }
+    if (holdRequest?.(requests)) return;
     send('content_block_stop', { index: 0 });
     send('message_delta', {
       delta: { stop_reason: 'end_turn', stop_sequence: null },

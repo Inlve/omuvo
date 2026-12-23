@@ -53,6 +53,12 @@ export function sessionActions({
         ? ready && turn?.status !== 'unknown'
         : hasAgentCapability(connection, agent, 'Session.create') &&
           hasAgentCapability(connection, agent, 'Session.subscribe')),
+    mayContinueAfterUnknown:
+      ready &&
+      turn?.status === 'unknown' &&
+      connection.profileStatus !== undefined &&
+      canStart &&
+      hasAgentCapability(connection, agent, 'Turn.continueAfterUnknown'),
     mayStop:
       !locked &&
       ready &&

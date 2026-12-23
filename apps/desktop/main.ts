@@ -2,12 +2,14 @@ import { writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
-import type { Session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, session } from 'electron';
+import type { IpcMainInvokeEvent, Session } from 'electron';
 import type { PlatformActionResult } from '@omuvo/platform';
 import { saveCodeToSelectedFile } from './save-code.js';
 
 const saveCodeChannel = 'omuvo:local-files:save-code';
+const copyTextChannel = 'omuvo:clipboard:write-text';
+const maxClipboardBytes = 256 * 1024;
 
 const configuredUrl = process.env.OMUVO_URL;
 delete process.env.OMUVO_URL;
@@ -111,7 +113,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
 
 async function startWorkbench() {
   const workbenchSession = configureSession();
-  registerSaveCode(workbenchSession);
+  registerPlatformActions(workbenchSession);
   const window = await showWorkbench(endpoint.href, workbenchSession);
   const reopenWorkbench = async () => {
     if (BrowserWindow.getAllWindows().length) return;
@@ -129,19 +131,31 @@ async function startWorkbench() {
   }
 }
 
-function registerSaveCode(workbenchSession: Session) {
+function workbenchWindow(event: IpcMainInvokeEvent, workbenchSession: Session) {
+  const contents = event.sender;
+  if (contents.isDestroyed() || contents.session !== workbenchSession) return;
+  const frame = event.senderFrame;
+  if (!frame || frame.detached || frame !== contents.mainFrame) return;
+  const url = URL.parse(frame.url);
+  if (url?.origin !== endpoint.origin || url.pathname !== '/') return;
+  return BrowserWindow.fromWebContents(contents) ?? undefined;
+}
+
+function registerPlatformActions(workbenchSession: Session) {
+  ipcMain.handle(copyTextChannel, (event, text: unknown): PlatformActionResult => {
+    if (!workbenchWindow(event, workbenchSession)) return 'unavailable';
+    if (typeof text !== 'string' || !text.length || text.length > maxClipboardBytes)
+      return 'failed';
+    if (Buffer.byteLength(text) > maxClipboardBytes) return 'failed';
+    clipboard.writeText(text);
+    return 'succeeded';
+  });
+
   let saving = false;
   ipcMain.handle(saveCodeChannel, async (event, text: unknown): Promise<PlatformActionResult> => {
     const contents = event.sender;
-    const window = BrowserWindow.fromWebContents(contents);
-    const frame = event.senderFrame;
-    function trusted() {
-      if (!window || contents.isDestroyed() || contents.session !== workbenchSession) return false;
-      if (!frame || frame.detached || frame !== contents.mainFrame) return false;
-      const url = URL.parse(frame.url);
-      return url?.origin === endpoint.origin && url.pathname === '/';
-    }
-    if (!window || !trusted() || saving) return 'unavailable';
+    const window = workbenchWindow(event, workbenchSession);
+    if (!window || saving) return 'unavailable';
     saving = true;
     let navigated = false;
     function onNavigation(details: { isMainFrame: boolean; isSameDocument: boolean }) {
@@ -152,7 +166,7 @@ function registerSaveCode(workbenchSession: Session) {
       return await saveCodeToSelectedFile({
         text,
         select: () => dialog.showSaveDialog(window, { defaultPath: 'snippet.txt' }),
-        isAuthorized: () => !navigated && trusted(),
+        isAuthorized: () => !navigated && workbenchWindow(event, workbenchSession) === window,
       });
     } finally {
       contents.off('did-start-navigation', onNavigation);

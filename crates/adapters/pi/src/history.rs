@@ -379,6 +379,7 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                     },
                     status: TurnStatus::Unknown,
                     items: vec![item(&id, &id, &text, None)],
+                    allows_text_continuation: false,
                 });
             }
             Some("assistant") => {

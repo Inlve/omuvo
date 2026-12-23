@@ -239,6 +239,19 @@ input.on('line', (line) => {
               ).join('\n\n')
             : ''),
       });
+      if (readingHistory && text === 'Advance the live history window') {
+        for (let index = 0; index < 6; index++) {
+          notify('item/completed', {
+            threadId,
+            turnId: turn.id,
+            item: {
+              id: `${itemId}-long-${index}`,
+              type: 'agentMessage',
+              text: `History trim output ${index}\n\n` + 'x'.repeat(4000),
+            },
+          });
+        }
+      }
       reply({ turn });
       if (text === 'Reading position with approval') {
         void continueEarlierItem(threadId, turn, itemId);

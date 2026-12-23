@@ -301,6 +301,55 @@ test('image turns use their negotiated method and return the associated receipt'
   assert.equal((await pending).operationId, request.operationId);
 });
 
+test('continuation sends one revision-bound write and checks a pending receipt by reading', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Turn.continueAfterUnknown']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  const params = { sessionId: 's', previousTurnId: 'old', expectedRevision: 'rev', text: 'new' };
+  const pending = client.continueAfterUnknown(params);
+  const request = await waitFor(() => socket.writes.shift());
+  if (request.method !== 'Turn.continueAfterUnknown') assert.fail('expected explicit continuation');
+  assert.deepEqual(request.params, params);
+  const receipt = {
+    operationId: request.operationId,
+    queryUntil: '2032-02-29T01:00:00.000Z',
+    details: { sessionId: 's', turnId: 'next' },
+  };
+  socket.result(request, { ...receipt, status: 'accepted' });
+
+  const read = await waitFor(() => socket.writes.shift());
+  assert.equal(read.method, 'Operation.get');
+  assert.deepEqual(read.params, { operationId: request.operationId });
+  assert.equal('operationId' in read, false);
+  socket.result(read, { ...receipt, status: 'succeeded' });
+  assert.deepEqual(await pending, { ...receipt, status: 'succeeded' });
+  assert.equal(socket.writes.length, 0);
+});
+
+test('continuation does not fall back to a normal turn on a legacy runtime', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Turn.start']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  await assert.rejects(
+    client.continueAfterUnknown({
+      sessionId: 's',
+      previousTurnId: 'old',
+      expectedRevision: 'rev',
+      text: 'new',
+    }),
+    { code: 'unsupported_method' },
+  );
+  assert.equal(socket.writes.length, 0);
+});
+
 test('image turns do not fall back to a text turn on a legacy runtime', async (context) => {
   const { client, sockets } = makeClient();
   context.after(() => client.close());

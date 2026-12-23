@@ -110,6 +110,17 @@ const labels = {
     existingDraft: '当前输入框已有草稿，请先处理这条草稿。',
     contextChanged: '资料的工作区已变化，请核对后再发送。草稿已保留。',
     agentUnavailable: '当前 Agent 不可用。草稿会保留。',
+    unknownTurn: '上一轮执行结果未确认。',
+    continueUnknown: '用新消息继续…',
+    continueUnknownRequirements: '请在输入框中填写新消息，仅支持纯文本和默认模型配置。',
+    continueUnknownDisclosure:
+      '请先确认该会话在其他客户端中没有正在执行的任务。此次只发送输入框中的新消息，应用不会自动重发上一轮。',
+    continueUnknownConfirm: '确认并发送新消息',
+    continueUnknownChanged: '会话或草稿已变化。请核对后重新确认，草稿已保留。',
+    continueUnknownHistoryChanged: '会话已更新。请核对最新记录后再发送，草稿已保留。',
+    continueUnknownTurnChanged: '暂无法确认上一轮可续接。请核对会话历史和待处理操作，草稿已保留。',
+    continueUnknownBusy: '暂无法确认会话已空闲。请确认各端任务均已结束后再试，草稿已保留。',
+    continueUnknownCancel: '取消',
     agentControls: '当前 Agent 能力',
     inspectAgent: '检查当前 Agent',
     inspectUnavailable: '当前 Profile 未提供能力检查。',
@@ -156,6 +167,7 @@ const labels = {
     earlierError: '无法加载更早记录，请重试。',
     earlierLimit: '已达到本次阅读的历史加载上限。',
     earlierShifted: '实时记录窗口已变化，可重新加载较早记录。',
+    noPublicReply: '本轮已结束，未收到可显示的回复。',
     earlierCoverage: '当前视图可能省略较早的记录，历史覆盖取决于当前 Agent。',
     messageActions: '消息操作',
     expandMessage: '展开消息',
@@ -299,6 +311,22 @@ const labels = {
     contextChanged:
       'The reference workspace changed. Review it before sending. Your draft is preserved.',
     agentUnavailable: 'The selected Agent is unavailable. Your draft is preserved.',
+    unknownTurn: 'The previous turn outcome is unknown.',
+    continueUnknown: 'Continue with a new message…',
+    continueUnknownRequirements:
+      'Enter a new plain-text message and use the default model settings.',
+    continueUnknownDisclosure:
+      'Make sure other clients are not running a task in this session. Only your new message will be sent. The previous turn will not be retried automatically.',
+    continueUnknownConfirm: 'Confirm and send new message',
+    continueUnknownChanged:
+      'The session or draft has changed. Review it before confirming again. Your draft is preserved.',
+    continueUnknownHistoryChanged:
+      'The session has updated. Review the latest messages before sending again. Your draft is preserved.',
+    continueUnknownTurnChanged:
+      'The previous turn could not be verified for continuation. Check the history and pending actions. Your draft is preserved.',
+    continueUnknownBusy:
+      'The session could not be verified as idle. Check that all clients have finished their tasks before trying again. Your draft is preserved.',
+    continueUnknownCancel: 'Cancel',
     agentControls: 'Current Agent capabilities',
     inspectAgent: 'Inspect current Agent',
     inspectUnavailable: 'Inspection is unavailable for this Profile.',
@@ -353,6 +381,7 @@ const labels = {
     earlierError: 'Could not load earlier history. Try again.',
     earlierLimit: 'This view has reached its history limit.',
     earlierShifted: 'The live history window changed. Earlier records can be loaded again.',
+    noPublicReply: 'This turn finished without a reply to display.',
     earlierCoverage: 'Earlier records may be missing. Coverage depends on the active Agent.',
     messageActions: 'Message actions',
     expandMessage: 'Expand message',

@@ -319,25 +319,29 @@ export async function bootstrap(
   const runtime = await boot();
   let allowedOrigin = runtime.ready.origin;
 
-  const desktop = manageChild(
-    spawn(electronPath(), [fileURLToPath(new URL('electron.mjs', import.meta.url))], {
-      cwd: workspace,
-      stdio: ['ignore', 'ignore', 'pipe'],
-      env: {
-        ...env,
-        OMUVO_URL: runtime.ready.controlUrls[1],
-        OMUVO_DESKTOP_PROFILE: profile,
-        OMUVO_TEST_SAVE_DIRECTORY: root,
-      },
-    }),
-  );
-  cleanup.push(desktop.stop);
-  const desktopBrowser = await chromium.connectOverCDP(await debuggingOrigin(desktop.child), {
-    timeout: 15_000,
-  });
-  cleanup.push(() => desktopBrowser.close());
-  const desktopPage = await initialWorkbench(desktopBrowser);
-  await ready(desktopPage);
+  async function launchDesktop(url: string) {
+    const desktop = manageChild(
+      spawn(electronPath(), [fileURLToPath(new URL('electron.mjs', import.meta.url))], {
+        cwd: workspace,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: {
+          ...env,
+          OMUVO_URL: url,
+          OMUVO_DESKTOP_PROFILE: profile,
+          OMUVO_TEST_SAVE_DIRECTORY: root,
+        },
+      }),
+    );
+    cleanup.push(desktop.stop);
+    const browser = await chromium.connectOverCDP(await debuggingOrigin(desktop.child), {
+      timeout: 15_000,
+    });
+    cleanup.push(() => browser.close());
+    const page = await initialWorkbench(browser);
+    await ready(page);
+    return { page, stop: desktop.stop };
+  }
+  let desktop = await launchDesktop(runtime.ready.controlUrls[1]);
 
   const chrome = await chromium.launch({
     ...(process.env.OMUVO_TEST_CHROME
@@ -380,9 +384,15 @@ export async function bootstrap(
       await runtime.stop();
       const next = await boot();
       allowedOrigin = next.ready.origin;
-      return next;
+      return {
+        ...next,
+        relaunchDesktop: async () => {
+          desktop = await launchDesktop(next.ready.controlUrls[1]);
+          return desktop.page;
+        },
+      };
     },
-    desktopPage,
+    desktopPage: desktop.page,
     chromePage: await chromeController.newPage(),
     observerPage: await chromeObserver.newPage(),
     journal,

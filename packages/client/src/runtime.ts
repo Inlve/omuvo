@@ -22,6 +22,7 @@ import {
   type SessionListResult,
   type SessionSnapshot,
   type SessionSubscribeResult,
+  type TurnContinueAfterUnknownParams,
   type TurnStartImageParams,
   type TurnStartParams,
   type TurnStopParams,
@@ -45,6 +46,7 @@ export type {
   SessionSnapshot,
   SessionSummary,
   TimelineItem,
+  TurnContinueAfterUnknownParams,
   TurnStartImageParams,
   Turn,
   WorkbenchResult,
@@ -61,6 +63,7 @@ const capabilities: Capability[] = [
   'Session.history',
   'Session.unsubscribe',
   'Turn.start',
+  'Turn.continueAfterUnknown',
   'Turn.startImage',
   'Turn.stop',
   'Interaction.respond',
@@ -327,6 +330,14 @@ export class RuntimeClient {
 
   startTurn(params: TurnStartParams): Promise<OperationReceipt> {
     return this.write({ method: 'Turn.start', params, operationId: crypto.randomUUID() });
+  }
+
+  continueAfterUnknown(params: TurnContinueAfterUnknownParams): Promise<OperationReceipt> {
+    return this.write({
+      method: 'Turn.continueAfterUnknown',
+      params,
+      operationId: crypto.randomUUID(),
+    });
   }
 
   startImage(params: TurnStartImageParams): Promise<OperationReceipt> {

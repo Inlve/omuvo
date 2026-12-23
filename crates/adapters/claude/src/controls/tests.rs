@@ -1,5 +1,7 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+use omuvo_agent_core::NativeItem;
+
 use super::*;
 
 struct Fixture {
@@ -158,23 +160,36 @@ async fn approval(
     else {
         panic!("expected approval")
     };
-    assert!(matches!(
-        item,
-        Event::Item {
-            item: NativeItem {
-                projection: TimelineItem::Tool {
-                    status: TextStatus::Streaming,
-                    ..
-                },
-                ..
-            },
-            ..
-        }
-    ));
+    assert_read_item(item, turn, TextStatus::Streaming);
     assert!(
         matches!(projection, Interaction::Approval { reason: Some(ref reason), .. } if reason == "document.txt")
     );
     handle
+}
+
+fn assert_read_item(event: Event, turn: &TurnIdentity, status: TextStatus) {
+    let Event::Item { item, .. } = event else {
+        panic!("expected Read tool item");
+    };
+    let turn_id = turn.public_hint.as_ref().unwrap();
+    assert_eq!(item.key.domain, "claude-history-tool");
+    assert_eq!(
+        item.key.value,
+        format!("{}:toolu_fixture", turn_id.as_str())
+    );
+    assert_eq!(
+        item.projection,
+        TimelineItem::Tool {
+            item_id: turn_id.clone(),
+            turn_id: turn_id.clone(),
+            title: "Read".into(),
+            tool_kind: "read".into(),
+            status,
+            truncated: false,
+            text: None,
+            exit_code: None,
+        }
+    );
 }
 
 #[tokio::test]
@@ -238,9 +253,7 @@ async fn approvals_settle_with_current_native_evidence() {
         .unwrap();
     assert!(second.take_follow_up());
     assert!(!second.take_follow_up());
-    assert!(
-        matches!(receive.try_recv().unwrap(), Event::Item { item: NativeItem { projection: TimelineItem::Tool { status: TextStatus::Completed, text: Some(ref label), .. }, .. }, .. } if label == "document.txt")
-    );
+    assert_read_item(receive.try_recv().unwrap(), &turn, TextStatus::Completed);
     assert!(
         matches!(receive.try_recv().unwrap(), Event::InteractionResolved {
             handle, resolution: InteractionResolution::Responded, ..
@@ -248,6 +261,43 @@ async fn approvals_settle_with_current_native_evidence() {
     );
     drop(second);
     assert!(!snapshot.exists());
+}
+
+#[tokio::test]
+async fn user_denial_preserves_redacted_tool_identity() {
+    let fixture = Fixture::new();
+    fs::write(fixture.workspace.join("document.txt"), "fixture body").unwrap();
+    let mut controls = TurnControls::new(fixture.controls.clone(), &fixture.workspace);
+    let turn = crate::turn_identity(Uuid::new_v4());
+    let (send, mut receive) = mpsc::channel(16);
+    let request = fixture.request("document.txt");
+    let handle = approval(&mut controls, &request, &turn, &send, &mut receive).await;
+    fixture
+        .controls
+        .respond(&handle, InteractionResponse::Deny)
+        .unwrap();
+    let answer = controls.next_answer().await;
+    let response = controls.decide(answer).unwrap();
+    assert_eq!(response["response"]["response"]["behavior"], "deny");
+    assert!(receive.try_recv().is_err());
+    let evidence = json!({
+        "type": "user",
+        "session_id": "fixture-session",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_fixture", "is_error": true, "content": "private path" }] },
+    });
+    controls
+        .apply(&evidence, "fixture-session", &turn, &send)
+        .await
+        .unwrap();
+    assert_read_item(receive.try_recv().unwrap(), &turn, TextStatus::Failed);
+    assert!(matches!(
+        receive.try_recv().unwrap(),
+        Event::InteractionResolved {
+            handle: resolved,
+            resolution: InteractionResolution::Responded,
+            ..
+        } if resolved == handle
+    ));
 }
 
 #[tokio::test]
@@ -368,10 +418,12 @@ async fn untrusted_permission_sources_get_denial_without_approval() {
         .apply(&evidence, "fixture-session", &turn, &events)
         .await
         .unwrap();
+    assert_read_item(receive.try_recv().unwrap(), &turn, TextStatus::Failed);
     assert!(controls.take_follow_up());
     controls
         .apply(&evidence, "fixture-session", &turn, &events)
         .await
         .unwrap();
     assert!(!controls.take_follow_up());
+    assert!(receive.try_recv().is_err());
 }

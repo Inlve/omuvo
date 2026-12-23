@@ -1,4 +1,6 @@
-use omuvo_protocol::{MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, decode_message};
+use omuvo_protocol::{
+    MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, MAX_PROMPT_BYTES, decode_message,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -94,5 +96,23 @@ fn history_pages_enforce_item_and_utf8_budgets() {
         response["result"]["timeline"]["items"] = json!([item]);
         let bytes = serde_json::to_vec(&response).unwrap();
         assert_eq!(decode_message(&bytes).is_ok(), valid);
+    }
+}
+
+#[test]
+fn continue_after_unknown_enforces_utf8_prompt_budget() {
+    let text = "字".repeat(MAX_PROMPT_BYTES / 3) + &"x".repeat(MAX_PROMPT_BYTES % 3);
+    for (prompt, valid) in [(text.clone(), true), (text + "x", false)] {
+        let request = json!({
+            "kind": "request", "requestId": "request", "operationId": "continue",
+            "method": "Turn.continueAfterUnknown", "params": {
+                "sessionId": "session", "previousTurnId": "old-turn", "expectedRevision": "rev-1",
+                "text": prompt
+            }
+        });
+        assert_eq!(
+            decode_message(&serde_json::to_vec(&request).unwrap()).is_ok(),
+            valid
+        );
     }
 }

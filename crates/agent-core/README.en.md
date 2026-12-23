@@ -14,6 +14,8 @@ Turn input carries text and an optional validated PNG. The Runtime checks the se
 
 A dispatched turn can expose an interrupt target before there is evidence that the Agent accepted the prompt. Starting, finishing, stopping, and releasing a session each need their own evidence. A transport failure after dispatch can leave the outcome unknown.
 
+Adapters use `Action::ContinueAfterUnknown` to declare support for sending new text after an unknown outcome. An adapter may set `NativeHistoryTurn::allows_text_continuation` only after checking the native record for that turn. The public timeline can omit tool activity, so it cannot establish that the native turn contained only text. The Runtime must also verify the original write reservation, process release, session revision and current permissions. The original operation keeps its outcome and is never retried automatically.
+
 Interaction resolution reports whether the native Agent consumed the user's decision, withdrew the request, or left the decision outcome unknown. The timeline reports the separate result of tool execution.
 
 Claude and Pi share defaults for subprocess capacity, idle release, dispatch time and turn supervision. The watchdog uses elapsed monotonic time. Native progress refreshes the silence budget, and waiting for a user decision uses an independent, fixed budget. Adapters classify progress using their native protocol and own their startup, cancellation and idle clocks. The optional Runtime environment setting `OMUVO_TURN_TOTAL_TIMEOUT_SECS` is an unsigned whole number of seconds and limits both silence and approval deadlines. Empty or invalid values prevent those adapters from opening. An unset value or zero disables the total cap.

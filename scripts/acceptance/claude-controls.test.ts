@@ -194,7 +194,17 @@ test(
       2,
       'Out-of-root and symlink targets must not reach approval',
     );
-    assert.ok(observer.tools.size >= 2, 'Native reads must appear in the shared tool timeline');
+    const tools = [...observer.tools.values()];
+    assert.equal(tools.length, scenarios.length, 'Every native Read has one shared tool item');
+    assert.deepEqual(
+      tools.map(({ title, toolKind, status, text }) => ({ title, toolKind, status, text })),
+      ['failed', 'completed', 'failed', 'failed'].map((status) => ({
+        title: 'Read',
+        toolKind: 'read',
+        status,
+        text: undefined,
+      })),
+    );
     assert.equal(requests.length, 8);
     assert.ok(requests.every(({ tools }) => tools.length === 1 && tools[0] === 'Read'));
     const results = scenarios.map(

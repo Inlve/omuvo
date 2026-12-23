@@ -105,3 +105,24 @@ test('image turn budgets apply to decoded image bytes and UTF-8 prompt bytes', (
     message: 'invalid_request',
   });
 });
+
+test('continuing after an unknown turn enforces the UTF-8 prompt budget', () => {
+  const text = '字'.repeat(Math.floor(MAX_PROMPT_BYTES / 3)) + 'x'.repeat(MAX_PROMPT_BYTES % 3);
+  const request = (prompt: string) =>
+    Buffer.from(
+      JSON.stringify({
+        kind: 'request',
+        requestId: 'request',
+        operationId: 'continue',
+        method: 'Turn.continueAfterUnknown',
+        params: {
+          sessionId: 'session',
+          previousTurnId: 'old-turn',
+          expectedRevision: 'rev-1',
+          text: prompt,
+        },
+      }),
+    );
+  assert.doesNotThrow(() => decodeControlMessage(request(text)));
+  assert.throws(() => decodeControlMessage(request(text + 'x')), { message: 'invalid_request' });
+});

@@ -93,7 +93,14 @@ async function turn(frame) {
     );
   mkdirSync(directory, { recursive: true });
   record({ type: 'user', uuid: frame.uuid, message: frame.message });
+  if (prompt === 'exit before echo') {
+    process.exit(1);
+  }
   emit(frame);
+  if (prompt === 'exit after echo') {
+    await new Promise((resolve) => process.stdout.write('', resolve));
+    process.exit(1);
+  }
   if (prompt === 'wait') {
     await setTimeout(30_000);
   }

@@ -255,6 +255,13 @@ svg {
   color: var(--text-muted);
   font-size: 13px;
 }
+.continue-unknown-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 18px 18px;
+}
 .layout-controls {
   display: grid;
   gap: 15px;

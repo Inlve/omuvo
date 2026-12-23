@@ -47,6 +47,7 @@ const CONTROL_METHODS: &[Method] = &[
     Method::OperationGet,
     Method::SessionCreate,
     Method::TurnStart,
+    Method::TurnContinueAfterUnknown,
     Method::TurnStartImage,
     Method::TurnStop,
     Method::InteractionRespond,
@@ -265,9 +266,7 @@ impl Runtime {
             else {
                 return;
             };
-            runtime
-                .native_event(profile, event, Some(&binding.backend))
-                .await;
+            runtime.native_event(profile, event, Some(&binding)).await;
         }
         if let Some(core) = core.upgrade() {
             Self(core).retire_native(profile, generation);
@@ -702,6 +701,7 @@ fn capability(method: Method) -> Capability {
         Method::SessionSubscribe => Capability::SessionSubscribe,
         Method::SessionUnsubscribe => Capability::SessionUnsubscribe,
         Method::TurnStart => Capability::TurnStart,
+        Method::TurnContinueAfterUnknown => Capability::TurnContinueAfterUnknown,
         Method::TurnStartImage => Capability::TurnStartImage,
         Method::TurnStop => Capability::TurnStop,
         Method::InteractionRespond => Capability::InteractionRespond,

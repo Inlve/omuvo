@@ -72,6 +72,48 @@
     "code": "invalid_request"
   },
   {
+    "name": "continue-after-unknown-requires-operation-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue\",\"method\":\"Turn.continueAfterUnknown\",\"params\":{\"sessionId\":\"s\",\"previousTurnId\":\"old-turn\",\"expectedRevision\":\"rev\",\"text\":\"Continue from the current context.\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-requires-previous-turn-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue\",\"operationId\":\"op-next\",\"method\":\"Turn.continueAfterUnknown\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"Continue from the current context.\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-missing-revision",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue-1\",\"method\":\"Turn.continueAfterUnknown\",\"operationId\":\"new-operation\",\"params\":{\"sessionId\":\"session-a\",\"previousTurnId\":\"turn-1\",\"text\":\"继续检查\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-blank-text",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue-1\",\"method\":\"Turn.continueAfterUnknown\",\"operationId\":\"new-operation\",\"params\":{\"sessionId\":\"session-a\",\"previousTurnId\":\"turn-1\",\"expectedRevision\":\"rev-1\",\"text\":\"\\u0085\\u3000\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-rejects-empty-prompt",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue\",\"operationId\":\"op-next\",\"method\":\"Turn.continueAfterUnknown\",\"params\":{\"sessionId\":\"s\",\"previousTurnId\":\"old-turn\",\"expectedRevision\":\"rev\",\"text\":\"\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-rejects-model-override",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"continue\",\"operationId\":\"op-next\",\"method\":\"Turn.continueAfterUnknown\",\"params\":{\"sessionId\":\"s\",\"previousTurnId\":\"old-turn\",\"expectedRevision\":\"rev\",\"text\":\"Continue from the current context.\",\"model\":\"different-model\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "continue-after-unknown-capability-requires-receipt-query",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.continueAfterUnknown\"],\"limits\":{\"maxControlMessageBytes\":65536}}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "turn-start-image-rejects-blank-model",
     "valid": false,
     "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"operationId\":\"write\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"review\",\"pngBase64\":\"YQ==\",\"model\":\"　\"}}",
