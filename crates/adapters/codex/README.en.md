@@ -8,10 +8,14 @@ This crate connects the Rust Runtime to a native Codex app-server over newline-d
 
 The adapter initializes a process and reuses it for history listing and reading, thread creation, resumption, release, turn submission, and interruption. Reading history does not call `thread/resume`. Creating and resuming a thread requests a read-only sandbox with on-request approval. The Runtime checks the thread's workspace and controls write ownership.
 
+Ordinary protocol frames are limited to 8 MiB. The reader checks the envelope of a larger reply up to 32 MiB without projecting its history. If its ID identifies a pending or recently abandoned `thread/read`, the read fails with a resource limit error and the process remains available to other sessions. Larger or ambiguous frames close the transport. Active requests retain their IDs, and recently abandoned history requests share the remaining slots of a 128-ID window. The Runtime observes transport closure after the child process cleanup.
+
 Both `thread/start` and `thread/resume` pass the per-thread setting `thread_unload_delay_secs = 0`. Once the Runtime releases an idle lease, Codex can unload the thread immediately. This setting applies to the omuvo-managed thread and lives in the request. The Runtime still checks native unload before resuming it.
 
 The adapter buffers early turn events within count and byte limits. A valid `turn/start` response associates matching events with the reserved turn. If terminal evidence has already arrived, the adapter delivers matching timeline updates with the terminal result. It rejects buffered approvals for other turns or for starts that fail, time out, or already finished. After an ambiguous reply, a late start notification in the original request window still requires the Runtime's ownership and native ID checks.
 
 The event receiver carries typed turn, timeline, release, and interaction events. Approvals and input requests use a distinct opaque handle for each request. Sending an interaction response confirms its frame was written to stdin. The separate `serverRequest/resolved` event confirms native resolution. Unsupported native requests receive an error. A transport failure after dispatch leaves the outcome unknown.
+
+When the 64-event channel fills, the adapter holds one bounded batch in order and pauses native reads while continuing to service outgoing frames. A consumer that makes no progress for the configured request timeout closes the transport.
 
 Resolution notifications identify a native request ID and thread. The adapter requires unique server request IDs within each connection because delayed resolutions would be ambiguous after reuse. It rejects a reused ID and closes the connection if two requests claim the same pending ID. The adapter tracks at most 4,096 IDs and rejects additional server requests on that connection when the limit is reached.

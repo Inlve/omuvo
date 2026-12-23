@@ -1,13 +1,14 @@
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 use omuvo_agent_core::{
-    InteractionHandle, InteractionResponse, NativeError, NativeHistory, NativeSession,
+    Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory, NativeSession,
     NativeSessionPage, Profile, StartOutcome,
 };
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{ErrorCode, ErrorReason, Id, WireError};
+use tokio::sync::mpsc;
 
 use crate::{public_error, reason};
 
@@ -15,13 +16,100 @@ pub(crate) const LEGACY_PROFILE: &str = "codex";
 
 pub(crate) struct Agent {
     pub profile: Profile,
+    slot: Mutex<Slot>,
+}
+
+struct Slot {
+    generation: u64,
+    backend: Option<Backend>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Binding {
+    pub generation: u64,
     pub backend: Backend,
 }
 
+pub(crate) enum Restart {
+    Codex(std::path::PathBuf),
+}
+
+impl Restart {
+    pub async fn open(&self) -> Result<(Backend, mpsc::Receiver<Event>), NativeError> {
+        match self {
+            Self::Codex(executable) => {
+                let (adapter, events) = CodexAdapter::spawn(executable).await?;
+                Ok((Backend::Codex(adapter), events))
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum Backend {
     Codex(CodexAdapter),
     Claude(ClaudeAdapter),
     Pi(PiAdapter),
+}
+
+impl Agent {
+    pub fn new(profile: Profile, backend: Backend) -> Self {
+        Self {
+            profile,
+            slot: Mutex::new(Slot {
+                generation: 1,
+                backend: Some(backend),
+            }),
+        }
+    }
+
+    pub fn health(&self) -> crate::ProfileHealth {
+        let slot = self
+            .slot
+            .lock()
+            .expect("profile slot mutex is not poisoned");
+        crate::ProfileHealth {
+            generation: slot.generation,
+            available: slot.backend.is_some(),
+        }
+    }
+
+    pub fn binding(&self) -> crate::state::Result<Binding> {
+        let slot = self
+            .slot
+            .lock()
+            .expect("profile slot mutex is not poisoned");
+        Ok(Binding {
+            generation: slot.generation,
+            backend: slot
+                .backend
+                .clone()
+                .ok_or_else(|| reason(ErrorReason::AgentUnavailable))?,
+        })
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
+        let health = self.health();
+        health.available && health.generation == generation
+    }
+
+    pub fn retire(&self, generation: u64) -> bool {
+        let mut slot = self
+            .slot
+            .lock()
+            .expect("profile slot mutex is not poisoned");
+        slot.generation == generation && slot.backend.take().is_some()
+    }
+
+    pub fn replace(&self, backend: Backend) -> u64 {
+        let mut slot = self
+            .slot
+            .lock()
+            .expect("profile slot mutex is not poisoned");
+        slot.generation += 1;
+        slot.backend = Some(backend);
+        slot.generation
+    }
 }
 
 pub(crate) enum Error {

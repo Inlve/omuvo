@@ -91,9 +91,18 @@ impl Runtime {
             let Some((profile, cursor)) = sources.pop_front() else {
                 break;
             };
-            let agent = self.require_action(Some(&profile), Action::ListHistory)?;
+            let Some(agent) = self.agent(profile.as_str()) else {
+                continue;
+            };
+            let binding = match agent.binding() {
+                Ok(binding) => binding,
+                Err(error) => {
+                    failure = Some(AgentError::Failed(error));
+                    continue;
+                }
+            };
             let budget = remaining.div_ceil(remaining_sources);
-            let result = match agent
+            let result = match binding
                 .backend
                 .list(archived, cursor.as_deref(), budget as u32)
                 .await
@@ -104,8 +113,12 @@ impl Runtime {
                     continue;
                 }
             };
-            fetched = true;
             let state = self.state();
+            if !agent.is_current(binding.generation) {
+                failure = Some(AgentError::Failed(reason(ErrorReason::AgentUnavailable)));
+                continue;
+            }
+            fetched = true;
             for native in result.sessions.iter().take(budget) {
                 let id = state
                     .store
@@ -167,7 +180,8 @@ impl Runtime {
                 .ok_or_else(|| reason(ErrorReason::SessionMissing))?
         };
         let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
-        let history = agent
+        let binding = agent.binding()?;
+        let history = binding
             .backend
             .read(&native)
             .await
@@ -186,6 +200,9 @@ impl Runtime {
             workspace,
         );
         let mut state = self.state();
+        if !agent.is_current(binding.generation) {
+            return Err(reason(ErrorReason::AgentUnavailable));
+        }
         if state.sessions.contains_key(id) {
             return Ok(());
         }
@@ -278,7 +295,12 @@ impl Runtime {
         }
     }
 
-    pub(crate) async fn native_event(&self, profile: &Id, event: Event) {
+    pub(crate) async fn native_event(
+        &self,
+        profile: &Id,
+        event: Event,
+        backend: Option<&crate::agents::Backend>,
+    ) {
         match event {
             Event::Started {
                 session_id,
@@ -352,12 +374,9 @@ impl Runtime {
                     .is_some_and(|session| {
                         self.open_interaction(&session, &turn, handle.clone(), projection)
                     })
-                    && let Some(agent) = self.agent(profile.as_str())
+                    && let Some(backend) = backend
                 {
-                    let _ = agent
-                        .backend
-                        .respond(&handle, InteractionResponse::Reject)
-                        .await;
+                    let _ = backend.respond(&handle, InteractionResponse::Reject).await;
                 }
             }
             Event::InteractionResolved {
@@ -584,6 +603,24 @@ impl Runtime {
     pub(crate) fn reap_leases(&self) {
         let releases = {
             let mut state = self.state();
+            let detached = state
+                .sessions
+                .iter()
+                .filter_map(|(id, session)| {
+                    (session.fresh
+                        && !session.loaded
+                        && !session.preparing
+                        && session.active.is_none()
+                        && session
+                            .last_write
+                            .is_some_and(|last| last.elapsed() >= LEASE_IDLE)
+                        && !state.has_subscriber(id))
+                    .then_some(id.clone())
+                })
+                .collect::<Vec<_>>();
+            for id in detached {
+                state.sessions.remove(&id);
+            }
             let mut idle: Vec<_> = state
                 .sessions
                 .iter()
@@ -630,7 +667,8 @@ impl Runtime {
                     session.lease_checks = 1;
                     Some((
                         id,
-                        session.snapshot.session.profile_id.clone(),
+                        self.agent(session.snapshot.session.profile_id.as_str())
+                            .and_then(|agent| agent.binding().ok()),
                         session.native.clone(),
                         release,
                         true,
@@ -646,7 +684,8 @@ impl Runtime {
                 session.lease_checks += 1;
                 Some((
                     id.clone(),
-                    session.snapshot.session.profile_id.clone(),
+                    self.agent(session.snapshot.session.profile_id.as_str())
+                        .and_then(|agent| agent.binding().ok()),
                     session.native.clone(),
                     release,
                     false,
@@ -654,14 +693,14 @@ impl Runtime {
             }));
             releases
         };
-        for (id, profile, native, release, unsubscribe) in releases {
+        for (id, binding, native, release, unsubscribe) in releases {
             let runtime = self.clone();
             tokio::spawn(async move {
-                let Some(agent) = runtime.agent(profile.as_str()) else {
+                let Some(binding) = binding else {
                     runtime.apply_release_outcome(&id, &release, false);
                     return;
                 };
-                let released = agent.backend.released(&native, unsubscribe).await;
+                let released = binding.backend.released(&native, unsubscribe).await;
                 runtime.apply_release_outcome(&id, &release, released);
             });
         }
@@ -767,7 +806,7 @@ fn append_item_delta(session: &mut Session, turn: &Id, id: Id, delta: &str) -> O
     })
 }
 
-fn finish_release(session: &mut Session) {
+pub(crate) fn finish_release(session: &mut Session) {
     session.loaded = false;
     session.lease_releasing = false;
     session.lease_release_id = None;

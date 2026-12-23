@@ -14,16 +14,12 @@ use std::{
 
 use omuvo_agent_core::{
     Action, Event, InteractionHandle, InteractionResponse, NativeError as Error, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnIdentity,
+    NativeSession, NativeSessionPage, Profile, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES,
+    SESSION_MAX_RESERVED, SESSION_MAX_TURNS_PER_PROCESS, StartOutcome, TurnIdentity, TurnTimeouts,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
-
-const MAX_ACTIVE: usize = 8;
-const MAX_PROCESSES: usize = 16;
-const MAX_PROCESS_TURNS: usize = 32;
-const MAX_RESERVED: usize = 128;
 
 pub fn default_profile() -> Profile {
     Profile {
@@ -48,6 +44,7 @@ struct Inner {
     executable: PathBuf,
     history: history::Directory,
     controls: Option<Arc<controls::Controls>>,
+    timeouts: TurnTimeouts,
     events: mpsc::Sender<Event>,
     sessions: Mutex<Sessions>,
 }
@@ -83,7 +80,14 @@ impl ClaudeAdapter {
             .or_else(|| env::home_dir().map(|home| home.join(".claude")))
             .filter(|path| path.is_absolute())
             .ok_or(Error::Unavailable)?;
-        Self::open_configured(executable, workspace, config, true).await
+        Self::open_configured(
+            executable,
+            workspace,
+            config,
+            true,
+            TurnTimeouts::from_environment()?,
+        )
+        .await
     }
 
     #[cfg(all(test, unix))]
@@ -92,7 +96,14 @@ impl ClaudeAdapter {
         workspace: &Path,
         config: PathBuf,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
-        Self::open_configured(executable, workspace, config, false).await
+        Self::open_configured(
+            executable,
+            workspace,
+            config,
+            false,
+            TurnTimeouts::default(),
+        )
+        .await
     }
 
     async fn open_configured(
@@ -100,6 +111,7 @@ impl ClaudeAdapter {
         workspace: &Path,
         config: PathBuf,
         use_host_controls: bool,
+        timeouts: TurnTimeouts,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
         let executable = if executable.components().count() > 1 {
             executable.canonicalize().map_err(|_| Error::Unavailable)?
@@ -119,6 +131,7 @@ impl ClaudeAdapter {
                 executable,
                 history: directory,
                 controls,
+                timeouts,
                 events,
                 sessions: Mutex::default(),
             })),
@@ -193,7 +206,7 @@ impl ClaudeAdapter {
     pub async fn create(&self, cwd: &Path) -> Result<Option<NativeSession>, Error> {
         let cwd = self.0.history.workspace_path(cwd)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.reserved.len() >= MAX_RESERVED {
+        if state.reserved.len() >= SESSION_MAX_RESERVED {
             return Err(Error::Busy);
         }
         let id = Uuid::new_v4();
@@ -244,7 +257,7 @@ impl ClaudeAdapter {
             .values()
             .filter(|process| process.active.is_some())
             .count()
-            >= MAX_ACTIVE
+            >= SESSION_MAX_ACTIVE
         {
             return Err(Error::Busy);
         }
@@ -265,7 +278,7 @@ impl ClaudeAdapter {
             return Err(Error::InvalidRequest);
         }
         if !state.processes.contains_key(&session) {
-            if state.processes.len() >= MAX_PROCESSES {
+            if state.processes.len() >= SESSION_MAX_PROCESSES {
                 return Err(Error::Busy);
             }
             let process = self.launch_process(session, cwd.clone(), resumed)?;
@@ -312,13 +325,14 @@ impl ClaudeAdapter {
         let max_turns = if self.0.controls.is_some() {
             1
         } else {
-            MAX_PROCESS_TURNS
+            SESSION_MAX_TURNS_PER_PROCESS
         };
         let (turns, mut queue) = mpsc::channel(1);
         let (shutdown, mut stopped) = oneshot::channel();
         let (closed, observed) = watch::channel(false);
         let events = self.0.events.clone();
         let adapter = Arc::downgrade(&self.0);
+        let timeouts = self.0.timeouts;
         tokio::spawn(async move {
             let mut final_turn = None;
             let mut graceful = true;
@@ -330,7 +344,7 @@ impl ClaudeAdapter {
                     break;
                 };
                 let id = turn.id;
-                let (status, confirmed) = connection.drive(session, turn, &events).await;
+                let (status, confirmed) = connection.drive(session, turn, &events, timeouts).await;
                 if status != TurnStatus::Completed || index + 1 == max_turns {
                     graceful = status == TurnStatus::Completed;
                     final_turn = Some((id, status, confirmed));

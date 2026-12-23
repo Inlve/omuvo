@@ -255,7 +255,7 @@ fn turn_status(turn: &Value) -> Option<TurnStatus> {
 impl From<Error> for NativeError {
     fn from(error: Error) -> Self {
         match error {
-            Error::Busy => Self::Capacity,
+            Error::Busy | Error::HistoryTooLarge => Self::Capacity,
             Error::InvalidRequest => Self::InvalidRequest,
             Error::NativeRejected { code: -32601 } => Self::Unsupported,
             Error::OutcomeUnknown => Self::OutcomeUnknown,

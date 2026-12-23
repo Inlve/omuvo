@@ -1,13 +1,15 @@
 use std::{collections::HashSet, path::Path, process::Stdio, sync::Arc, time::Duration};
 
-use omuvo_agent_core::{NativeItem, TurnIdentity};
+use omuvo_agent_core::{
+    NativeItem, SESSION_IDLE_TIMEOUT, TURN_DISPATCH_TIMEOUT, TurnIdentity, TurnTimeouts,
+};
 use omuvo_protocol::{TextStatus, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
 
@@ -21,8 +23,6 @@ use crate::{
 const MAX_HELP_BYTES: u64 = 256 * 1024;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 32 * 1024;
-const TURN_TIMEOUT: Duration = Duration::from_secs(300);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_API_MESSAGES: usize = 128;
 const OPTIONS: &[&str] = &[
@@ -207,7 +207,7 @@ impl Connection {
         shutdown: &mut oneshot::Receiver<()>,
         events: &mpsc::Sender<Event>,
     ) -> Option<Turn> {
-        let idle = tokio::time::sleep(IDLE_TIMEOUT);
+        let idle = tokio::time::sleep(SESSION_IDLE_TIMEOUT);
         tokio::pin!(idle);
         loop {
             tokio::select! {
@@ -230,34 +230,19 @@ impl Connection {
         session: Uuid,
         mut turn: Turn,
         events: &mpsc::Sender<Event>,
+        timeouts: TurnTimeouts,
     ) -> (TurnStatus, bool) {
         match turn.cancelled.try_recv() {
             Ok(()) => return (self.interrupt().await, false),
             Err(oneshot::error::TryRecvError::Closed) => return (TurnStatus::Unknown, false),
             Err(oneshot::error::TryRecvError::Empty) => {}
         }
-        let identity = turn_identity(turn.id);
-        let public = identity
-            .public_hint
-            .as_ref()
-            .expect("UUID turn has a public hint");
-        let mut projection = Projection {
-            session: session.to_string(),
-            user: Some(user_item(public, &turn.text)),
-            assistant: assistant_item(public, "", TextStatus::Streaming),
-            turn: identity,
-            sent_bytes: 0,
-            fallback: String::new(),
-            confirmed: false,
-            message: None,
-            follow_up: false,
-            follow_up_message: false,
-        };
+        let mut projection = Projection::new(session, turn.id, &turn.text);
         let mut controls = self.controls.take();
         let status = tokio::select! {
             biased;
-            result = timeout(TURN_TIMEOUT, self.exchange(&turn.text, &mut projection, events, controls.as_mut())) => {
-                result.ok().and_then(Result::ok).unwrap_or(TurnStatus::Unknown)
+            result = self.exchange(&turn.text, &mut projection, events, controls.as_mut(), timeouts) => {
+                result.unwrap_or(TurnStatus::Unknown)
             }
             stop = &mut turn.cancelled => {
                 if stop.is_ok() { self.interrupt().await } else { TurnStatus::Unknown }
@@ -276,7 +261,9 @@ impl Connection {
     }
 
     async fn interrupt(&mut self) -> TurnStatus {
-        if matches!(self.child.try_wait(), Ok(None)) && self.child.kill().await.is_ok() {
+        if matches!(self.child.try_wait(), Ok(None))
+            && matches!(timeout(EXIT_TIMEOUT, self.child.kill()).await, Ok(Ok(())))
+        {
             TurnStatus::Stopped
         } else {
             TurnStatus::Unknown
@@ -289,8 +276,11 @@ impl Connection {
         projection: &mut Projection,
         events: &mpsc::Sender<Event>,
         mut controls: Option<&mut TurnControls>,
+        timeouts: TurnTimeouts,
     ) -> Result<TurnStatus, Error> {
-        self.write(&json!({
+        let started = Instant::now();
+        let mut watchdog = timeouts.watchdog();
+        let input = json!({
             "type": "user",
             "session_id": projection.session,
             "uuid": projection.turn.native_id,
@@ -299,44 +289,76 @@ impl Connection {
                 "role": "user",
                 "content": [{"type": "text", "text": text}],
             },
-        }))
-        .await?;
+        });
+        timeout_at(
+            started + watchdog.deadline().min(TURN_DISPATCH_TIMEOUT),
+            self.write(&input),
+        )
+        .await
+        .map_err(|_| Error::OutcomeUnknown)??;
         let mut controlled_init = false;
         loop {
-            let frame = if let Some(control) = controls.as_deref_mut() {
-                tokio::select! {
-                    frame = self.next_frame() => frame?,
-                    answer = control.next_answer() => {
-                        self.write(&control.decide(answer)?).await?;
-                        continue;
+            let deadline = started + watchdog.deadline();
+            if Instant::now() >= deadline {
+                return Err(Error::OutcomeUnknown);
+            }
+            let incoming = timeout_at(deadline, async {
+                if let Some(control) = controls.as_deref_mut() {
+                    tokio::select! {
+                        frame = self.next_frame() => frame.map(Incoming::Frame),
+                        answer = control.next_answer() => control.decide(answer).map(Incoming::Decision),
                     }
+                } else {
+                    self.next_frame().await.map(Incoming::Frame)
                 }
-            } else {
-                self.next_frame().await?
+            })
+            .await
+            .map_err(|_| Error::OutcomeUnknown)??;
+            if Instant::now() >= deadline {
+                return Err(Error::OutcomeUnknown);
+            }
+            let frame = match incoming {
+                Incoming::Frame(frame) => frame,
+                Incoming::Decision(response) => {
+                    watchdog.update(started.elapsed(), true, false);
+                    timeout_at(started + watchdog.deadline(), self.write(&response))
+                        .await
+                        .map_err(|_| Error::OutcomeUnknown)??;
+                    continue;
+                }
             };
-            if let Some(control) = controls.as_deref_mut() {
-                if frame["type"] == "system" && frame["subtype"] == "init" {
-                    if controlled_init || !valid_controlled_init(&frame) {
+            let (status, progress) = timeout_at(deadline, async {
+                let mut progress = projection.recognizes_progress(&frame);
+                if let Some(control) = controls.as_deref_mut() {
+                    if frame["type"] == "system" && frame["subtype"] == "init" {
+                        if controlled_init || !valid_controlled_init(&frame) {
+                            return Err(Error::OutcomeUnknown);
+                        }
+                        controlled_init = true;
+                    }
+                    if frame["type"] == "control_request"
+                        && !(controlled_init && projection.confirmed)
+                    {
                         return Err(Error::OutcomeUnknown);
                     }
-                    controlled_init = true;
+                    if let Some(response) = control
+                        .apply(&frame, &projection.session, &projection.turn, events)
+                        .await?
+                    {
+                        self.write(&response).await?;
+                    }
+                    if control.take_follow_up() {
+                        projection.message = None;
+                        projection.follow_up = true;
+                        progress = true;
+                    }
                 }
-                if frame["type"] == "control_request" && !(controlled_init && projection.confirmed)
-                {
-                    return Err(Error::OutcomeUnknown);
-                }
-                if let Some(response) = control
-                    .apply(&frame, &projection.session, &projection.turn, events)
-                    .await?
-                {
-                    self.write(&response).await?;
-                }
-                if control.take_follow_up() {
-                    projection.message = None;
-                    projection.follow_up = true;
-                }
-            }
-            if let Some(status) = projection.apply(&frame, &mut self.messages, events).await? {
+                let status = projection.apply(&frame, &mut self.messages, events).await?;
+                Ok((status, progress))
+            })
+            .await
+            .map_err(|_| Error::OutcomeUnknown)??;
+            if let Some(status) = status {
                 return if controls
                     .as_ref()
                     .is_some_and(|control| control.has_pending())
@@ -346,6 +368,13 @@ impl Connection {
                     Ok(status)
                 };
             }
+            watchdog.update(
+                started.elapsed(),
+                progress,
+                controls
+                    .as_ref()
+                    .is_some_and(|control| control.awaiting_decision()),
+            );
         }
     }
 
@@ -388,8 +417,14 @@ impl Connection {
         if graceful && matches!(timeout(EXIT_TIMEOUT, self.child.wait()).await, Ok(Ok(_))) {
             return true;
         }
-        self.child.kill().await.is_ok() || matches!(self.child.try_wait(), Ok(Some(_)))
+        matches!(timeout(EXIT_TIMEOUT, self.child.kill()).await, Ok(Ok(())))
+            || matches!(self.child.try_wait(), Ok(Some(_)))
     }
+}
+
+enum Incoming {
+    Frame(Value),
+    Decision(Value),
 }
 
 fn valid_controlled_init(frame: &Value) -> bool {
@@ -417,6 +452,64 @@ struct Projection {
 }
 
 impl Projection {
+    fn new(session: Uuid, turn: Uuid, text: &str) -> Self {
+        let identity = turn_identity(turn);
+        let public = identity
+            .public_hint
+            .as_ref()
+            .expect("UUID turn has a public hint");
+        Self {
+            session: session.to_string(),
+            user: Some(user_item(public, text)),
+            assistant: assistant_item(public, "", TextStatus::Streaming),
+            turn: identity,
+            sent_bytes: 0,
+            fallback: String::new(),
+            confirmed: false,
+            message: None,
+            follow_up: false,
+            follow_up_message: false,
+        }
+    }
+
+    fn recognizes_progress(&self, frame: &Value) -> bool {
+        if frame["session_id"].as_str() != Some(&self.session)
+            || !frame["parent_tool_use_id"].is_null()
+        {
+            return false;
+        }
+        let event = &frame["event"];
+        let message = frame["api_message_id"].as_str();
+        match frame["type"].as_str() {
+            Some("user") => !self.confirmed && frame["uuid"].as_str() == Some(&self.turn.native_id),
+            Some("stream_event") if event["type"] == "message_start" => {
+                message.is_some_and(|id| {
+                    !id.is_empty() && id.len() <= 1024 && Some(id) != self.message.as_deref()
+                }) && (self.matches_input(frame)
+                    || (self.follow_up && frame["user_message_uuid"].is_null()))
+            }
+            Some("stream_event") if event["type"] == "content_block_delta" => {
+                if message.is_none() || message != self.message.as_deref() {
+                    return false;
+                }
+                let delta = &event["delta"];
+                match delta["type"].as_str() {
+                    Some("text_delta") => delta["text"]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty()),
+                    Some("thinking_delta") => delta["thinking"]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty()),
+                    Some("input_json_delta") => delta["partial_json"]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty()),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     async fn apply(
         &mut self,
         frame: &Value,
@@ -566,5 +659,41 @@ impl Projection {
             self.sent_bytes += text.len();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod supervision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_bound_native_progress_extends_the_turn_after_the_text_limit() {
+        let session = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let mut projection = Projection::new(session, turn, "hello");
+        let mut messages = HashSet::new();
+        let (events, _receiver) = mpsc::channel(1);
+        let start = json!({
+            "type": "stream_event", "session_id": session.to_string(), "user_message_uuid": turn.to_string(),
+            "api_message_id": "current", "event": {"type": "message_start"}
+        });
+        assert!(projection.recognizes_progress(&start));
+        projection
+            .apply(&start, &mut messages, &events)
+            .await
+            .unwrap();
+        assert!(!projection.recognizes_progress(&start));
+        projection.sent_bytes = MAX_STREAM_BYTES;
+
+        let mut delta = json!({
+            "type": "stream_event", "session_id": session.to_string(), "api_message_id": "current",
+            "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "private"}}
+        });
+        assert!(projection.recognizes_progress(&delta));
+        delta["api_message_id"] = json!("old");
+        assert!(!projection.recognizes_progress(&delta));
+        delta["api_message_id"] = json!("current");
+        delta["event"]["delta"]["thinking"] = json!("");
+        assert!(!projection.recognizes_progress(&delta));
     }
 }

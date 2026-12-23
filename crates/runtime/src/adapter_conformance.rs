@@ -57,7 +57,7 @@ impl Peer {
             "Protocol.hello",
             json!({
                 "supportedVersions": ["1"],
-                "requestedCapabilities": ["Agent.profiles", "Session.create", "Session.subscribe", "Turn.start", "Turn.stop", "Operation.get"]
+                "requestedCapabilities": ["Agent.profiles", "Session.list", "Session.create", "Session.subscribe", "Turn.start", "Turn.stop", "Operation.get"]
             }),
             None,
         )
@@ -284,6 +284,8 @@ impl AgentFixture<'_> {
         let history = runtime
             .agent(self.profile)
             .unwrap()
+            .binding()
+            .unwrap()
             .backend
             .read(&native)
             .await;
@@ -361,7 +363,8 @@ async fn check_pi_stop_recovery(executable: &Path, directory: &Path) {
     peer.succeeded(&stop).await;
 
     let native = runtime.state().sessions[&session].native.clone();
-    let Ok(history) = runtime.agent("pi").unwrap().backend.read(&native).await else {
+    let binding = runtime.agent("pi").unwrap().binding().unwrap();
+    let Ok(history) = binding.backend.read(&native).await else {
         panic!("could not read Pi history after stop");
     };
     let native_turn = history.turns.last().unwrap();
@@ -491,6 +494,163 @@ async fn run_isolated() {
     }
     check_empty_session_reclamation(&runtime).await;
     check_pi_stop_recovery(&pi, directory).await;
+    check_codex_supervision(&claude, directory).await;
+}
+
+async fn check_codex_supervision(claude: &Path, directory: &Path) {
+    let codex = executable(
+        directory,
+        "codex-supervised",
+        include_str!("../tests/fixtures/supervision-codex.mjs"),
+    );
+    let runtime = Runtime::open_agents(
+        Some(&codex),
+        Some(claude),
+        &directory.join("project"),
+        &directory.join("supervision-state"),
+    )
+    .await
+    .unwrap();
+    let profile = Id::new("codex").unwrap();
+    let initial = runtime.profile_health(&profile).unwrap();
+    let mut peer = Peer::connect(&runtime).await;
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let operation = new_id();
+        peer.call(
+            "Session.create",
+            json!({ "profileId": profile }),
+            Some(&operation),
+        )
+        .await;
+        sessions.push(peer.succeeded(&operation).await.details.unwrap().session_id);
+    }
+    let idle = &sessions[0];
+    let interrupted = &sessions[1];
+    let native = runtime.state().sessions[idle].native.clone();
+    let known = start(&runtime, &mut peer, idle, "persist before disconnect").await;
+    expect_completed(&runtime, idle, &known).await;
+    let original = peer.subscribe(json!({ "sessionId": idle })).await;
+    let interrupt = new_id();
+    let interrupted_revision = runtime.state().sessions[interrupted]
+        .snapshot
+        .revision
+        .clone();
+    let params = json!({
+        "sessionId": interrupted,
+        "expectedRevision": interrupted_revision,
+        "text": "disconnect after dispatch"
+    });
+    peer.call("Turn.start", params.clone(), Some(&interrupt))
+        .await;
+    until(|| !runtime.profile_health(&profile).unwrap().available).await;
+    {
+        let state = runtime.state();
+        assert!(!state.sessions[idle].loaded);
+        assert!(state.store.active_turn(interrupted).unwrap().is_some());
+        assert_eq!(
+            state.sessions[interrupted]
+                .snapshot
+                .turn
+                .as_ref()
+                .unwrap()
+                .status,
+            TurnStatus::Unknown
+        );
+    }
+
+    let (connection, events) = runtime.connect("conformance", Access::Control).unwrap();
+    let mut second = Peer { connection, events };
+    let ResponseResult::Hello(hello) = second
+        .call(
+            "Protocol.hello",
+            json!({
+                "supportedVersions": ["1"],
+                "requestedCapabilities": ["Agent.profiles", "Operation.get", "Session.create"]
+            }),
+            None,
+        )
+        .await
+    else {
+        panic!("expected profile discovery");
+    };
+    let discovered = hello.profiles.unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].profile_id.as_str(), "claude");
+    let Response::Error(unavailable) = second
+        .request("Session.create", json!({}), Some(&new_id()))
+        .await
+    else {
+        panic!("default create must remain bound to Codex");
+    };
+    assert_eq!(
+        unavailable.error.details.unwrap().reason,
+        ErrorReason::AgentUnavailable
+    );
+
+    let create = new_id();
+    peer.call(
+        "Session.create",
+        json!({ "profileId": "claude" }),
+        Some(&create),
+    )
+    .await;
+    let healthy = peer.succeeded(&create).await.details.unwrap().session_id;
+    let turn = start(&runtime, &mut peer, &healthy, "conformance answer").await;
+    expect_completed(&runtime, &healthy, &turn).await;
+    let ResponseResult::SessionList(page) = peer.call("Session.list", json!({}), None).await else {
+        panic!("expected session discovery from the healthy profile");
+    };
+    assert!(
+        page.sessions
+            .iter()
+            .any(|summary| summary.session_id == healthy)
+    );
+
+    fs::write(directory.join("codex-supervision-recover"), "").unwrap();
+    until(|| {
+        runtime
+            .profile_health(&profile)
+            .is_some_and(|health| health.available && health.generation > initial.generation)
+    })
+    .await;
+    let reattached = peer
+        .subscribe(json!({ "sessionId": idle, "cursor": original.cursor }))
+        .await;
+    assert!(matches!(reattached.view, SubscriptionView::Resume {}));
+    let next = start(&runtime, &mut peer, idle, "resume after disconnect").await;
+    expect_completed(&runtime, idle, &next).await;
+    assert_ne!(next, known);
+    assert_eq!(runtime.state().sessions[idle].native, native);
+
+    let ResponseResult::Receipt(retry) = peer.call("Turn.start", params, Some(&interrupt)).await
+    else {
+        panic!("expected the original receipt");
+    };
+    assert_eq!(retry.status, OperationStatus::OutcomeUnknown);
+    let revision = runtime.state().sessions[interrupted]
+        .snapshot
+        .revision
+        .clone();
+    let Response::Error(blocked) = peer.request(
+        "Turn.start",
+        json!({ "sessionId": interrupted, "expectedRevision": revision, "text": "must not send" }),
+        Some(&new_id()),
+    ).await else {
+        panic!("a disconnected write without terminal evidence must stay blocked");
+    };
+    assert_eq!(
+        blocked.error.details.unwrap().reason,
+        ErrorReason::SessionBusy
+    );
+    assert_eq!(
+        fs::read_to_string(directory.join("codex-supervision-writes")).unwrap(),
+        "persist before disconnect\ndisconnect after dispatch\nresume after disconnect\n"
+    );
+    let journal = fs::read_to_string(directory.join("codex-supervision-processes")).unwrap();
+    let pids = journal.lines().collect::<Vec<_>>();
+    assert_eq!(pids.len(), 2);
+    assert_ne!(pids[0], pids[1]);
 }
 
 async fn check_empty_session_reclamation(runtime: &Runtime) {
@@ -550,7 +710,7 @@ async fn check_empty_session_reclamation(runtime: &Runtime) {
     })
     .await;
     assert!(matches!(
-        runtime.agent("claude").unwrap().backend.read(&native).await,
+        runtime.agent("claude").unwrap().binding().unwrap().backend.read(&native).await,
         Err(crate::agents::Error::Failed(error))
         if error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::SessionMissing)
     ));

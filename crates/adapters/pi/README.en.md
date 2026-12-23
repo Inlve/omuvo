@@ -10,6 +10,8 @@ Before reuse the adapter checks the session ID, file path, streaming, compaction
 
 The Runtime keeps up to eight idle leases, releases the least recently used first and schedules release after 60 seconds of inactivity. The Pi adapter allows up to eight active turns and sixteen children. It retires a child after 32 turns or five minutes of inactivity as a fallback. Release waits for the child to exit. The next prompt resumes the same native file.
 
+The adapter bounds preflight checks and waits up to ten seconds for the prompt RPC acknowledgment. Accepted native progress refreshes a five-minute silence watchdog. Set `OMUVO_TURN_TOTAL_TIMEOUT_SECS` in the Runtime environment to cap total time from prompt dispatch. An unset value or `0` disables the total cap. An abort keeps its own five-second deadline even while progress arrives. A timeout after dispatch retires the child and leaves the outcome unknown.
+
 History includes native version 3 UUID sessions in the default Pi history location or an absolute `PI_CODING_AGENT_SESSION_DIR`. The view is bounded and follows the active parent chain. It exposes user and assistant text. The Runtime restricts paths to its workspace scope, validates exact session files before resuming and rejects symbolic transcripts. Resume obtains the last entry ID from a bounded file tail and requests only entries after that ID. An incomplete tail prevents dispatch. Simultaneous writes by an independent Pi instance are outside the Runtime lease.
 
 If Pi confirms a stop and leaves only a user entry, the Runtime stores the stopped outcome against the verified turn binding. After restart, the session recovers that outcome and can accept new turns. A terminal status in native history takes precedence when available.
