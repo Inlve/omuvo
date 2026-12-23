@@ -1,12 +1,14 @@
 use std::{
     cell::Cell,
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     path::Path,
 };
 
 use chrono::{SecondsFormat, Utc};
 use omuvo_protocol::{
-    Id, OperationDetails, OperationReceipt, OperationStatus, TurnStatus, UtcTimestamp,
+    Id, MAX_WORKBENCH_STATE_BYTES, OperationDetails, OperationReceipt, OperationStatus, TurnStatus,
+    UtcTimestamp, WorkbenchResult, WorkbenchState,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -16,6 +18,7 @@ use crate::{StartupError, new_id};
 
 const QUERY_SECONDS: i64 = 24 * 60 * 60;
 const MAX_OPERATION_IDS: u32 = 65_536;
+const INITIAL_WORKBENCH_REVISION: &str = "0";
 
 pub(crate) struct Store {
     db: Connection,
@@ -63,6 +66,13 @@ impl Store {
              CREATE TABLE IF NOT EXISTS turns (session TEXT NOT NULL, native TEXT NOT NULL, public TEXT NOT NULL,
                 PRIMARY KEY (session, native));
              CREATE TABLE IF NOT EXISTS workspaces (session TEXT PRIMARY KEY, identity TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS workbench_states (
+                principal TEXT NOT NULL, workspace TEXT NOT NULL, revision TEXT NOT NULL,
+                state TEXT, PRIMARY KEY (principal, workspace)
+             );
+             CREATE TABLE IF NOT EXISTS workbench_withdrawn_sessions (
+                workspace TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (workspace, session)
+             );
              CREATE TABLE IF NOT EXISTS operations (
                 principal TEXT NOT NULL, id TEXT NOT NULL, intent BLOB NOT NULL,
                 deadline INTEGER NOT NULL, receipt TEXT, PRIMARY KEY (principal, id)
@@ -116,13 +126,20 @@ impl Store {
             "INSERT OR IGNORE INTO sessions (id, profile, native) VALUES (?1, ?2, ?3)",
             params![id.as_str(), profile.as_str(), native],
         )?;
+        self.known_session(profile, native)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    pub fn known_session(&self, profile: &Id, native: &str) -> rusqlite::Result<Option<Id>> {
         self.db
             .query_row(
                 "SELECT id FROM sessions WHERE profile=?1 AND native=?2",
                 params![profile.as_str(), native],
                 |row| row.get::<_, String>(0),
             )
-            .and_then(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .optional()?
+            .map(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()
     }
 
     pub fn native(&self, session: &Id) -> rusqlite::Result<Option<(Id, String)>> {
@@ -190,6 +207,124 @@ impl Store {
             |row| row.get::<_, String>(0),
         )?;
         Ok(bound == identity)
+    }
+
+    pub fn read_workbench(
+        &self,
+        principal: &str,
+        workspace: &str,
+    ) -> rusqlite::Result<WorkbenchResult> {
+        let current = self
+            .db
+            .query_row(
+                "SELECT revision, state FROM workbench_states WHERE principal=?1 AND workspace=?2",
+                params![principal, workspace],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        let Some((revision, payload)) = current else {
+            return Ok(WorkbenchResult {
+                revision: Id::new(INITIAL_WORKBENCH_REVISION).expect("static revision ID"),
+                state: None,
+            });
+        };
+        let revision = Id::new(revision).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let state = payload.as_deref().map(decode_workbench_state).transpose()?;
+        Ok(WorkbenchResult { revision, state })
+    }
+
+    pub fn withdraw_workbench_session(
+        &self,
+        workspace: &str,
+        session: &Id,
+    ) -> rusqlite::Result<bool> {
+        let transaction = self.db.unchecked_transaction()?;
+        let candidate =
+            serde_json::to_string(session).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let mut query = transaction.prepare(
+            "SELECT principal, state FROM workbench_states
+             WHERE workspace=?1 AND instr(state, ?2)>0",
+        )?;
+        let rows = query.query_map(params![workspace, candidate], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut changed = Vec::new();
+        for row in rows {
+            let (principal, payload) = row?;
+            let mut state = decode_workbench_state(&payload)?;
+            if remove_session_references(&mut state, session) {
+                let payload =
+                    serde_json::to_string(&state).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                changed.push((principal, payload));
+            }
+        }
+        drop(query);
+        let pruned = !changed.is_empty();
+        if pruned {
+            transaction.execute(
+                "INSERT INTO workbench_withdrawn_sessions VALUES (?1, ?2)",
+                params![workspace, session.as_str()],
+            )?;
+        }
+        for (principal, payload) in changed {
+            transaction.execute(
+                "UPDATE workbench_states SET revision=?1, state=?2 WHERE principal=?3 AND workspace=?4",
+                params![new_id().as_str(), payload, principal, workspace],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(pruned)
+    }
+
+    pub fn restore_workbench_session(&self, workspace: &str, session: &Id) -> rusqlite::Result<()> {
+        self.db.execute(
+            "DELETE FROM workbench_withdrawn_sessions WHERE workspace=?1 AND session=?2",
+            params![workspace, session.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn workbench_withdrawn_sessions(&self, workspace: &str) -> rusqlite::Result<HashSet<Id>> {
+        let mut query = self
+            .db
+            .prepare("SELECT session FROM workbench_withdrawn_sessions WHERE workspace=?1")?;
+        query
+            .query_map([workspace], |row| row.get::<_, String>(0))?
+            .map(|session| Id::new(session?).map_err(|_| rusqlite::Error::InvalidQuery))
+            .collect()
+    }
+
+    pub fn save_workbench(
+        &self,
+        principal: &str,
+        workspace: &str,
+        expected: &Id,
+        state: Option<WorkbenchState>,
+    ) -> rusqlite::Result<Option<WorkbenchResult>> {
+        let payload = state
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let revision = new_id();
+        let updated = self.db.execute(
+            "INSERT INTO workbench_states (principal, workspace, revision, state)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE ?5=?6 OR EXISTS (
+                SELECT 1 FROM workbench_states WHERE principal=?1 AND workspace=?2 AND revision=?5
+             )
+             ON CONFLICT (principal, workspace) DO UPDATE
+             SET revision=excluded.revision, state=excluded.state WHERE revision=?5",
+            params![
+                principal,
+                workspace,
+                revision.as_str(),
+                payload,
+                expected.as_str(),
+                INITIAL_WORKBENCH_REVISION
+            ],
+        )?;
+        Ok((updated == 1).then_some(WorkbenchResult { revision, state }))
     }
 
     pub fn release_turn(&self, session: &Id) -> rusqlite::Result<()> {
@@ -380,6 +515,41 @@ impl Store {
         }
         transaction.commit()
     }
+}
+
+fn decode_workbench_state(payload: &str) -> rusqlite::Result<WorkbenchState> {
+    if payload.len() > MAX_WORKBENCH_STATE_BYTES {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let state: WorkbenchState =
+        serde_json::from_str(payload).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    state
+        .valid_shape()
+        .then_some(state)
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
+fn remove_session_references(state: &mut WorkbenchState, session: &Id) -> bool {
+    let mut removed = false;
+    state.assignments.retain(|entry| {
+        removed |= entry.session_id == *session;
+        entry.session_id != *session
+    });
+    state.positions.retain(|entry| {
+        removed |= entry.session_id == *session;
+        entry.session_id != *session
+    });
+    if state.last_session_id.as_ref() == Some(session) {
+        state.last_session_id = None;
+        removed = true;
+    }
+    if let Some(drafts) = &mut state.drafts {
+        drafts.retain(|entry| {
+            removed |= entry.session_id == *session;
+            entry.session_id != *session
+        });
+    }
+    removed
 }
 
 fn migrate_sessions(db: &Connection) -> rusqlite::Result<()> {

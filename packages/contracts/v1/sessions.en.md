@@ -64,6 +64,14 @@ The nonblank prompt is limited to 8,192 UTF-8 bytes. The `pngBase64` string is s
 
 The Runtime sends the image to the configured native Agent only for the chosen turn. Its timeline, operation receipt and logs omit the image body. The client discloses before sending that the native Agent may retain the image and its configured provider may receive it.
 
+### Workbench continuity
+
+`Workbench.read` with `{}` returns `{revision, state?}`. `Workbench.save` with `{expectedRevision, state?}` replaces the saved state only if the revision matches and returns the same result shape. Omit `state` to clear. Successful changes receive a fresh revision even after a clear. A mismatch returns `conflict` with `stale_revision`. These methods are optional, negotiated separately and limited to the authorized control context for the current Runtime workspace and principal. Neither request carries an `operationId`. After an uncertain save, read and compare the authoritative state before deciding what to do. Do not retry a stale replacement automatically.
+
+The state contains workspace and project names, assignment references, layout options, reading positions, an optional last-session ID, and optional explicitly saved text drafts. Logical organization does not grant file access. The Runtime verifies current session visibility for references. The state contains no raw file paths, message history, images, memory notes, pending actions, queued messages, or credentials. Saving preferences is opt-in. Clients ask separately before saving drafts and disclose that saved drafts are local plaintext. Clearing removes saved state from the logical view.
+
+The compact UTF-8 state object is at most 32 KiB. It may hold up to 32 workspaces, 128 projects total, 256 assignments, 64 reading positions and 16 drafts. Names and saved IDs are nonblank, at most 128 UTF-8 bytes and control-free. Workspace and project IDs are unique within their respective lists. Assignments, positions and drafts each allow one entry per session. An assignment refers to an existing workspace and any project belongs to that workspace. Each draft is bound to a session and uses a nonblank prompt of at most 8,192 bytes. Positions use a signed offset of at most 1,000,000 pixels in either direction. Sidebar width is 210–400 px and reading width is 540–960 px. Sidebar position is `left` or `right`, sort order is `recent` or `title`, and send shortcut is `enter` or `modifier-enter`.
+
 ### Domain errors
 
 The common category appears in `error.code`. The domain reason appears in `error.details.reason`. Return these reason codes only if the caller is authorized to learn the target state. Report uncertain side effects through the operation receipt.

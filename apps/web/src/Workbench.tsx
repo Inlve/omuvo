@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
 import {
   FolderOpen,
   GitPullRequest,
@@ -11,14 +19,7 @@ import {
 import { workbenchLabels as labels } from './workbenchLabels';
 import type { SendShortcut } from './composerDraft';
 
-const defaultLayout = {
-  sidebarWidth: 292,
-  readingWidth: 776,
-  sidebarPosition: 'left' as 'left' | 'right',
-  showReviews: true,
-  showLibrary: true,
-  showQuota: true,
-};
+import { defaultLayout, type Layout } from './workbenchPreferences';
 
 const widthRange = { min: 210, max: 400 };
 const readingRange = { min: 540, max: 960 };
@@ -57,6 +58,9 @@ export function Workbench({
   onRetry,
   sendShortcut,
   setSendShortcut,
+  layout,
+  setLayout,
+  continuitySettings,
 }: {
   agentName: string;
   open: boolean;
@@ -71,9 +75,12 @@ export function Workbench({
   onRetry?: () => void;
   sendShortcut: SendShortcut;
   setSendShortcut: (shortcut: SendShortcut) => void;
+  layout: Layout;
+  setLayout: Dispatch<SetStateAction<Layout>>;
+  continuitySettings: ReactNode;
 }) {
-  const [layout, setLayout] = useState(defaultLayout);
-  const [activity, setActivity] = useState<Activity>('conversation');
+  const [selectedActivity, setActivity] = useState<Activity>('conversation');
+  const activity = layout.showReviews ? selectedActivity : 'conversation';
   const settings = useRef<HTMLDialogElement>(null);
   const quota = useRef<HTMLDialogElement>(null);
   const drag = useRef<{ origin: number; width: number } | null>(null);
@@ -321,6 +328,7 @@ export function Workbench({
             {labels.reset}
           </button>
         </div>
+        {continuitySettings}
       </dialog>
       <dialog
         ref={quota}

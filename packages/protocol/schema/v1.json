@@ -150,7 +150,9 @@
         "Turn.start",
         "Turn.startImage",
         "Turn.stop",
-        "Interaction.respond"
+        "Interaction.respond",
+        "Workbench.read",
+        "Workbench.save"
       ],
       "type": "string"
     },
@@ -1271,6 +1273,56 @@
             "operationId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Workbench.read",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkbenchReadParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Workbench.save",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WorkbenchSaveParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1326,6 +1378,9 @@
         },
         {
           "$ref": "#/$defs/OperationReceipt"
+        },
+        {
+          "$ref": "#/$defs/WorkbenchResult"
         }
       ]
     },
@@ -1334,6 +1389,148 @@
       "maximum": 9007199254740991,
       "minimum": -9007199254740991,
       "type": "integer"
+    },
+    "SavedAssignment": {
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "workspaceId"
+      ],
+      "type": "object"
+    },
+    "SavedDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/Prompt"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SavedLayout": {
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "type": "string"
+        },
+        "readingWidth": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sendShortcut": {
+          "type": "string"
+        },
+        "showDates": {
+          "type": "boolean"
+        },
+        "showLibrary": {
+          "type": "boolean"
+        },
+        "showQuota": {
+          "type": "boolean"
+        },
+        "showReviews": {
+          "type": "boolean"
+        },
+        "showUnassigned": {
+          "type": "boolean"
+        },
+        "sidebarPosition": {
+          "type": "string"
+        },
+        "sidebarWidth": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      },
+      "required": [
+        "sidebarWidth",
+        "readingWidth",
+        "sidebarPosition",
+        "showReviews",
+        "showLibrary",
+        "showQuota",
+        "order",
+        "showUnassigned",
+        "showDates",
+        "sendShortcut"
+      ],
+      "type": "object"
+    },
+    "SavedPosition": {
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {
+          "$ref": "#/$defs/Id"
+        },
+        "offset": {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "itemId",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "SavedProject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "SavedWorkspace": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/SavedProject"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "projects"
+      ],
+      "type": "object"
     },
     "Sequence": {
       "pattern": "^(0|[1-9][0-9]{0,19})$",
@@ -2108,6 +2305,82 @@
       },
       "required": [
         "code"
+      ],
+      "type": "object"
+    },
+    "WorkbenchReadParams": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "WorkbenchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/Id"
+        },
+        "state": {
+          "$ref": "#/$defs/WorkbenchState"
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "type": "object"
+    },
+    "WorkbenchSaveParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "state": {
+          "$ref": "#/$defs/WorkbenchState"
+        }
+      },
+      "required": [
+        "expectedRevision"
+      ],
+      "type": "object"
+    },
+    "WorkbenchState": {
+      "additionalProperties": false,
+      "properties": {
+        "assignments": {
+          "items": {
+            "$ref": "#/$defs/SavedAssignment"
+          },
+          "type": "array"
+        },
+        "drafts": {
+          "items": {
+            "$ref": "#/$defs/SavedDraft"
+          },
+          "type": "array"
+        },
+        "lastSessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "layout": {
+          "$ref": "#/$defs/SavedLayout"
+        },
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/SavedPosition"
+          },
+          "type": "array"
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/SavedWorkspace"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workspaces",
+        "assignments",
+        "layout",
+        "positions"
       ],
       "type": "object"
     }

@@ -1,4 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { WorkbenchState } from '@omuvo/protocol/v1';
+
+type SavedOrganization = Pick<WorkbenchState, 'workspaces' | 'assignments'>;
 
 export interface Destination {
   workspaceId: string;
@@ -169,6 +172,29 @@ export function useOrganization(currentId: string | null) {
   return {
     workspaces: state.workspaces,
     assignments: state.assignments,
+    saved: {
+      workspaces: state.workspaces.map(({ id, name, projects }) => ({
+        id,
+        name,
+        projects: projects.map(({ id, name }) => ({ id, name })),
+      })),
+      assignments: Object.entries(state.assignments).flatMap(([sessionId, destination]) =>
+        destination ? [{ sessionId, ...destination }] : [],
+      ),
+    },
+    restore: ({ workspaces, assignments }: SavedOrganization) => {
+      setState((previous) => ({
+        ...previous,
+        workspaces: workspaces.map(({ id, name, projects }) => ({
+          id,
+          name,
+          projects: projects.map((project) => ({ ...project, directory: 'local' })),
+        })),
+        assignments: Object.fromEntries(
+          assignments.map(({ sessionId, ...destination }) => [sessionId, destination]),
+        ),
+      }));
+    },
     workspaceName: workspace?.name ?? '',
     projectName: project?.name ?? '',
     path: [workspace?.name, project?.name].filter(Boolean).join(' / '),

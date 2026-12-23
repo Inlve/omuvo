@@ -20,6 +20,7 @@ import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1'
 import { CodeBlockActions, MessageCopyAction } from './CodeBlockActions';
 import { ConversationFind } from './ConversationFind';
 import { workbenchLabels as labels } from './workbenchLabels';
+import type { ReadingPositions } from './workbenchPreferences';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
@@ -227,9 +228,6 @@ const TimelineItem = memo(function TimelineItem({
   );
 });
 
-type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
-export type ReadingPositions = Map<string, ReadingPosition>;
-
 type HistoryStatus = {
   earlier: Earlier;
   mayLoad: boolean;
@@ -256,6 +254,7 @@ function whenVisible(node: HTMLDivElement) {
 export function Conversation({
   sessionId,
   readingPositions,
+  onReadingPosition,
   onReadLatest,
   agentName,
   items,
@@ -270,6 +269,7 @@ export function Conversation({
 }: {
   sessionId: string;
   readingPositions: ReadingPositions;
+  onReadingPosition: (sessionId: string, itemId?: string, offset?: number) => void;
   onReadLatest: () => void;
   agentName: string;
   items: TimelineEntry[];
@@ -285,6 +285,7 @@ export function Conversation({
   const viewport = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
+  const pendingAnchor = useRef(readingPositions.get(sessionId)?.itemId);
   const [readingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
   const [resultId, setResultId] = useState<string>();
   const locateItem = useRef<string | null>(null);
@@ -311,6 +312,7 @@ export function Conversation({
   );
 
   function remember(node: HTMLDivElement, follow: boolean) {
+    pendingAnchor.current = undefined;
     const top = node.getBoundingClientRect().top;
     const first = follow
       ? undefined
@@ -324,6 +326,7 @@ export function Conversation({
     };
     readingPositions.delete(sessionId);
     readingPositions.set(sessionId, position);
+    onReadingPosition(sessionId, position.itemId, position.offset);
     if (readingStatus?.follow !== follow || readingStatus?.latest !== lastRead) {
       setReadingStatus(position);
     }
@@ -368,6 +371,20 @@ export function Conversation({
       : 0;
     if (node.scrollTop !== before) restoredScrollTop.current = node.scrollTop;
   });
+
+  const loadForAnchor = useEffectEvent(() => {
+    const anchor = pendingAnchor.current;
+    if (!anchor) return;
+    if (items.some(({ itemId }) => itemId === anchor)) {
+      pendingAnchor.current = undefined;
+    } else if (history.mayLoad && !history.loading && !history.failed) {
+      void history.loadEarlier();
+    }
+  });
+
+  useEffect(() => {
+    loadForAnchor();
+  }, [history.mayLoad, history.loading, history.failed, items]);
 
   useLayoutEffect(() => {
     restore();

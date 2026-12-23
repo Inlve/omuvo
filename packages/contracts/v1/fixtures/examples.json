@@ -1,5 +1,30 @@
 [
   {
+    "name": "workbench-read-request",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.read\",\"params\":{}}"
+  },
+  {
+    "name": "workbench-reads-disabled-state",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"workbench\",\"result\":{\"revision\":\"rev-1\"}}"
+  },
+  {
+    "name": "workbench-save-state",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}"
+  },
+  {
+    "name": "workbench-save-clears-state",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\"}}"
+  },
+  {
+    "name": "workbench-state-response",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"workbench\",\"result\":{\"revision\":\"rev-2\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}"
+  },
+  {
     "name": "agent-inspection-request",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"inspect\",\"method\":\"Agent.inspect\",\"params\":{\"profileId\":\"profile\"}}"

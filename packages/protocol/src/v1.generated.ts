@@ -11,6 +11,14 @@ export const MAX_AGENT_MODELS = 32;
 export const MAX_AGENT_EFFORTS = 8;
 export const MAX_AGENT_COMMANDS = 32;
 export const MAX_AGENT_OPTION_BYTES = 128;
+export const MAX_SAVED_ASSIGNMENTS = 256;
+export const MAX_SAVED_DRAFTS = 16;
+export const MAX_SAVED_LABEL_BYTES = 128;
+export const MAX_SAVED_OFFSET = 1000000;
+export const MAX_SAVED_POSITIONS = 64;
+export const MAX_SAVED_PROJECTS = 128;
+export const MAX_SAVED_WORKSPACES = 32;
+export const MAX_WORKBENCH_STATE_BYTES = 32768;
 export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
 export const SESSION_ACTIVITY_CAPABILITY = 'Session.activity';
 
@@ -52,7 +60,7 @@ export type Answer = {
 
 export type ApprovalDecision = "acceptOnce" | "decline" | "cancel";
 
-export type Capability = "Agent.inspect" | "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.startImage" | "Turn.stop" | "Interaction.respond";
+export type Capability = "Agent.inspect" | "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.startImage" | "Turn.stop" | "Interaction.respond" | "Workbench.read" | "Workbench.save";
 
 export type CatalogStatus = "available" | "unsupported" | "unavailable" | "partial";
 
@@ -310,6 +318,16 @@ export type Request = {
   operationId: Id;
   params: InteractionRespondParams;
   requestId: Id;
+} | {
+  kind: RequestKind;
+  method: "Workbench.read";
+  params: WorkbenchReadParams;
+  requestId: Id;
+} | {
+  kind: RequestKind;
+  method: "Workbench.save";
+  params: WorkbenchSaveParams;
+  requestId: Id;
 };
 
 export type RequestKind = "request";
@@ -320,9 +338,50 @@ export type Response = SuccessResponse | ErrorResponse;
 
 export type ResponseKind = "response";
 
-export type ResponseResult = HelloResult | AgentInspectResult | SessionListResult | SessionSubscribeResult | SessionHistoryResult | SessionUnsubscribeResult | OperationReceipt;
+export type ResponseResult = HelloResult | AgentInspectResult | SessionListResult | SessionSubscribeResult | SessionHistoryResult | SessionUnsubscribeResult | OperationReceipt | WorkbenchResult;
 
 export type SafeInteger = number;
+
+export type SavedAssignment = {
+  projectId?: Id;
+  sessionId: Id;
+  workspaceId: Id;
+};
+
+export type SavedDraft = {
+  sessionId: Id;
+  text: Prompt;
+};
+
+export type SavedLayout = {
+  order: string;
+  readingWidth: PositiveSafeInteger;
+  sendShortcut: string;
+  showDates: boolean;
+  showLibrary: boolean;
+  showQuota: boolean;
+  showReviews: boolean;
+  showUnassigned: boolean;
+  sidebarPosition: string;
+  sidebarWidth: PositiveSafeInteger;
+};
+
+export type SavedPosition = {
+  itemId: Id;
+  offset: SafeInteger;
+  sessionId: Id;
+};
+
+export type SavedProject = {
+  id: Id;
+  name: string;
+};
+
+export type SavedWorkspace = {
+  id: Id;
+  name: string;
+  projects: Array<SavedProject>;
+};
 
 export type Sequence = string;
 
@@ -530,6 +589,28 @@ export type WireError = {
   code: ErrorCode;
   details?: ErrorDetails;
   message?: string;
+};
+
+export type WorkbenchReadParams = {
+};
+
+export type WorkbenchResult = {
+  revision: Id;
+  state?: WorkbenchState;
+};
+
+export type WorkbenchSaveParams = {
+  expectedRevision: Id;
+  state?: WorkbenchState;
+};
+
+export type WorkbenchState = {
+  assignments: Array<SavedAssignment>;
+  drafts?: Array<SavedDraft>;
+  lastSessionId?: Id;
+  layout: SavedLayout;
+  positions: Array<SavedPosition>;
+  workspaces: Array<SavedWorkspace>;
 };
 
 export type Message = Request | Response | Event | ActivityEvent;

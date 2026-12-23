@@ -25,8 +25,8 @@ impl Runtime {
             before_item_id,
         } = params;
         self.0.workspace.verify()?;
-        let (profile, native, anchor) = {
-            let state = self.state();
+        let (profile, native, anchor, history_request) = {
+            let mut state = self.state();
             let (profile, native) = state
                 .store
                 .native(&session_id)
@@ -41,7 +41,7 @@ impl Runtime {
                         .ok_or_else(|| reason(ErrorReason::SessionMissing))
                 })
                 .transpose()?;
-            (profile, native, anchor)
+            (profile, native, anchor, state.next_history_request())
         };
         let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
         let binding = agent.binding()?;
@@ -78,14 +78,23 @@ impl Runtime {
                 }
             }
         }
-        let state = self.state();
+        let mut state = self.state();
         self.0.workspace.verify()?;
         if !agent.is_current(binding.generation) {
             return Err(reason(ErrorReason::AgentUnavailable));
         }
-        let workspace = self
-            .history_workspace(&history.session)
-            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let observed = self.observed_history_workspace(&history.session);
+        let workspace = observed
+            .as_ref()
+            .filter(|workspace| self.0.workspace.contains(workspace));
+        self.observe_history_scope(
+            &mut state,
+            &session_id,
+            history_request,
+            observed.as_ref(),
+            workspace,
+        )?;
+        let workspace = workspace.ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         let current = state.sessions.get(&session_id);
         if current.is_some_and(|session| {
             !self.can_read_cached(session)
@@ -98,10 +107,10 @@ impl Runtime {
             (Some(current), Some((anchor, original_workspace))) => {
                 !current.matches_history_anchor(&anchor)
                     || current.workspace != original_workspace
-                    || current.workspace.as_ref() != Some(&workspace)
+                    || current.workspace.as_ref() != Some(workspace)
             }
             (None, Some(_)) => true,
-            (Some(current), None) => current.workspace.as_ref() != Some(&workspace),
+            (Some(current), None) => current.workspace.as_ref() != Some(workspace),
             (None, None) => false,
         };
         if changed || !found || duplicate {

@@ -2,6 +2,8 @@
 
 English · [简体中文](README.md)
 
+`readWorkbench()` reads the current preference revision. `saveWorkbench({expectedRevision, state})` replaces preferences when the revision matches, and omitting `state` clears persisted preferences. These calls require their negotiated capabilities. If the save outcome is uncertain, re-read and compare the current state before the next decision. The SDK sends the save once and returns errors to the caller rather than issuing an operation receipt query or replay.
+
 `startImage({sessionId, expectedRevision, text, pngBase64})` uses the same receipt and recovery behavior as `startTurn()`. Enable it only when the connection and selected Profile advertise `Turn.startImage`. The SDK neither resends an image nor substitutes a text turn on failure. See the [image contract](../contracts/v1/sessions.en.md#image-turns).
 
 The SDK requests `Agent.profiles` metadata in the handshake. A Runtime that supports it provides a `profiles` list on the ready connection state and refreshes the list on reconnect. Clients can pass a `profileId` when creating a session. Later operations use the session ID.

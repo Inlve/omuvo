@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md)
 
+`Workbench.read` 与 `Workbench.save` 传输有界的工作台配置和显式保存的草稿。两端解码器校验相同的布局范围、记录数量、标识符和组织关系。运行层负责授权和条件写入。详见[续接契约](../../packages/contracts/v1/sessions.md#工作台续接)。
+
 `Agent.inspect` 返回有界的 Profile 能力和模型目录。解码器拒绝重复或无效的选项，以及没有指定模型的推理强度参数。目录访问与模型选择由运行层授权。详见[原生能力查询契约](../../packages/contracts/v1/sessions.md#原生能力查询)。
 
 `Turn.startImage` 是协商后可用的写方法。两侧解码器检查正文的 UTF-8 字节上限以及规范、有界的 base64 编码。运行层在派发前核验 PNG 头和尺寸。详见[图片契约](../../packages/contracts/v1/sessions.md#图片轮次)。

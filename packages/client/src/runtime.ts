@@ -26,6 +26,8 @@ import {
   type TurnStartParams,
   type TurnStopParams,
   type WireError,
+  type WorkbenchResult,
+  type WorkbenchSaveParams,
 } from '@omuvo/protocol/v1';
 
 import { applyChanges, validSnapshot } from './session.ts';
@@ -45,6 +47,9 @@ export type {
   TimelineItem,
   TurnStartImageParams,
   Turn,
+  WorkbenchResult,
+  WorkbenchSaveParams,
+  WorkbenchState,
 } from '@omuvo/protocol/v1';
 
 const capabilities: Capability[] = [
@@ -59,6 +64,8 @@ const capabilities: Capability[] = [
   'Turn.startImage',
   'Turn.stop',
   'Interaction.respond',
+  'Workbench.read',
+  'Workbench.save',
 ];
 const requestedCapabilities = [
   ...capabilities,
@@ -337,6 +344,20 @@ export class RuntimeClient {
   async getOperation(operationId: string): Promise<OperationReceipt> {
     const result = await this.call({ method: 'Operation.get', params: { operationId } });
     return receiptFor(result, operationId);
+  }
+
+  async readWorkbench(): Promise<WorkbenchResult> {
+    const result = await this.call({ method: 'Workbench.read', params: {} });
+    return ensureResult(result, (value): value is WorkbenchResult => 'revision' in value);
+  }
+
+  async saveWorkbench(params: WorkbenchSaveParams): Promise<WorkbenchResult> {
+    const result = ensureResult(
+      await this.call({ method: 'Workbench.save', params }),
+      (value): value is WorkbenchResult => 'revision' in value,
+    );
+    if (result.revision === params.expectedRevision) throw invalidResponse();
+    return result;
   }
 
   subscribe(sessionId: string, listener: SubscriptionListener): () => void {

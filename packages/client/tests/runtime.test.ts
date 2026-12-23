@@ -88,6 +88,8 @@ async function handshake(
   assert.ok(hello.params.requestedCapabilities.includes('Session.activity'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.history'));
   assert.ok(hello.params.requestedCapabilities.includes('Agent.inspect'));
+  assert.ok(hello.params.requestedCapabilities.includes('Workbench.read'));
+  assert.ok(hello.params.requestedCapabilities.includes('Workbench.save'));
   socket.result(hello, {
     version: '1',
     capabilities,
@@ -97,6 +99,57 @@ async function handshake(
     activity,
   });
 }
+
+test('workbench reads and clears with the current revision without an operation receipt', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Workbench.read', 'Workbench.save']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  const read = client.readWorkbench();
+  const readRequest = await waitFor(() => socket.writes.shift());
+  assert.equal(readRequest.method, 'Workbench.read');
+  assert.deepEqual(readRequest.params, {});
+  socket.result(readRequest, { revision: 'one' });
+  assert.deepEqual(await read, { revision: 'one' });
+
+  const save = client.saveWorkbench({ expectedRevision: 'one' });
+  const saveRequest = await waitFor(() => socket.writes.shift());
+  assert.equal(saveRequest.method, 'Workbench.save');
+  assert.equal('operationId' in saveRequest, false);
+  assert.deepEqual(saveRequest.params, { expectedRevision: 'one' });
+  socket.result(saveRequest, { revision: 'two' });
+  assert.deepEqual(await save, { revision: 'two' });
+});
+
+test('workbench unavailable or stale writes do not retry or query receipts', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Workbench.read', 'Workbench.save', 'Operation.get']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  for (const error of [
+    { code: 'conflict', details: { reason: 'stale_revision' } },
+    { code: 'unavailable' },
+  ]) {
+    const attempt = client.saveWorkbench({ expectedRevision: 'one' });
+    const request = await waitFor(() => socket.writes.shift());
+    socket.emit({ kind: 'response', requestId: request.requestId, error });
+    await assert.rejects(attempt, { code: error.code });
+    assert.equal(socket.writes.length, 0);
+  }
+  socket.close();
+  const replacement = await waitFor(() => sockets[1]);
+  await handshake(replacement, ['Workbench.read']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  await assert.rejects(client.saveWorkbench({ expectedRevision: 'one' }), {
+    code: 'unsupported_method',
+  });
+  assert.equal(replacement.writes.length, 0);
+});
 
 test('inspection reads only the requested profile and does not grant model actions', async (context) => {
   const { client, sockets } = makeClient();

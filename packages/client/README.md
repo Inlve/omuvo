@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md)
 
+`readWorkbench()` 查询当前配置版本。`saveWorkbench({expectedRevision, state})` 在版本匹配时替换配置，省略 `state` 可清除已保存的配置。两个方法分别依赖对应的协商能力。保存结果不明时，重新读取并比较当前配置，再决定如何处理。SDK 只发送一次保存请求，直接向调用方返回错误。
+
 `startImage({sessionId, expectedRevision, text, pngBase64})` 沿用 `startTurn()` 的回执与恢复规则。仅当连接和所选 Profile 均声明 `Turn.startImage` 时开放操作。SDK 遇到失败不会重发图片或降级为纯文本轮次。详见[图片契约](../contracts/v1/sessions.md#图片轮次)。
 
 Web 界面和 Electron 渲染进程共用此 SDK 连接 Rust Runtime。SDK 通过浏览器的已认证会话 Cookie，在同源 /v1 建立 WebSocket，使用 @omuvo/protocol/v1 校验消息，并只启用协商成功的方法。参见[会话契约](../contracts/v1/sessions.md)与[本地传输契约](../contracts/v1/transport.md)。
