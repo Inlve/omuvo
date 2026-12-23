@@ -6,4 +6,6 @@ This crate defines Rust protocol types and shared rules for cross-language trans
 
 The crate provides v1 wire types, capability selection, and strict decoding with `decode_message`. Pass the original UTF-8 bytes so the decoder can reject duplicate keys, enforce message and nesting limits, and check positional arrays before the message reaches dispatch. The Runtime owns authentication, authorization, request/response correlation, and session state transitions.
 
+`AGENT_PROFILE_STATUS_CAPABILITY` requests the optional `ProfileStatus` inventory on hello and session listing. The byte decoders check Profile ID uniqueness, availability and capability consistency, and that the handshake cannot advertise extra methods for a Profile.
+
 From the repository root, run `cargo run --locked -p omuvo-protocol --bin generate` to regenerate the TypeScript declarations and JSON Schema. Add `-- --check` to detect drift without writing files. The JSON Schema describes parsed values, while the byte decoders also enforce JSON representation and semantic rules such as calendar validity. See the [development guide](../../docs/development.md) for the shared fixture checks.

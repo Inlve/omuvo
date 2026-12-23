@@ -1,5 +1,25 @@
 [
   {
+    "name": "hello-request-profile-status",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"status\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Session.list\",\"Agent.profiles\",\"Agent.profileStatus\"]}}"
+  },
+  {
+    "name": "hello-result-profile-status",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\",\"Operation.get\",\"Turn.start\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profileStatus\":[{\"profileId\":\"codex\",\"agentKind\":\"codex\",\"label\":\"Codex\",\"available\":true,\"capabilities\":[\"Session.list\",\"Operation.get\",\"Turn.start\"],\"historyUnavailable\":false},{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\",\"available\":false,\"capabilities\":[],\"historyUnavailable\":true}]}}"
+  },
+  {
+    "name": "session-list-profile-status",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"list-status\",\"result\":{\"sessions\":[],\"profileStatus\":[{\"profileId\":\"claude\",\"agentKind\":\"claude\",\"label\":\"Claude Code\",\"available\":false,\"capabilities\":[],\"historyUnavailable\":true},{\"profileId\":\"pi\",\"agentKind\":\"pi\",\"label\":\"Pi\",\"available\":true,\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"historyUnavailable\":true}]}}"
+  },
+  {
+    "name": "hello-result-profile-status-empty-inventory",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"status\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Session.list\"],\"limits\":{\"maxControlMessageBytes\":65536},\"profileStatus\":[]}}"
+  },
+  {
     "name": "core-1-1",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"req-1\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Turn.stop\",\"Operation.get\"]}}"

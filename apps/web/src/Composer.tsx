@@ -7,8 +7,7 @@ interface ComposerProps {
   agentName: string;
   agentSelection?: {
     selectedId: string;
-    options: readonly Readonly<AgentProfile>[];
-    unavailable: boolean;
+    options: readonly Readonly<AgentProfile & { disabled: boolean }>[];
     disabled: boolean;
     onSelect: (id: string) => void;
   };
@@ -82,17 +81,19 @@ export function Composer({
               <select
                 className="agent-select"
                 aria-label={labels.selectAgent}
-                value={agentSelection.unavailable ? '' : agentSelection.selectedId}
+                value={agentSelection.selectedId}
                 disabled={agentSelection.disabled}
                 onChange={(event) => agentSelection.onSelect(event.target.value)}
               >
-                {agentSelection.unavailable && (
-                  <option value="" disabled>
+                {!agentSelection.options.some(
+                  ({ profileId }) => profileId === agentSelection.selectedId,
+                ) && (
+                  <option value={agentSelection.selectedId} disabled>
                     {agentName}
                   </option>
                 )}
-                {agentSelection.options.map(({ profileId, label }) => (
-                  <option key={profileId} value={profileId}>
+                {agentSelection.options.map(({ profileId, label, disabled }) => (
+                  <option key={profileId} value={profileId} disabled={disabled}>
                     {label}
                   </option>
                 ))}

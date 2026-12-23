@@ -8,9 +8,9 @@ use omuvo_agent_core::{
     NativeItem, NativeSession, Profile, TimelineUpdate, TurnIdentity,
 };
 use omuvo_protocol::{
-    Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
-    SessionListParams, SessionListResult, SessionSummary, TextStatus, TimelineItem, Turn,
-    TurnStatus,
+    Change, ClosureOutcome, Earlier, ErrorCode, ErrorReason, Id, Interaction, OperationStatus,
+    SessionListParams, SessionListResult, SessionSnapshot, SessionSummary, TextStatus,
+    TimelineItem, Turn, TurnStatus,
 };
 use sha2::{Digest, Sha256};
 
@@ -24,6 +24,7 @@ use crate::{
 
 const MAX_PAGE_SIZE: u64 = 32;
 const MAX_PAGES: usize = 128;
+const MAX_NATIVE_PAGES_PER_SOURCE: usize = 8;
 const LEASE_IDLE: Duration = Duration::from_secs(60);
 const LEASE_RECHECK: Duration = Duration::from_secs(2);
 const MAX_LEASE_CHECKS: u8 = 6;
@@ -36,7 +37,9 @@ impl Runtime {
         &self,
         principal: &str,
         params: SessionListParams,
-    ) -> Result<SessionListResult> {
+        include_unavailable: bool,
+    ) -> Result<(SessionListResult, Vec<Id>)> {
+        self.0.workspace.verify()?;
         let archived = params.archived.unwrap_or(false);
         let limit = params.limit.map_or(MAX_PAGE_SIZE, |limit| limit.get());
         if limit > MAX_PAGE_SIZE {
@@ -59,7 +62,7 @@ impl Runtime {
             let mut fresh: Vec<_> = state
                 .sessions
                 .iter()
-                .filter(|(_, session)| session.fresh && !archived)
+                .filter(|(_, session)| session.fresh && !archived && self.can_read_cached(session))
                 .map(|(id, _)| id.clone())
                 .collect();
             fresh.sort_unstable_by(|left, right| right.as_str().cmp(left.as_str()));
@@ -76,19 +79,20 @@ impl Runtime {
         {
             let state = self.state();
             for id in fresh.drain(..fresh.len().min(limit as usize)) {
-                if let Some(session) = state.sessions.get(&id) {
+                if let Some(session) = state.sessions.get(&id).filter(|s| self.can_read_cached(s)) {
                     sessions.push(session.snapshot.session.clone());
                 }
             }
         }
         let mut failure = None;
+        let mut failed_profiles = Vec::new();
         let mut fetched = false;
         for remaining_sources in (1..=sources.len()).rev() {
             let remaining = limit as usize - sessions.len();
             if remaining == 0 {
                 break;
             }
-            let Some((profile, cursor)) = sources.pop_front() else {
+            let Some((profile, mut cursor)) = sources.pop_front() else {
                 break;
             };
             let Some(agent) = self.agent(profile.as_str()) else {
@@ -98,48 +102,66 @@ impl Runtime {
                 Ok(binding) => binding,
                 Err(error) => {
                     failure = Some(AgentError::Failed(error));
+                    failed_profiles.push(profile);
                     continue;
                 }
             };
             let budget = remaining.div_ceil(remaining_sources);
-            let result = match binding
-                .backend
-                .list(archived, cursor.as_deref(), budget as u32)
-                .await
-            {
-                Ok(page) => page,
-                Err(error) => {
-                    failure = Some(error);
-                    continue;
+            let original_count = sessions.len();
+            let mut visited = std::collections::HashSet::new();
+            for _ in 0..MAX_NATIVE_PAGES_PER_SOURCE {
+                if !visited.insert(cursor.clone()) {
+                    break;
                 }
-            };
-            let state = self.state();
-            if !agent.is_current(binding.generation) {
-                failure = Some(AgentError::Failed(reason(ErrorReason::AgentUnavailable)));
-                continue;
-            }
-            fetched = true;
-            for native in result.sessions.iter().take(budget) {
-                let id = state
-                    .store
-                    .session(&profile, &native.id, None)
-                    .map_err(storage_error)?;
-                if sessions
-                    .iter()
-                    .any(|summary: &SessionSummary| summary.session_id == id)
-                {
-                    continue;
+                let wanted = budget - (sessions.len() - original_count);
+                let result = binding
+                    .backend
+                    .list(archived, cursor.as_deref(), wanted as u32)
+                    .await;
+                let state = self.state();
+                let result = if agent.is_current(binding.generation) {
+                    result
+                } else {
+                    Err(AgentError::Failed(reason(ErrorReason::AgentUnavailable)))
+                };
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        failure = Some(error);
+                        failed_profiles.push(profile.clone());
+                        cursor = None;
+                        break;
+                    }
+                };
+                fetched = true;
+                for native in page.sessions.iter().take(wanted) {
+                    if self.history_workspace(native).is_none() {
+                        continue;
+                    }
+                    let id = state
+                        .store
+                        .session(&profile, &native.id, None)
+                        .map_err(storage_error)?;
+                    if !sessions
+                        .iter()
+                        .any(|summary: &SessionSummary| summary.session_id == id)
+                    {
+                        sessions.push(self.summary(&agent.profile, id, native, archived));
+                    }
                 }
-                sessions.push(self.summary(&agent.profile, id, native, archived));
+                cursor = page
+                    .next_cursor
+                    .filter(|next| !visited.contains(&Some(next.clone())));
+                if cursor.is_none() || sessions.len() - original_count == budget {
+                    break;
+                }
             }
-            if let Some(next) = result
-                .next_cursor
-                .filter(|next| Some(next) != cursor.as_ref())
-            {
+            if let Some(next) = cursor {
                 sources.push_back((profile, Some(next)));
             }
         }
-        if !fetched
+        if !include_unavailable
+            && !fetched
             && sessions.is_empty()
             && let Some(error) = failure
         {
@@ -160,24 +182,59 @@ impl Runtime {
             });
             cursor
         });
-        Ok(SessionListResult {
-            sessions,
-            next_cursor,
-        })
+        Ok((
+            SessionListResult {
+                sessions,
+                next_cursor,
+                profile_status: None,
+            },
+            failed_profiles,
+        ))
     }
 
     pub(crate) async fn load(&self, id: &Id) -> Result<()> {
-        let (profile, native) = {
+        let result = self.load_authoritative(id).await;
+        if result.as_ref().is_err_and(|error| {
+            error
+                .details
+                .as_ref()
+                .is_some_and(|details| details.reason == ErrorReason::AgentUnavailable)
+        }) && self
+            .state()
+            .sessions
+            .get(id)
+            .is_some_and(|session| self.can_read_cached(session))
+        {
+            return Ok(());
+        }
+        result
+    }
+
+    pub(crate) async fn load_authoritative(&self, id: &Id) -> Result<()> {
+        self.0.workspace.verify()?;
+        let (profile, native, generation) = {
             let mut state = self.state();
             if let Some(session) = state.sessions.get_mut(id) {
                 session.last_access = Instant::now();
-                return Ok(());
+                if session.retains_projection() {
+                    return self
+                        .can_read_cached(session)
+                        .then_some(())
+                        .ok_or_else(|| reason(ErrorReason::SessionMissing));
+                }
+                (
+                    session.snapshot.session.profile_id.clone(),
+                    session.native.clone(),
+                    Some(session.generation),
+                )
+            } else {
+                let (profile, native) = state
+                    .store
+                    .native(id)
+                    .map_err(storage_error)?
+                    .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+                (profile, native, None)
             }
-            state
-                .store
-                .native(id)
-                .map_err(storage_error)?
-                .ok_or_else(|| reason(ErrorReason::SessionMissing))?
         };
         let agent = self.require_action(Some(&profile), Action::ReadHistory)?;
         let binding = agent.binding()?;
@@ -190,32 +247,40 @@ impl Runtime {
         if record.id != native {
             return Err(reason(ErrorReason::SessionMissing));
         }
-        let workspace = record
-            .directory
-            .as_deref()
-            .and_then(|path| self.bind_workspace(path));
+        let workspace = self
+            .history_workspace(record)
+            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         let mut session = Session::new(
             native,
             self.summary(&agent.profile, id.clone(), record, false),
-            workspace,
+            Some(workspace.clone()),
         );
         let mut state = self.state();
+        self.0.workspace.verify()?;
+        if workspace.verify().is_err() {
+            return Err(reason(ErrorReason::SessionMissing));
+        }
         if !agent.is_current(binding.generation) {
             return Err(reason(ErrorReason::AgentUnavailable));
         }
-        if state.sessions.contains_key(id) {
-            return Ok(());
+        if let Some(current) = state.sessions.get(id) {
+            if generation.is_none() || current.retains_projection() {
+                return self
+                    .can_read_cached(current)
+                    .then_some(())
+                    .ok_or_else(|| reason(ErrorReason::SessionMissing));
+            }
+            if generation.is_some_and(|generation| current.generation != generation) {
+                return Err(reason(ErrorReason::SessionBusy));
+            }
+            session.snapshot.session.archived = current.snapshot.session.archived;
+        } else {
+            state.cache_slot()?;
         }
-        state.cache_slot()?;
-        if let Some(workspace) = session.workspace.as_ref()
-            && !state
-                .store
-                .bind_workspace(id, &workspace.identity())
-                .map_err(storage_error)?
-        {
-            session.workspace = None;
-            session.workspace_changed = true;
-        }
+        session.workspace_changed = !state
+            .store
+            .bind_workspace(id, &workspace.identity())
+            .map_err(storage_error)?;
         let active = state.store.active_turn(id).map_err(storage_error)?;
         let latest = history.turns.last().map(|turn| turn.identity.clone());
         populate_history(
@@ -261,8 +326,24 @@ impl Runtime {
                 });
             }
         }
-        state.sessions.insert(id.clone(), session);
+        if let Some(current) = state.sessions.get_mut(id) {
+            let changes = current.refresh_history(session);
+            state.commit(id, changes, None);
+        } else {
+            session.last_native_snapshot = Some(session.snapshot.clone());
+            state.sessions.insert(id.clone(), session);
+        }
         Ok(())
+    }
+
+    fn can_read_cached(&self, session: &Session) -> bool {
+        session.workspace.as_ref().is_some_and(|workspace| {
+            self.bind_workspace(&workspace.path).as_ref() == Some(workspace)
+        })
+    }
+
+    fn history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
+        self.bind_workspace(record.directory.as_deref()?)
     }
 
     pub(crate) fn bind_workspace(&self, path: &Path) -> Option<Workspace> {
@@ -808,6 +889,7 @@ fn append_item_delta(session: &mut Session, turn: &Id, id: Id, delta: &str) -> O
 
 pub(crate) fn finish_release(session: &mut Session) {
     session.loaded = false;
+    session.native_history_stale = false;
     session.lease_releasing = false;
     session.lease_release_id = None;
     session.lease_checking = false;
@@ -820,6 +902,127 @@ fn assistant_status(status: TurnStatus) -> TextStatus {
         TurnStatus::Stopped => TextStatus::Cancelled,
         TurnStatus::Failed => TextStatus::Failed,
         _ => TextStatus::Unknown,
+    }
+}
+
+impl Session {
+    fn retains_projection(&self) -> bool {
+        self.active.is_some()
+            || self.preparing
+            || (self.fresh && self.loaded)
+            || self
+                .snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Unknown)
+    }
+
+    fn refresh_history(&mut self, native: Self) -> Vec<Change> {
+        let incoming = native.snapshot;
+        let previous = self.last_native_snapshot.replace(incoming.clone());
+        let authority_changed = self.workspace != native.workspace
+            || self.workspace_changed != native.workspace_changed;
+        self.workspace = native.workspace;
+        self.workspace_changed = native.workspace_changed;
+        let context_changed = !previous.as_ref().is_some_and(|previous| {
+            previous.turn == incoming.turn && previous.timeline == incoming.timeline
+        }) && !self.is_own_history_advance(previous.as_ref(), &incoming);
+        self.native_history_stale |= self.loaded && (context_changed || authority_changed);
+
+        let summary_changed = self.snapshot.session != incoming.session;
+        let mut changes = Vec::new();
+        if summary_changed || authority_changed || context_changed {
+            self.generation += 1;
+            self.snapshot.session = incoming.session;
+            if authority_changed || context_changed {
+                self.snapshot.revision = new_id();
+            }
+            changes.push(Change::SessionUpdated {
+                session: self.snapshot.session.clone(),
+                revision: self.snapshot.revision.clone(),
+            });
+        }
+        if context_changed {
+            if self.snapshot.timeline != incoming.timeline {
+                changes.push(Change::TimelineTrimmed {
+                    item_ids: self
+                        .snapshot
+                        .timeline
+                        .items
+                        .iter()
+                        .map(item_id)
+                        .cloned()
+                        .collect(),
+                    earlier: incoming.timeline.earlier,
+                });
+                changes.extend(
+                    incoming
+                        .timeline
+                        .items
+                        .iter()
+                        .cloned()
+                        .map(|item| Change::ItemUpserted { item }),
+                );
+                self.snapshot.timeline = incoming.timeline;
+            }
+            if let Some(turn) = incoming.turn {
+                self.history_retracted = false;
+                if self.snapshot.turn.as_ref() != Some(&turn) {
+                    self.snapshot.turn = Some(turn.clone());
+                    changes.push(Change::TurnSet {
+                        turn,
+                        revision: self.snapshot.revision.clone(),
+                    });
+                }
+            } else if previous.as_ref().is_some_and(|view| view.turn.is_some()) {
+                self.snapshot.turn = None;
+                self.history_retracted = true;
+                self.mark_history_reset();
+            }
+        }
+        changes
+    }
+
+    fn is_own_history_advance(
+        &self,
+        previous: Option<&SessionSnapshot>,
+        incoming: &SessionSnapshot,
+    ) -> bool {
+        let Some(turn) = incoming
+            .turn
+            .as_ref()
+            .filter(|turn| is_terminal(turn.status) && Some(*turn) == self.snapshot.turn.as_ref())
+        else {
+            return previous.is_none()
+                && incoming.turn.is_none()
+                && incoming.timeline.items.is_empty();
+        };
+        if previous.and_then(|view| view.turn.as_ref()) == Some(turn) {
+            return false;
+        }
+        let prefix = incoming
+            .timeline
+            .items
+            .iter()
+            .take_while(|item| item_turn(item) != &turn.turn_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        let original = previous.map_or(&[][..], |view| view.timeline.items.as_slice());
+        original == prefix
+            || (incoming.timeline.earlier == Earlier::Omitted && original.ends_with(&prefix))
+    }
+}
+
+fn item_turn(item: &TimelineItem) -> &Id {
+    match item {
+        TimelineItem::User { turn_id, .. }
+        | TimelineItem::Assistant { turn_id, .. }
+        | TimelineItem::ReasoningSummary { turn_id, .. }
+        | TimelineItem::Plan { turn_id, .. }
+        | TimelineItem::Tool { turn_id, .. }
+        | TimelineItem::Diff { turn_id, .. }
+        | TimelineItem::Attachment { turn_id, .. }
+        | TimelineItem::Unknown { turn_id, .. } => turn_id,
     }
 }
 

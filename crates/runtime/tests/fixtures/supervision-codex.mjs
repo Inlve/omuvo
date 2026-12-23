@@ -44,6 +44,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'thread/list':
       reply({ data: [...history.values()] });
       break;
+    case 'thread/read': {
+      const thread = history.get(params.threadId) ?? loaded.get(params.threadId);
+      assert.ok(thread);
+      reply({ thread });
+      break;
+    }
     case 'thread/start': {
       assert.equal(params.cwd, cwd);
       const thread = { id: `thread-${process.pid}-${++threads}`, cwd, turns: [] };

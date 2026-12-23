@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { decodeControlMessage } from '../../../packages/protocol/src/v1.ts';
+import {
+  AGENT_PROFILE_STATUS_CAPABILITY,
+  decodeControlMessage,
+} from '../../../packages/protocol/src/v1.ts';
 import type {
   Message,
   OperationReceipt,
@@ -134,15 +137,65 @@ async function openPeer(origin: string, cookie: string, deadline: AbortSignal) {
 
 type Peer = Awaited<ReturnType<typeof openPeer>>;
 
-async function hello(peer: Peer) {
+async function helloResult(peer: Peer, requestedCapabilities = capabilities) {
   const result = await peer.call({
     kind: 'request',
     requestId: 'hello',
     method: 'Protocol.hello',
-    params: { supportedVersions: ['1'], requestedCapabilities: capabilities },
+    params: { supportedVersions: ['1'], requestedCapabilities },
   });
   assert.ok('result' in result && 'capabilities' in result.result);
-  return result.result.capabilities;
+  return result.result;
+}
+
+async function hello(peer: Peer) {
+  return (await helloResult(peer)).capabilities;
+}
+
+async function launchRuntime(
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deadline: AbortSignal,
+) {
+  const binary =
+    process.env.OMUVO_TEST_RUNTIME ??
+    join(
+      import.meta.dirname,
+      '../../../target/debug',
+      process.platform === 'win32' ? 'omuvo-runtime.exe' : 'omuvo-runtime',
+    );
+  const runtime = spawn(binary, ['--ready-json', ...args], {
+    cwd,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const lines = createInterface({ input: runtime.stdout });
+  const closed = once(runtime, 'close');
+  const stop = async () => {
+    lines.close();
+    if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill('SIGTERM');
+    await closed;
+  };
+  try {
+    const [readyLine] = await Promise.race([
+      once(lines, 'line', { signal: deadline }),
+      closed.then(() => assert.fail('Rust Runtime exited before reporting readiness')),
+    ]);
+    const ready: {
+      kind: string;
+      origin: string;
+      controlUrls: string[];
+      observeUrl: string;
+    } = JSON.parse(readyLine);
+    assert.equal(ready.kind, 'omuvo.runtime.ready');
+    assert.match(ready.origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
+    assert.equal(ready.controlUrls.length, 2);
+    return { ready, stop };
+  } catch (error) {
+    await Promise.allSettled([stop()]);
+    throw error;
+  }
 }
 
 async function receipt(peer: Peer, operationId: string): Promise<OperationReceipt> {
@@ -162,6 +215,124 @@ async function receipt(peer: Peer, operationId: string): Promise<OperationReceip
   }
   assert.fail('Runtime did not confirm the expected operation');
 }
+
+test(
+  'Rust loopback profile status is opt-in and follows negotiated permissions',
+  { timeout: 15_000, skip: process.platform === 'win32' },
+  async () => {
+    const deadline = AbortSignal.timeout(12_000);
+    const temp = await mkdtemp(join(tmpdir(), 'omuvo-profile-loopback-'));
+    const executable = join(temp, 'codex-fixture.mjs');
+    const journal = join(temp, 'codex-rpc');
+    const webRoot = join(temp, 'web');
+    const peers: Peer[] = [];
+    let stopRuntime: (() => Promise<void>) | undefined;
+    try {
+      await mkdir(webRoot);
+      await writeFile(join(webRoot, 'index.html'), '<!doctype html><title>omuvo fixture</title>');
+      const source = await readFile(new URL('./fixtures/core-native.mjs', import.meta.url), 'utf8');
+      await writeFile(
+        executable,
+        source
+          .replace('__OMUVO_WORKSPACE__', () => JSON.stringify(temp))
+          .replace('__OMUVO_TEST_JOURNAL__', () => JSON.stringify(journal))
+          .replace('__OMUVO_HISTORY__', '[]'),
+        { mode: 0o700 },
+      );
+      const { ready, stop } = await launchRuntime(
+        [
+          '--workspace',
+          temp,
+          '--state-dir',
+          join(temp, 'runtime'),
+          '--web-root',
+          webRoot,
+          '--codex',
+          executable,
+          '--claude',
+          join(temp, 'missing-claude'),
+        ],
+        temp,
+        { PATH: process.env.PATH, HOME: temp },
+        deadline,
+      );
+      stopRuntime = stop;
+      const connect = async (url: string) => {
+        const peer = await openPeer(ready.origin, await redeem(url), deadline);
+        peers.push(peer);
+        return peer;
+      };
+      const list = async (peer: Peer) => {
+        const response = await peer.call({
+          kind: 'request',
+          requestId: 'list',
+          method: 'Session.list',
+          params: {},
+        });
+        assert.ok('result' in response && 'sessions' in response.result);
+        return response.result;
+      };
+      const nativeProfile = { profileId: 'codex', agentKind: 'codex', label: 'Codex' };
+      const unavailableProfile = {
+        profileId: 'claude',
+        agentKind: 'claude',
+        label: 'Claude Code',
+        available: false,
+        capabilities: [],
+        historyUnavailable: true,
+      };
+      const legacy = await connect(ready.controlUrls[0]);
+      const legacyHello = await helloResult(legacy, [...capabilities, 'Agent.profiles']);
+      assert.deepEqual(legacyHello.capabilities, capabilities);
+      assert.deepEqual(legacyHello.profiles, [nativeProfile]);
+      assert.ok(!('profileStatus' in legacyHello));
+      const legacyList = await list(legacy);
+      assert.ok(!('profileStatus' in legacyList));
+      assert.equal(legacyList.sessions.length, 1);
+
+      const control = await connect(ready.controlUrls[1]);
+      const observer = await connect(ready.observeUrl);
+      for (const [peer, negotiated] of [
+        [control, capabilities],
+        [observer, ['Session.list', 'Session.subscribe']],
+      ] as const) {
+        const expectedStatus = [
+          {
+            ...nativeProfile,
+            available: true,
+            capabilities: negotiated,
+            historyUnavailable: false,
+          },
+          unavailableProfile,
+        ];
+        const hello = await helloResult(peer, [...capabilities, AGENT_PROFILE_STATUS_CAPABILITY]);
+        assert.deepEqual(hello.capabilities, negotiated);
+        assert.ok(!('profiles' in hello));
+        assert.deepEqual(hello.profileStatus, expectedStatus);
+        const result = await list(peer);
+        assert.deepEqual(result.profileStatus, expectedStatus);
+        assert.deepEqual(result.sessions, legacyList.sessions);
+      }
+      const denied = await observer.call({
+        kind: 'request',
+        requestId: 'observer-create',
+        method: 'Session.create',
+        operationId: 'observer-create',
+        params: { profileId: 'codex' },
+      });
+      assert.ok('error' in denied);
+      assert.equal(denied.error.code, 'unsupported_method');
+      assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/(start|resume)$/mu);
+    } finally {
+      await Promise.allSettled(peers.map((peer) => peer.close()));
+      try {
+        await stopRuntime?.();
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    }
+  },
+);
 
 test(
   'Rust loopback access, native Codex stream resume, and history after Runtime restart',
@@ -211,20 +382,11 @@ test(
         'request_max_retries = 0',
       ].join('\n'),
     );
-    const binary =
-      process.env.OMUVO_TEST_RUNTIME ??
-      join(
-        import.meta.dirname,
-        '../../../target/debug',
-        process.platform === 'win32' ? 'omuvo-runtime.exe' : 'omuvo-runtime',
-      );
     const peers: Peer[] = [];
     const stopRuntimes: (() => Promise<void>)[] = [];
     const launch = async () => {
-      const runtime = spawn(
-        binary,
+      const launched = await launchRuntime(
         [
-          '--ready-json',
           '--workspace',
           home,
           '--state-dir',
@@ -234,44 +396,22 @@ test(
           '--codex',
           process.env.OMUVO_TEST_CODEX ?? 'codex',
         ],
+        home,
         {
-          cwd: home,
-          env: {
-            PATH: process.env.PATH,
-            SystemRoot: process.env.SystemRoot,
-            HOME: home,
-            USERPROFILE: home,
-            CODEX_HOME: config,
-            NO_PROXY: '127.0.0.1',
-            HTTPS_PROXY: proxy,
-            HTTP_PROXY: proxy,
-            ALL_PROXY: proxy,
-          },
-          stdio: ['ignore', 'pipe', 'pipe'],
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          HOME: home,
+          USERPROFILE: home,
+          CODEX_HOME: config,
+          NO_PROXY: '127.0.0.1',
+          HTTPS_PROXY: proxy,
+          HTTP_PROXY: proxy,
+          ALL_PROXY: proxy,
         },
+        deadline,
       );
-      const lines = createInterface({ input: runtime.stdout });
-      const closed = once(runtime, 'close');
-      const stop = async () => {
-        lines.close();
-        if (runtime.exitCode === null && runtime.signalCode === null) runtime.kill('SIGTERM');
-        await closed;
-      };
-      stopRuntimes.push(stop);
-      const [readyLine] = await Promise.race([
-        once(lines, 'line', { signal: deadline }),
-        closed.then(() => assert.fail('Rust Runtime exited before reporting readiness')),
-      ]);
-      const ready: {
-        kind: string;
-        origin: string;
-        controlUrls: string[];
-        observeUrl: string;
-      } = JSON.parse(readyLine);
-      assert.equal(ready.kind, 'omuvo.runtime.ready');
-      assert.match(ready.origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
-      assert.equal(ready.controlUrls.length, 2);
-      return { ready, stop };
+      stopRuntimes.push(launched.stop);
+      return launched;
     };
     try {
       const { ready, stop } = await launch();

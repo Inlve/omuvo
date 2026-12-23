@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type {
   AgentProfile,
   Capability,
+  ProfileStatus,
   Request,
   ResponseResult,
   SessionSnapshot,
@@ -74,18 +75,77 @@ async function handshake(
   socket: FakeSocket,
   capabilities: Capability[],
   profiles?: AgentProfile[],
+  profileStatus?: ProfileStatus[],
 ) {
   socket.open();
   const hello = await waitFor(() => socket.writes.shift());
   if (hello.method !== 'Protocol.hello') assert.fail('expected Protocol.hello');
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profiles'));
+  assert.ok(hello.params.requestedCapabilities.includes('Agent.profileStatus'));
   socket.result(hello, {
     version: '1',
     capabilities,
     limits: { maxControlMessageBytes: 65_536 },
     profiles,
+    profileStatus,
   });
 }
+
+test('refreshes negotiated profile status and preserves partial history warnings across pages', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  const codex: ProfileStatus = {
+    profileId: 'codex',
+    agentKind: 'codex',
+    label: 'Codex',
+    available: true,
+    historyUnavailable: false,
+    capabilities: ['Session.list'],
+  };
+  const claude = { ...codex, profileId: 'claude', agentKind: 'claude', label: 'Claude Code' };
+  const observed: (readonly string[])[] = [];
+  client.watchState(({ profileStatus }) => {
+    if (profileStatus)
+      observed.push(
+        profileStatus
+          .filter(({ historyUnavailable }) => historyUnavailable)
+          .map(({ profileId }) => profileId),
+      );
+  });
+  client.connect();
+  await handshake(sockets[0], ['Session.list'], undefined, [codex, claude]);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  const list = async (profileStatus: ProfileStatus[], cursor?: string) => {
+    const result = client.list(cursor ? { cursor } : {});
+    const request = await waitFor(() => sockets[0].writes.shift());
+    assert.equal(request.method, 'Session.list');
+    sockets[0].result(request, { sessions: [], profileStatus });
+    await result;
+  };
+  await list([{ ...codex, historyUnavailable: true }, claude]);
+  await list(
+    [codex, { ...claude, historyUnavailable: true, available: false, capabilities: [] }],
+    'next',
+  );
+  assert.equal(client.state.profileStatus?.[1].available, false);
+  assert.ok(Object.isFrozen(client.state.profileStatus?.[1].capabilities));
+  await list([codex, claude]);
+  assert.deepEqual(observed, [[], ['codex'], ['codex', 'claude'], []]);
+});
+
+test('a legacy Runtime can list conversations without profile status', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  await handshake(sockets[0], ['Session.list']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  const result = client.list();
+  const request = await waitFor(() => sockets[0].writes.shift());
+  sockets[0].result(request, { sessions: [] });
+  assert.equal((await result).profileStatus, undefined);
+  assert.equal(client.state.profileStatus, undefined);
+});
 
 test('discovers native profiles and sends the selected profile ID on create', async (context) => {
   const { client, sockets } = makeClient();

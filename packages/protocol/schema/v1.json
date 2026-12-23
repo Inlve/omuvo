@@ -422,6 +422,12 @@
         "limits": {
           "$ref": "#/$defs/Limits"
         },
+        "profileStatus": {
+          "items": {
+            "$ref": "#/$defs/ProfileStatus"
+          },
+          "type": "array"
+        },
         "profiles": {
           "items": {
             "$ref": "#/$defs/AgentProfile"
@@ -687,6 +693,41 @@
       "maximum": 9007199254740991,
       "minimum": 1,
       "type": "integer"
+    },
+    "ProfileStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "agentKind": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "type": "array"
+        },
+        "historyUnavailable": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "profileId",
+        "agentKind",
+        "label",
+        "available",
+        "capabilities",
+        "historyUnavailable"
+      ],
+      "type": "object"
     },
     "Prompt": {
       "pattern": "[^\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]",
@@ -1109,6 +1150,12 @@
       "properties": {
         "nextCursor": {
           "$ref": "#/$defs/Id"
+        },
+        "profileStatus": {
+          "items": {
+            "$ref": "#/$defs/ProfileStatus"
+          },
+          "type": "array"
         },
         "sessions": {
           "items": {

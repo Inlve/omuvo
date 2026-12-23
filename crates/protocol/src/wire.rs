@@ -350,18 +350,31 @@ object!(Limits {
     max_control_message_bytes: PositiveSafeInteger,
 });
 pub const AGENT_PROFILES_CAPABILITY: &str = "Agent.profiles";
+pub const AGENT_PROFILE_STATUS_CAPABILITY: &str = "Agent.profileStatus";
 
 object!(AgentProfile {
     profile_id: Id,
     agent_kind: String,
     label: String,
 });
+object!(ProfileStatus {
+    profile_id: Id,
+    agent_kind: String,
+    label: String,
+    available: bool,
+    capabilities: Vec<Capability>,
+    history_unavailable: bool,
+});
 object!(HelloResult {
     version: Version, capabilities: Vec<Capability>, limits: Limits,
 } optional {
     profiles: Vec<AgentProfile>,
+    profile_status: Vec<ProfileStatus>,
 });
-object!(SessionListResult { sessions: Vec<SessionSummary>, } optional { next_cursor: Id, });
+object!(SessionListResult { sessions: Vec<SessionSummary>, } optional {
+    next_cursor: Id,
+    profile_status: Vec<ProfileStatus>,
+});
 object!(SessionSummary {
     session_id: Id, profile_id: Id, agent_kind: String, title: String, archived: bool,
 } optional {
@@ -736,7 +749,7 @@ impl Message {
             Self::Response(Response::Error(response)) => response.error.valid_shape(),
             Self::Response(Response::Success(response)) => match &response.result {
                 ResponseResult::Hello(hello) => {
-                    unique(hello.capabilities.iter())
+                    valid_capabilities(&hello.capabilities)
                         && hello.profiles.as_ref().is_none_or(|profiles| {
                             !profiles.is_empty()
                                 && unique(profiles.iter().map(|profile| &profile.profile_id))
@@ -744,17 +757,20 @@ impl Message {
                                     !profile.agent_kind.is_empty() && !profile.label.is_empty()
                                 })
                         })
-                        && (hello.capabilities.contains(&Capability::OperationGet)
-                            || !hello.capabilities.iter().any(|capability| {
-                                matches!(
-                                    capability,
-                                    Capability::SessionCreate
-                                        | Capability::TurnStart
-                                        | Capability::TurnStop
-                                        | Capability::InteractionRespond
-                                )
-                            }))
+                        && hello.profile_status.as_ref().is_none_or(|profiles| {
+                            valid_profile_status(profiles)
+                                && profiles.iter().all(|profile| {
+                                    profile
+                                        .capabilities
+                                        .iter()
+                                        .all(|capability| hello.capabilities.contains(capability))
+                                })
+                        })
                 }
+                ResponseResult::SessionList(list) => list
+                    .profile_status
+                    .as_deref()
+                    .is_none_or(valid_profile_status),
                 ResponseResult::Receipt(receipt) => {
                     (receipt.status == OperationStatus::Failed) == receipt.error.is_some()
                         && receipt.error.as_ref().is_none_or(WireError::valid_shape)
@@ -768,6 +784,30 @@ impl Message {
             _ => true,
         }
     }
+}
+
+fn valid_capabilities(capabilities: &[Capability]) -> bool {
+    unique(capabilities.iter())
+        && (capabilities.contains(&Capability::OperationGet)
+            || !capabilities.iter().any(|capability| {
+                matches!(
+                    capability,
+                    Capability::SessionCreate
+                        | Capability::TurnStart
+                        | Capability::TurnStop
+                        | Capability::InteractionRespond
+                )
+            }))
+}
+
+fn valid_profile_status(profiles: &[ProfileStatus]) -> bool {
+    unique(profiles.iter().map(|profile| &profile.profile_id))
+        && profiles.iter().all(|profile| {
+            !profile.agent_kind.trim().is_empty()
+                && !profile.label.trim().is_empty()
+                && (profile.available || profile.capabilities.is_empty())
+                && valid_capabilities(&profile.capabilities)
+        })
 }
 
 impl WireError {

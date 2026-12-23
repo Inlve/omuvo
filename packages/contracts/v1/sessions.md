@@ -15,17 +15,19 @@
 
 下表中的 `?` 表示缺失有效，显式 `null` 一律拒绝。以 `Id` 结尾的字段、`epoch`、`cursor` 和 `revision` 都是不透明的非空字符串。时间用与公共契约一致的 UTC 时间戳格式 `YYYY-MM-DDTHH:mm:ss.sssZ`。序号 `seq` 是规范十进制 uint64 字符串。页长 `limit` 为正且在运行端公布的上限之内的 JSON 安全整数，省略时由 Runtime 设置。未核实或不支持的原生能力由客户端禁用，同时由 Runtime 在受理时校验。
 
-Runtime 声明的有效会话方法能力只说明该方法在当前连接上可用。具体 Agent Profile 的原生适配能力仍由 Runtime 核实。Profile 能力探针及分页上限的发现方式留待设计。
+Runtime 声明的有效会话方法能力只说明该方法在当前连接上可用。具体 Agent Profile 的原生适配能力仍由 Runtime 核实。分页上限的发现方式留待设计。
 
 | 方法                  | 参数和结果                                                                                               | 行为                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Session.list`        | `{cursor?, archived?, limit?}` → `{sessions: SessionSummary[], nextCursor?}`                             | 只读分页。`archived` 为布尔值，默认 `false`。重复记录按 `sessionId` 归并。游标绑定筛选条件和当前可见范围，跨页原生历史更新可能改变结果                                                  |
+| `Session.list`        | `{cursor?, archived?, limit?}` → `{sessions: SessionSummary[], nextCursor?, profileStatus?}`             | 只读分页。`archived` 为布尔值，默认 `false`。重复记录按 `sessionId` 归并。游标绑定筛选条件和当前可见范围，跨页原生历史更新可能改变结果                                                  |
 | `Session.create`      | `{profileId?, workspaceId?}` → 操作回执，资源身份 `{sessionId}`                                          | 缺省 Profile 与工作区使用 Runtime 已配置的默认值。只有具备同一配置语义的候选可作为默认。受理时预留运行层会话 ID，原生新建确认并持久化映射后才在列表中显示                               |
 | `Session.subscribe`   | `{sessionId, cursor?}` → `{subscriptionId, epoch, seq, cursor, view}`                                    | `view` 为 `{kind: "snapshot", snapshot: SessionSnapshot, resetReason?}` 或 `{kind: "resume"}`。先鉴权，再以原子边界连接当前投影与后续事件。重复订阅有独立观察资源，受连接与主体预算约束 |
 | `Session.unsubscribe` | `{subscriptionId}` → `{subscriptionId, closed: true}`                                                    | 退订绑定当前授权主体和连接。已释放和无法访问的订阅都不再可达，以相同结果确认且不影响其他订阅                                                                                            |
 | `Turn.start`          | `{sessionId, expectedRevision, text}` → 操作回执，资源身份 `{sessionId, turnId}`                         | `text` 非空白并受 UTF-8 字节预算约束。原子核对会话写入版本及活动轮次并预留唯一启动槽，再检查原生续接和工作区，最后提交原生启动                                                          |
 | `Turn.stop`           | `{sessionId, turnId}` → 操作回执，资源身份 `{sessionId, turnId}`                                         | 只针对指定活动轮次。请求受理与执行已停止分别报告                                                                                                                                        |
 | `Interaction.respond` | `{sessionId, turnId, interactionId, response}` → 操作回执，资源身份 `{sessionId, turnId, interactionId}` | `response` 为 `{kind: "approval", decision}` 或 `{kind: "input", answers}`。仅首个有效决定消耗当前交互，派发结果未知时不自动重发                                                        |
+
+对于请求过 `Agent.profileStatus` 的连接，成功的列表响应可包含最新的 [Profile 状态](core.md#protocolhello)。单个历史源失败时，页面可返回健康来源的会话，并为受影响的 Profile 设置 `historyUnavailable`。客户端据此区分结果不完整和历史为空，并可重新获取列表。
 
 `Session.create`、`Turn.start`、`Turn.stop`、`Interaction.respond` 在请求信封携带 `operationId`。它们共用 [操作回执与 Operation.get](core.md) 的生命周期。表中的资源身份在受理时确定，并出现在每个回执的 `result.details`。重查时资源身份保持一致。退订和订阅的生命周期限定在连接中。
 

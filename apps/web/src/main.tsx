@@ -29,7 +29,7 @@ import { Workbench, useNarrowWorkbench } from './Workbench';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { useOrganization } from './organization';
-import { hasRuntimeCapability, sessionActions } from './sessionActions';
+import { hasAgentCapability, hasRuntimeCapability, sessionActions } from './sessionActions';
 import { useRuntime, useSession, useSessions, waitForSnapshot } from './useSessions';
 import { workbenchLabels as labels } from './workbenchLabels';
 import './styles.css';
@@ -83,6 +83,7 @@ type Notice = {
 };
 
 const conflictMessages: Partial<Record<ErrorReason, string>> = {
+  agent_unavailable: labels.agentUnavailable,
   agent_capability_unavailable: labels.agentUnavailable,
   stale_revision: '会话已在另一端更新。请核对最新状态后再发送，草稿已保留。',
   session_busy: '会话正在执行任务。任务结束后可以继续发送，草稿已保留。',
@@ -118,7 +119,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
 
   const connection = useRuntime(client);
   const connected = connection.status === 'ready';
-  const list = useSessions(client, hasRuntimeCapability(connection, 'Session.list'));
+  const canList = hasRuntimeCapability(connection, 'Session.list');
+  const list = useSessions(client, canList);
   const { view, retry } = useSession(client, currentId, list.putSession);
   const snapshot = view?.snapshot;
   const key = currentId ?? organization.draftKey;
@@ -133,29 +135,50 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const turn = snapshot?.turn;
   const recovery = notice?.recovery;
   const locked = Boolean(recovery && !recovery.released);
-  const { running, maySend, mayStop, mayRespond, mayRelease, mayQueryReceipt, readOnly } =
-    sessionActions({
-      connection,
-      view,
-      existingSession: currentId !== null,
-      locked,
-      receiptChecked: Boolean(recovery?.checked),
-    });
-  const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const currentSession =
     snapshot?.session ?? list.sessions.find((session) => session.sessionId === currentId);
-  const profiles = connected ? (connection.profiles ?? legacyProfiles) : [];
-  const availableProfiles = localModelFixture
+  const profiles = connected
+    ? (connection.profileStatus ?? connection.profiles ?? legacyProfiles)
+    : [];
+  const visibleProfiles = localModelFixture
     ? profiles.filter(({ profileId }) => profileId === 'codex')
     : profiles;
+  const canCreateConversation = (profile: AgentProfile) =>
+    hasAgentCapability(connection, profile, 'Session.create') &&
+    hasAgentCapability(connection, profile, 'Session.subscribe') &&
+    hasAgentCapability(connection, profile, 'Turn.start');
+  const availableProfiles = visibleProfiles.filter(canCreateConversation);
   const pinnedProfile = draftProfiles.get(organization.draftKey);
-  const draftProfile = pinnedProfile ?? availableProfiles[0];
+  const draftProfile = pinnedProfile ?? availableProfiles[0] ?? visibleProfiles[0];
   const agentAvailable = draftProfile
     ? availableProfiles.some(
         ({ profileId, agentKind }) =>
           profileId === draftProfile.profileId && agentKind === draftProfile.agentKind,
       )
     : false;
+  const selectedProfile = currentId ? currentSession : draftProfile;
+  const selectedStatus = connection.profileStatus?.find(
+    ({ profileId, agentKind }) =>
+      profileId === selectedProfile?.profileId && agentKind === selectedProfile?.agentKind,
+  );
+  const selectedAgentUnavailable =
+    connected &&
+    (selectedStatus?.available === false ||
+      (!currentId && hasRuntimeCapability(connection, 'Session.create') && !agentAvailable));
+  const unavailableHistory =
+    connection.profileStatus
+      ?.filter(({ historyUnavailable }) => historyUnavailable)
+      .map(({ label }) => label) ?? [];
+  const { running, maySend, mayStop, mayRespond, mayRelease, mayQueryReceipt, readOnly } =
+    sessionActions({
+      connection,
+      agent: selectedProfile,
+      view,
+      existingSession: currentId !== null,
+      locked,
+      receiptChecked: Boolean(recovery?.checked),
+    });
+  const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const agentName = currentId
     ? describeAgent(currentSession, localModelFixture)
     : localModelFixture
@@ -469,7 +492,9 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           }}
           onSelect={choose}
           listing={list.listing}
+          canList={canList}
           listError={list.listError}
+          unavailableHistory={unavailableHistory}
           cursor={list.cursor}
           onMore={list.loadPage}
           organization={organization}
@@ -603,15 +628,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                   !currentId &&
                   !localModelFixture &&
                   draftProfile &&
-                  (availableProfiles.length > 1 || (connected && !agentAvailable))
+                  (visibleProfiles.length > 1 || (connected && !agentAvailable))
                     ? {
                         selectedId: draftProfile.profileId,
-                        options: availableProfiles,
-                        unavailable: !agentAvailable,
-                        disabled:
-                          pending.has(key) ||
-                          locked ||
-                          !hasRuntimeCapability(connection, 'Session.create'),
+                        options: visibleProfiles.map((profile) => ({
+                          ...profile,
+                          disabled: !canCreateConversation(profile),
+                        })),
+                        disabled: pending.has(key) || locked || availableProfiles.length === 0,
                         onSelect: selectAgent,
                       }
                     : undefined
@@ -633,7 +657,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 onMemory={organization.openMemory}
                 memoryAttached={Boolean(organization.attachment)}
               />
-              {!currentId && connected && !agentAvailable && (
+              {selectedAgentUnavailable && (
                 <p className="compose-hint">{labels.agentUnavailable}</p>
               )}
               {localModelFixture && <p className="compose-hint">{labels.localModel}</p>}

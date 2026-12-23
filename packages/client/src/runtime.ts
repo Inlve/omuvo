@@ -1,4 +1,5 @@
 import {
+  AGENT_PROFILE_STATUS_CAPABILITY,
   type AgentProfile,
   decodeControlMessage,
   MAX_CONTROL_MESSAGE_BYTES,
@@ -8,6 +9,7 @@ import {
   type HelloResult,
   type InteractionRespondParams,
   type OperationReceipt,
+  type ProfileStatus,
   type Request,
   type ResponseResult,
   type SessionCreateParams,
@@ -27,6 +29,7 @@ export type {
   Interaction,
   InteractionResponse,
   OperationReceipt,
+  ProfileStatus,
   Question,
   SessionSnapshot,
   SessionSummary,
@@ -44,7 +47,7 @@ const capabilities: Capability[] = [
   'Turn.stop',
   'Interaction.respond',
 ];
-const requestedCapabilities = [...capabilities, 'Agent.profiles'];
+const requestedCapabilities = [...capabilities, 'Agent.profiles', AGENT_PROFILE_STATUS_CAPABILITY];
 const encoder = new TextEncoder();
 const pendingLimit = 12;
 const subscriptionLimit = 8;
@@ -71,6 +74,11 @@ export type ConnectionState = Readonly<{
   status: 'connecting' | 'ready' | 'disconnected' | 'closed';
   capabilities: readonly Capability[];
   profiles?: readonly Readonly<AgentProfile>[];
+  profileStatus?: readonly Readonly<
+    Omit<ProfileStatus, 'capabilities'> & {
+      capabilities: readonly Capability[];
+    }
+  >[];
   error?: RequestError;
 }>;
 
@@ -117,6 +125,7 @@ type Connection = {
   pending: Map<string, Pending>;
   routes: Map<string, Subscription>;
   hello?: HelloResult;
+  latestList?: symbol;
   openTimer?: Timer;
   readyAt?: number;
 };
@@ -235,8 +244,30 @@ export class RuntimeClient {
   }
 
   async list(params: SessionListParams = {}): Promise<SessionListResult> {
+    const connection = this.connection;
+    const list = Symbol();
+    if (connection) connection.latestList = list;
     const result = await this.call({ method: 'Session.list', params });
-    return ensureResult(result, (value): value is SessionListResult => 'sessions' in value);
+    const page = ensureResult(result, (value): value is SessionListResult => 'sessions' in value);
+    const hello = connection?.hello;
+    if (hello?.profileStatus !== undefined) {
+      if (
+        !page.profileStatus ||
+        page.profileStatus.some(({ capabilities }) =>
+          capabilities.some((capability) => !hello.capabilities.includes(capability)),
+        )
+      ) {
+        throw invalidResponse();
+      }
+      if (connection === this.connection && list === connection?.latestList) {
+        const previous = params.cursor === undefined ? undefined : this.currentState.profileStatus;
+        this.publishState({
+          ...this.currentState,
+          profileStatus: freezeProfileStatus(page.profileStatus, previous),
+        });
+      }
+    }
+    return page;
   }
 
   create(params: SessionCreateParams = {}): Promise<OperationReceipt> {
@@ -403,6 +434,7 @@ export class RuntimeClient {
         capabilities: Object.freeze([...hello.capabilities]),
         profiles:
           hello.profiles && Object.freeze(hello.profiles.map((profile) => Object.freeze(profile))),
+        profileStatus: hello.profileStatus && freezeProfileStatus(hello.profileStatus),
       });
       for (const entry of this.subscribers.values()) void this.attach(connection, entry);
     } catch (error) {
@@ -689,4 +721,24 @@ export class RuntimeClient {
     entry.state = Object.freeze(state);
     for (const listener of entry.listeners) listener(entry.state);
   }
+}
+
+function freezeProfileStatus(
+  profiles: ProfileStatus[],
+  previous?: ConnectionState['profileStatus'],
+): ConnectionState['profileStatus'] {
+  const incomplete = new Set(
+    previous
+      ?.filter(({ historyUnavailable }) => historyUnavailable)
+      .map(({ profileId }) => profileId),
+  );
+  return Object.freeze(
+    profiles.map((profile) =>
+      Object.freeze({
+        ...profile,
+        capabilities: Object.freeze([...profile.capabilities]),
+        historyUnavailable: profile.historyUnavailable || incomplete.has(profile.profileId),
+      }),
+    ),
+  );
 }

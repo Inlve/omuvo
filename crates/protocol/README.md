@@ -6,4 +6,6 @@
 
 此 crate 提供 v1 传输类型、能力协商和严格解码入口 `decode_message`。解码需传入原始 UTF-8 字节，以便在消息分派前拒绝重复键和位置数组，并检查消息大小和嵌套深度。认证、授权、请求响应关联和会话状态转换由运行层负责。
 
+`AGENT_PROFILE_STATUS_CAPABILITY` 用于请求握手和会话列表中的可选 `ProfileStatus` 清单。字节解码器校验 Profile ID 唯一、可用状态与能力一致，并保证握手中的 Profile 能力都在已协商的方法范围内。
+
 在仓库根目录执行 `cargo run --locked -p omuvo-protocol --bin generate` 可重新生成 TypeScript 声明和 JSON Schema。追加 `-- --check` 可在不写入文件的情况下检测生成漂移。JSON Schema 描述解析后的值，字节解码器还会校验 JSON 表示和日期合法性等语义规则。共享样例的检查命令见[开发指南](../../docs/development.md)。
