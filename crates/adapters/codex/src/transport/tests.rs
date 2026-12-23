@@ -1,17 +1,17 @@
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use omuvo_agent_core::{InteractionResolution, TimelineUpdate};
 use omuvo_protocol::{Id, TurnStatus};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufRead, AsyncWrite, BufReader, duplex, split},
+    io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader, duplex, split},
     sync::mpsc,
     time::{Instant, timeout},
 };
 
 use super::{
-    Error, Event, MAX_SERVER_REQUEST_IDS, RequestId, State, Transport, read_frame, receive,
-    supervise, write_message,
+    Error, Event, Incoming, MAX_FRAME_BYTES, MAX_SERVER_REQUEST_IDS, RequestId, State, Transport,
+    oversized_history, read_frame, receive, supervise, write_message,
 };
 use crate::InteractionResponse;
 
@@ -60,10 +60,14 @@ fn pair_with_timeout(
 }
 
 async fn read(input: &mut (impl AsyncBufRead + Unpin)) -> Value {
-    timeout(TEST_TIMEOUT, read_frame(input, &mut Vec::new()))
+    let Incoming::Message(message) = timeout(TEST_TIMEOUT, read_frame(input, &mut Vec::new()))
         .await
         .unwrap()
         .unwrap()
+    else {
+        panic!("unexpected oversized fixture frame");
+    };
+    message
 }
 
 async fn send(output: &mut (impl AsyncWrite + Unpin), message: Value) {
@@ -140,6 +144,131 @@ async fn matches_native_responses_and_preserves_thread_events() {
         pending.await.unwrap(),
         Ok(json!({ "thread": { "id": "example" } }))
     );
+}
+
+#[tokio::test]
+async fn oversized_history_preserves_another_turn_and_the_next_rpc() {
+    let (transport, mut events, mut input, mut output) = pair();
+    let active = tokio::spawn({
+        let transport = transport.clone();
+        async move {
+            transport
+                .request_start(
+                    "turn/start",
+                    json!({}),
+                    "working",
+                    &Id::new("public-turn").unwrap(),
+                )
+                .await
+        }
+    });
+    let start = read(&mut input).await;
+    send(
+        &mut output,
+        json!({ "id": start["id"], "result": { "turn": { "id": "active", "status": "inProgress" } } }),
+    )
+    .await;
+    assert!(
+        matches!(events.recv().await, Some(Event::Started { session_id, .. }) if session_id == "working")
+    );
+    active.await.unwrap().unwrap();
+
+    let oversized = tokio::spawn({
+        let transport = transport.clone();
+        async move {
+            transport
+                .request("thread/read", json!({ "threadId": "large" }))
+                .await
+        }
+    });
+    let request = read(&mut input).await;
+    timeout(TEST_TIMEOUT, async {
+        output
+            .write_all(br#"{"result":{"thread":{"id":"large","payload":""#)
+            .await
+            .unwrap();
+        for _ in 0..MAX_FRAME_BYTES / 8192 {
+            output.write_all(&[b'x'; 8192]).await.unwrap();
+        }
+        output
+            .write_all(format!("\"}}}},\"id\":{}}}\n", request["id"]).as_bytes())
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(oversized.await.unwrap(), Err(Error::HistoryTooLarge));
+
+    send(
+        &mut output,
+        json!({ "method": "turn/completed", "params": {
+            "threadId": "working", "turn": { "id": "active", "status": "completed" }
+        }}),
+    )
+    .await;
+    assert!(
+        matches!(events.recv().await, Some(Event::Finished { turn, status: TurnStatus::Completed, .. }) if turn.native_id == "active")
+    );
+
+    let next = tokio::spawn(async move { transport.request("thread/list", json!({})).await });
+    let request = read(&mut input).await;
+    send(
+        &mut output,
+        json!({ "id": request["id"], "result": { "data": [] } }),
+    )
+    .await;
+    assert_eq!(next.await.unwrap(), Ok(json!({ "data": [] })));
+}
+
+#[test]
+fn oversized_envelopes_must_unambiguously_identify_a_success_response() {
+    assert_eq!(oversized_history(br#"{"result":{},"id":5}"#), Ok(5));
+    for frame in [
+        br#"{"id":5,"id":6,"result":{}}"#.as_slice(),
+        br#"{"id":5,"result":{},"method":"turn/completed"}"#,
+        br#"{"id":5,"result":{},"error":{}}"#,
+        br#"{"id":5,"result":{"thread":}}"#,
+        br#"{"id":"5","result":{}}"#,
+    ] {
+        assert_eq!(oversized_history(frame), Err(()));
+    }
+    assert_eq!(
+        super::reject_oversized_history(&mut State::default(), 5),
+        Err(())
+    );
+}
+
+#[tokio::test]
+async fn event_backpressure_keeps_outgoing_frames_live_and_preserves_order() {
+    let (transport, mut events, mut input, mut output) = pair();
+    const EVENT_COUNT: usize = 32;
+    let burst = tokio::spawn(async move {
+        for index in 0..EVENT_COUNT {
+            send(
+                &mut output,
+                json!({ "method": "thread/closed", "params": { "threadId": index.to_string() } }),
+            )
+            .await;
+        }
+    });
+    timeout(TEST_TIMEOUT, async {
+        while events.len() < events.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let writer = transport.clone();
+    let write = tokio::spawn(async move { writer.send(json!({ "method": "initialized" })).await });
+    assert_eq!(read(&mut input).await, json!({ "method": "initialized" }));
+    assert_eq!(write.await.unwrap(), Ok(()));
+    for index in 0..EVENT_COUNT {
+        let event = timeout(TEST_TIMEOUT, events.recv()).await.unwrap();
+        assert!(
+            matches!(event, Some(Event::Released { session_id }) if session_id == index.to_string())
+        );
+    }
+    burst.await.unwrap();
 }
 
 #[tokio::test]
@@ -305,13 +434,13 @@ async fn server_request_id_capacity_keeps_the_reuse_fence_closed() {
             .collect(),
         ..State::default()
     };
-    let (events, mut receiver) = mpsc::channel(8);
+    let mut events = VecDeque::new();
     let (read_side, mut write_side) = duplex(4096);
     let mut input = BufReader::new(read_side);
     for (request_id, expected_code) in [(7, -32600), (MAX_SERVER_REQUEST_IDS, -32603)] {
         receive(
             &mut write_side,
-            &events,
+            &mut events,
             &mut state,
             json!({
                 "id": request_id, "method": "item/commandExecution/requestApproval",
@@ -325,7 +454,7 @@ async fn server_request_id_capacity_keeps_the_reuse_fence_closed() {
     }
     assert_eq!(state.seen_server_requests.len(), MAX_SERVER_REQUEST_IDS);
     assert!(state.interactions.is_empty());
-    assert!(receiver.try_recv().is_err());
+    assert!(events.is_empty());
 }
 
 #[tokio::test]

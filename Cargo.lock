@@ -534,6 +534,7 @@ dependencies = [
  "chrono",
  "omuvo-agent-core",
  "omuvo-protocol",
+ "serde",
  "serde_json",
  "tokio",
 ]

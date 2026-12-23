@@ -9,22 +9,16 @@ use std::{
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use omuvo_agent_core::{
     Action, Event, NativeError as Error, NativeHistory, NativeSession, NativeSessionPage, Profile,
-    StartOutcome, TurnIdentity,
+    SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED,
+    SESSION_MAX_TURNS_PER_PROCESS, StartOutcome, TurnIdentity, TurnTimeouts,
 };
 use omuvo_protocol::{Earlier, Id, TurnStatus};
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
-
-const MAX_ACTIVE: usize = 8;
-const MAX_PROCESSES: usize = 16;
-const MAX_PROCESS_TURNS: usize = 32;
-const MAX_RESERVED: usize = 128;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub fn default_profile() -> Profile {
     Profile {
@@ -49,6 +43,7 @@ struct Inner {
     executable: PathBuf,
     history: history::Directory,
     events: mpsc::Sender<Event>,
+    timeouts: TurnTimeouts,
     sessions: Mutex<Sessions>,
 }
 
@@ -94,14 +89,39 @@ impl PiAdapter {
         let sessions = env::var_os("PI_CODING_AGENT_SESSION_DIR")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
-        Self::open_with_config(executable, workspace, config, sessions).await
+        Self::open_configured(
+            executable,
+            workspace,
+            config,
+            sessions,
+            TurnTimeouts::from_environment()?,
+        )
+        .await
     }
 
+    #[cfg(all(test, unix))]
     async fn open_with_config(
         executable: &Path,
         workspace: &Path,
         config: PathBuf,
         sessions: Option<PathBuf>,
+    ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
+        Self::open_configured(
+            executable,
+            workspace,
+            config,
+            sessions,
+            TurnTimeouts::default(),
+        )
+        .await
+    }
+
+    async fn open_configured(
+        executable: &Path,
+        workspace: &Path,
+        config: PathBuf,
+        sessions: Option<PathBuf>,
+        timeouts: TurnTimeouts,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
         let executable = if executable.components().count() > 1 {
             executable.canonicalize().map_err(|_| Error::Unavailable)?
@@ -116,6 +136,7 @@ impl PiAdapter {
                 executable,
                 history: directory,
                 events,
+                timeouts,
                 sessions: Mutex::default(),
             })),
             receiver,
@@ -161,7 +182,7 @@ impl PiAdapter {
     pub async fn create(&self, cwd: &Path) -> Result<Option<NativeSession>, Error> {
         let cwd = self.0.history.workspace_path(cwd)?;
         let mut state = self.0.sessions.lock().map_err(|_| Error::Unavailable)?;
-        if state.reserved.len() >= MAX_RESERVED {
+        if state.reserved.len() >= SESSION_MAX_RESERVED {
             return Err(Error::Busy);
         }
         let id = Uuid::new_v4();
@@ -216,7 +237,7 @@ impl PiAdapter {
             .values()
             .filter(|process| process.active.is_some())
             .count()
-            >= MAX_ACTIVE
+            >= SESSION_MAX_ACTIVE
         {
             return Err(Error::Busy);
         }
@@ -242,7 +263,7 @@ impl PiAdapter {
             return Err(Error::InvalidRequest);
         }
         if !state.processes.contains_key(&session) {
-            if state.processes.len() >= MAX_PROCESSES {
+            if state.processes.len() >= SESSION_MAX_PROCESSES {
                 return Err(Error::Busy);
             }
             let process = self.launch_process(session, cwd.clone(), path.as_deref())?;
@@ -296,24 +317,25 @@ impl PiAdapter {
         let (closed, observed) = watch::channel(false);
         let events = self.0.events.clone();
         let adapter = Arc::downgrade(&self.0);
+        let timeouts = self.0.timeouts;
         let directory = cwd.clone();
         tokio::spawn(async move {
             let mut terminal = None;
-            for index in 0..MAX_PROCESS_TURNS {
+            for index in 0..SESSION_MAX_TURNS_PER_PROCESS {
                 let prompt = tokio::select! {
                     prompt = queue.recv() => prompt,
                     () = connection.wait_for_disconnect() => None,
                     _ = &mut stopped => None,
-                    () = tokio::time::sleep(IDLE_TIMEOUT) => None,
+                    () = tokio::time::sleep(SESSION_IDLE_TIMEOUT) => None,
                     () = events.closed() => None,
                 };
                 let Some(prompt) = prompt else { break };
                 let mut turn =
                     rpc::Turn::new(session, prompt.turn.clone(), &events, adapter.clone());
                 let status = turn
-                    .drive(&mut connection, &directory, prompt, index != 0)
+                    .drive(&mut connection, &directory, prompt, index != 0, timeouts)
                     .await;
-                if status != TurnStatus::Completed || index + 1 == MAX_PROCESS_TURNS {
+                if status != TurnStatus::Completed || index + 1 == SESSION_MAX_TURNS_PER_PROCESS {
                     terminal = Some((turn, status));
                     break;
                 }

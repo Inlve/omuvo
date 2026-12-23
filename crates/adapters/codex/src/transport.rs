@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
     future::pending,
     process::Stdio,
@@ -14,7 +14,8 @@ use omuvo_agent_core::{
     Event, InteractionHandle, InteractionResolution, TimelineUpdate, TurnIdentity,
 };
 use omuvo_protocol::{ApprovalDecision, Id, Interaction, TurnStatus};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::Command,
@@ -31,6 +32,7 @@ use crate::{
 mod tests;
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ISOLATABLE_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 64;
 const EARLY_EVENT_BYTES: usize = 128 * 1024;
 const MAX_SERVER_REQUEST_IDS: usize = 4096;
@@ -66,6 +68,7 @@ pub(crate) enum Error {
     Unavailable,
     Busy,
     InvalidRequest,
+    HistoryTooLarge,
     NativeRejected { code: i64 },
     OutcomeUnknown,
 }
@@ -77,6 +80,7 @@ impl fmt::Display for Error {
             Self::Unavailable => formatter.write_str("Codex app-server is unavailable"),
             Self::Busy => formatter.write_str("Codex app-server request queue is full"),
             Self::InvalidRequest => formatter.write_str("invalid Codex adapter request"),
+            Self::HistoryTooLarge => formatter.write_str("Codex history exceeds the frame limit"),
             Self::NativeRejected { code } => {
                 write!(formatter, "Codex rejected the request ({code})")
             }
@@ -138,11 +142,12 @@ impl Transport {
                 stdin,
                 BufReader::new(stdout),
                 frame_receiver,
-                event_sender,
+                event_sender.clone(),
                 timeout,
             )
             .await;
             let _ = child.kill().await;
+            drop(event_sender);
         });
 
         Ok((
@@ -254,6 +259,7 @@ struct PendingStart {
 #[derive(Default)]
 struct State {
     replies: HashMap<u64, Reply>,
+    history_reads: VecDeque<u64>,
     interactions: HashMap<RequestId, PendingInteraction>,
     seen_server_requests: HashSet<RequestId>,
     starts: HashMap<u64, (Instant, PendingStart)>,
@@ -278,6 +284,8 @@ async fn supervise(
 ) {
     let mut state = State::default();
     let mut line = Vec::new();
+    let mut queued = VecDeque::new();
+    let mut drain_deadline = None;
     loop {
         let next_expiration = state.starts.values().map(|(deadline, _)| *deadline).min();
         let result = tokio::select! {
@@ -285,17 +293,33 @@ async fn supervise(
                 let Some(frame) = frame else { break };
                 write_frame(&mut output, frame, &mut state).await
             }
-            message = read_frame(&mut input, &mut line) => {
+            message = read_frame(&mut input, &mut line), if queued.is_empty() => {
                 let Ok(message) = message else { break };
-                receive(&mut output, &events, &mut state, message, timeout).await
+                match message {
+                    Incoming::Message(message) => {
+                        receive(&mut output, &mut queued, &mut state, message, timeout).await
+                    }
+                    Incoming::OversizedHistory(id) => reject_oversized_history(&mut state, id),
+                }
+            }
+            permit = events.reserve(), if !queued.is_empty() => {
+                let Ok(permit) = permit else { break };
+                let Some(event) = queued.pop_front() else { break };
+                permit.send(event);
+                drain_deadline = None;
+                Ok(())
             }
             _ = wait_for_expiration(next_expiration) => {
-                expire_starts(&mut output, &events, &mut state, timeout).await
+                expire_starts(&mut output, &mut queued, &mut state, timeout).await
             }
+            _ = wait_for_expiration(drain_deadline) => break,
             _ = events.closed() => break,
         };
         if result.is_err() {
             break;
+        }
+        if !queued.is_empty() {
+            drain_deadline.get_or_insert_with(|| Instant::now() + timeout);
         }
     }
 }
@@ -309,7 +333,7 @@ async fn wait_for_expiration(deadline: Option<Instant>) {
 
 async fn expire_starts(
     output: &mut (impl AsyncWrite + Unpin),
-    events: &mpsc::Sender<Event>,
+    events: &mut VecDeque<Event>,
     state: &mut State,
     timeout: Duration,
 ) -> Result<(), ()> {
@@ -331,10 +355,23 @@ async fn expire_starts(
     Ok(())
 }
 
+enum Incoming {
+    Message(Value),
+    OversizedHistory(u64),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryEnvelope<'a> {
+    id: u64,
+    result: &'a RawValue,
+    jsonrpc: Option<&'a str>,
+}
+
 async fn read_frame(
     input: &mut (impl AsyncBufRead + Unpin),
     line: &mut Vec<u8>,
-) -> Result<Value, ()> {
+) -> Result<Incoming, ()> {
     loop {
         let chunk = input.fill_buf().await.map_err(|_| ())?;
         if chunk.is_empty() {
@@ -342,17 +379,46 @@ async fn read_frame(
         }
         let end = chunk.iter().position(|byte| *byte == b'\n');
         let len = end.map_or(chunk.len(), |index| index + 1);
-        if line.len() + len > MAX_FRAME_BYTES {
+        if line.len() + len > MAX_ISOLATABLE_FRAME_BYTES {
             return Err(());
         }
         line.extend_from_slice(&chunk[..len]);
         input.consume(len);
         if end.is_some() {
-            let parsed = serde_json::from_slice(line).map_err(|_| ());
-            line.clear();
-            return parsed;
+            if line.len() <= MAX_FRAME_BYTES {
+                let parsed = serde_json::from_slice(line).map_err(|_| ());
+                line.clear();
+                return parsed.map(Incoming::Message);
+            }
+            let parsed = oversized_history(line);
+            *line = Vec::new();
+            return parsed.map(Incoming::OversizedHistory);
         }
     }
+}
+
+fn oversized_history(line: &[u8]) -> Result<u64, ()> {
+    let text = std::str::from_utf8(line).map_err(|_| ())?;
+    let envelope: HistoryEnvelope<'_> = serde_json::from_str(text).map_err(|_| ())?;
+    if envelope.jsonrpc.is_some_and(|version| version != "2.0")
+        || !envelope.result.get().starts_with('{')
+    {
+        return Err(());
+    }
+    Ok(envelope.id)
+}
+
+fn reject_oversized_history(state: &mut State, id: u64) -> Result<(), ()> {
+    let position = state
+        .history_reads
+        .iter()
+        .position(|read| *read == id)
+        .ok_or(())?;
+    state.history_reads.remove(position);
+    if let Some(reply) = state.replies.remove(&id) {
+        let _ = reply.send(Err(Error::HistoryTooLarge));
+    }
+    Ok(())
 }
 
 async fn write_frame(
@@ -396,7 +462,7 @@ async fn write_frame(
             pending_start = start;
             (
                 json!({ "id": id, "method": method, "params": params }),
-                Some(id),
+                Some((id, method == "thread/read")),
                 None,
             )
         }
@@ -418,7 +484,20 @@ async fn write_frame(
         let _ = reply.send(Err(Error::InvalidRequest));
         return Ok(());
     }
-    if let Some(id) = request_id {
+    if let Some((id, is_history_read)) = request_id {
+        if is_history_read {
+            if state.history_reads.len() >= 2 * QUEUE_CAPACITY {
+                let Some(index) = state
+                    .history_reads
+                    .iter()
+                    .position(|read| !state.replies.contains_key(read))
+                else {
+                    return Err(());
+                };
+                state.history_reads.remove(index);
+            }
+            state.history_reads.push_back(id);
+        }
         state.replies.insert(id, reply);
         if let Some(start) = pending_start {
             state.starts.insert(id, (deadline, start));
@@ -508,7 +587,7 @@ async fn write_message(
 
 async fn receive(
     output: &mut (impl AsyncWrite + Unpin),
-    events: &mpsc::Sender<Event>,
+    events: &mut VecDeque<Event>,
     state: &mut State,
     message: Value,
     timeout: Duration,
@@ -523,6 +602,11 @@ async fn receive(
 
     match (id, method) {
         (Some(id), None) => {
+            if let Some(id) = id.as_u64()
+                && let Some(index) = state.history_reads.iter().position(|read| *read == id)
+            {
+                state.history_reads.remove(index);
+            }
             if let Some(id) = id.as_u64()
                 && let Some(reply) = state.replies.remove(&id)
             {
@@ -631,17 +715,15 @@ async fn receive(
                 if pending.thread_id != thread_id {
                     return Err(());
                 }
-                events
-                    .try_send(Event::InteractionResolved {
-                        handle: pending.handle,
-                        session_id: thread_id.to_owned(),
-                        resolution: if pending.decision_written {
-                            InteractionResolution::Responded
-                        } else {
-                            InteractionResolution::Withdrawn
-                        },
-                    })
-                    .map_err(|_| ())?;
+                events.push_back(Event::InteractionResolved {
+                    handle: pending.handle,
+                    session_id: thread_id.to_owned(),
+                    resolution: if pending.decision_written {
+                        InteractionResolution::Responded
+                    } else {
+                        InteractionResolution::Withdrawn
+                    },
+                });
             }
         }
         (None, Some(Value::String(method))) => {
@@ -675,7 +757,7 @@ fn event_turn(event: &mut Event) -> Option<(&str, &mut TurnIdentity)> {
     }
 }
 
-fn publish(events: &mpsc::Sender<Event>, state: &mut State, mut event: Event) -> Result<(), ()> {
+fn publish(events: &mut VecDeque<Event>, state: &mut State, mut event: Event) -> Result<(), ()> {
     if let Some((session_id, _)) = event_turn(&mut event)
         && let Some((_, start)) = state
             .starts
@@ -708,12 +790,13 @@ fn publish(events: &mpsc::Sender<Event>, state: &mut State, mut event: Event) ->
     {
         return Ok(());
     }
-    events.try_send(event).map_err(|_| ())
+    events.push_back(event);
+    Ok(())
 }
 
 async fn finish_start(
     output: &mut (impl AsyncWrite + Unpin),
-    events: &mpsc::Sender<Event>,
+    events: &mut VecDeque<Event>,
     state: &mut State,
     start: PendingStart,
     result: Option<&Value>,
@@ -741,13 +824,11 @@ async fn finish_start(
     if terminal.is_none()
         && let Some(turn) = acknowledged.as_ref()
     {
-        events
-            .try_send(Event::Started {
-                session_id: start.session_id.clone(),
-                turn: turn.clone(),
-                user: None,
-            })
-            .map_err(|_| ())?;
+        events.push_back(Event::Started {
+            session_id: start.session_id.clone(),
+            turn: turn.clone(),
+            user: None,
+        });
     }
     let mut updates = Vec::new();
     let mut timeline_open = true;
@@ -786,7 +867,7 @@ async fn finish_start(
                 _ => {}
             }
         } else if terminal.is_none() && !matches!(event, Event::Started { .. }) {
-            events.try_send(event).map_err(|_| ())?;
+            events.push_back(event);
         }
     }
     if let (Some(status), Some(turn)) = (terminal, acknowledged) {
@@ -805,7 +886,7 @@ async fn finish_start(
                 updates,
             }
         };
-        events.try_send(event).map_err(|_| ())?;
+        events.push_back(event);
     }
     Ok(())
 }

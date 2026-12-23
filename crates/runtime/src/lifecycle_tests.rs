@@ -150,7 +150,7 @@ impl Fixture {
     }
 
     async fn send(&self, profile: &Id, event: Event) {
-        self.runtime.native_event(profile, event).await;
+        self.runtime.native_event(profile, event, None).await;
     }
 }
 
@@ -820,11 +820,36 @@ fn disconnect_keeps_only_dispatched_reservations_unknown_and_is_profile_scoped()
     let profile = new_id();
     let reserved = fixture.session(&profile);
     let dispatched = fixture.session(&profile);
+    let detached = fixture.session(&profile);
     let surviving = fixture.session(&new_id());
     let (_, reserved_op, _) = fixture.reserve(&reserved, false, false);
-    let (_, dispatched_op, _) = fixture.reserve(&dispatched, true, false);
+    let (dispatched_turn, dispatched_op, stop) = fixture.reserve(&dispatched, true, true);
     let (_, surviving_op, _) = fixture.reserve(&surviving, true, false);
-    fixture.runtime.native_disconnected(profile.as_str());
+    let release = new_id();
+    {
+        let mut state = fixture.runtime.state();
+        let session = state.sessions.get_mut(&reserved).unwrap();
+        session.loaded = true;
+        session.preparing = true;
+        session.lease_releasing = true;
+        session.lease_release_id = Some(release.clone());
+        let empty = state.sessions.get_mut(&detached).unwrap();
+        empty.loaded = true;
+        empty.fresh = true;
+        empty.last_write = Some(Instant::now() - Duration::from_secs(61));
+        fixture.runtime.native_disconnected(&mut state, &profile);
+    }
+    fixture
+        .runtime
+        .apply_release_outcome(&reserved, &release, true);
+    assert!(!fixture.runtime.confirm_start(
+        &dispatched,
+        &identity("late native turn", Some(dispatched_turn.clone())),
+        Some(&dispatched_turn),
+        None,
+        Some((TurnStatus::Completed, Vec::new())),
+    ));
+    fixture.runtime.reap_leases();
     assert_eq!(fixture.status(&reserved), TurnStatus::Failed);
     assert_eq!(fixture.status(&dispatched), TurnStatus::Unknown);
     assert_eq!(fixture.status(&surviving), TurnStatus::Starting);
@@ -834,7 +859,13 @@ fn disconnect_keeps_only_dispatched_reservations_unknown_and_is_profile_scoped()
         OperationStatus::OutcomeUnknown
     );
     assert_eq!(fixture.receipt(&surviving_op), OperationStatus::InProgress);
+    assert_eq!(fixture.receipt(&stop.unwrap()), OperationStatus::Failed);
     let state = fixture.runtime.state();
+    assert!(!state.sessions[&reserved].loaded);
+    assert!(!state.sessions[&reserved].preparing);
+    assert!(!state.sessions[&reserved].lease_releasing);
+    assert!(!state.sessions.contains_key(&detached));
+    assert!(state.sessions[&dispatched].active.is_none());
     assert!(state.store.active_turn(&reserved).unwrap().is_none());
     assert!(state.store.active_turn(&dispatched).unwrap().is_some());
 }

@@ -356,6 +356,12 @@ impl TurnControls {
         self.approval.is_some()
     }
 
+    pub(crate) fn awaiting_decision(&self) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(|approval| approval.answer.is_some())
+    }
+
     pub(crate) fn take_follow_up(&mut self) -> bool {
         std::mem::take(&mut self.follow_up)
     }

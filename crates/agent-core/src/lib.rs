@@ -2,6 +2,12 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use omuvo_protocol::{Earlier, Id, Interaction, TimelineItem, TurnStatus, UtcTimestamp};
 
+mod supervision;
+pub use supervision::{
+    SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED,
+    SESSION_MAX_TURNS_PER_PROCESS, TURN_DISPATCH_TIMEOUT, TurnTimeouts, TurnWatchdog,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     ListHistory,
