@@ -1,4 +1,5 @@
 mod events;
+mod models;
 mod projection;
 mod transport;
 
@@ -38,7 +39,27 @@ pub fn default_profile() -> Profile {
 #[derive(Clone)]
 pub struct CodexAdapter {
     transport: Transport,
-    supports_images: bool,
+    features: NativeFeatures,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct NativeFeatures {
+    inline_images: bool,
+    model_overrides: bool,
+}
+
+impl NativeFeatures {
+    fn from_handshake(initialized: &Value) -> Self {
+        match field(initialized, "userAgent")
+            .and_then(|agent| agent.split_ascii_whitespace().next())
+        {
+            Some("omuvo/0.172.0") => Self {
+                inline_images: true,
+                model_overrides: true,
+            },
+            _ => Self::default(),
+        }
+    }
 }
 
 impl CodexAdapter {
@@ -64,12 +85,9 @@ impl CodexAdapter {
                 }),
             )
             .await?;
-        let supports_images = field(&initialized, "userAgent")
-            .and_then(|agent| agent.split_ascii_whitespace().next())
-            .is_some_and(|product| product == "omuvo/0.172.0");
         let adapter = Self {
             transport,
-            supports_images,
+            features: NativeFeatures::from_handshake(&initialized),
         };
         adapter
             .transport
@@ -79,7 +97,7 @@ impl CodexAdapter {
     }
 
     pub fn supports_images(&self) -> bool {
-        self.supports_images
+        self.features.inline_images
     }
 
     pub async fn list(
@@ -216,21 +234,26 @@ impl CodexAdapter {
     ) -> Result<StartOutcome, NativeError> {
         let mut input = vec![json!({ "type": "text", "text": prompt.text, "text_elements": [] })];
         if let Some(encoded) = &prompt.png_base64 {
-            if !self.supports_images {
+            if !self.supports_images() {
                 return Err(NativeError::Unsupported);
             }
             input.push(
                 json!({ "type": "image", "url": format!("data:image/png;base64,{encoded}") }),
             );
         }
+        let mut params = json!({ "threadId": thread_id, "input": input });
+        if let Some(model) = &prompt.model {
+            if !self.features.model_overrides {
+                return Err(NativeError::Unsupported);
+            }
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &prompt.effort {
+            params["effort"] = json!(effort);
+        }
         let result = self
             .transport
-            .request_start(
-                "turn/start",
-                json!({ "threadId": thread_id, "input": input }),
-                thread_id,
-                public_turn,
-            )
+            .request_start("turn/start", params, thread_id, public_turn)
             .await?;
         native_id(&result["turn"], "id").ok_or(NativeError::OutcomeUnknown)?;
         Ok(StartOutcome::Reported)

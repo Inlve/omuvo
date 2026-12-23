@@ -1,7 +1,7 @@
 use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use omuvo_agent_core::StartOutcome;
-use omuvo_protocol::{Id, TimelineItem, TurnStatus};
+use omuvo_protocol::{Id, TextStatus, TimelineItem, TurnStatus};
 use serde_json::json;
 use tokio::{sync::mpsc, time::timeout};
 
@@ -428,6 +428,32 @@ fn reads_the_native_leaf_only_with_stable_turn_and_item_keys() {
     assert_eq!(turn.items[1].key.value, "10000000");
     assert!(
         matches!(&turn.items[1].projection, TimelineItem::Assistant { text, .. } if text == "active branch")
+    );
+}
+
+#[test]
+fn history_projects_tool_status_without_payload_or_abandoned_branch() {
+    let fixture = Fixture::new();
+    let id = Uuid::new_v4();
+    fixture.write(id, &fixture.cwd, &[
+        json!({"type":"message","id":"10000000","parentId":null,"message":{"role":"user","content":"test"}}),
+        json!({"type":"message","id":"20000000","parentId":"10000000","message":{"role":"assistant","content":[{"type":"toolCall","id":"abandoned","name":"bash"}]}}),
+        json!({"type":"message","id":"30000000","parentId":"10000000","message":{"role":"assistant","content":[{"type":"toolCall","id":"read-abc","name":"read","arguments":{"path":"/private/secret"}}]}}),
+        json!({"type":"message","id":"40000000","parentId":"30000000","message":{"role":"toolResult","toolCallId":"read-abc","isError":false,"content":"private result"}}),
+        json!({"type":"message","id":"50000000","parentId":"40000000","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}]}}),
+    ]);
+    let history = fixture.directory().read(id).unwrap();
+    assert_eq!(history.turns.len(), 1);
+    let turn = &history.turns[0];
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.items.len(), 3);
+    assert!(matches!(
+        &turn.items[1].projection,
+        TimelineItem::Tool { tool_kind, status: TextStatus::Completed, text: None, exit_code: None, .. }
+            if tool_kind == "read"
+    ));
+    assert!(
+        matches!(&turn.items[2].projection, TimelineItem::Assistant { text, .. } if text == "done")
     );
 }
 

@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat};
-use omuvo_agent_core::{ItemKey, NativeHistoryTurn, NativeItem};
+use omuvo_agent_core::{ItemKey, NativeHistoryTurn, NativeItem, ToolHistory};
 use omuvo_protocol::{TextStatus, TimelineItem, TurnStatus, UtcTimestamp};
 use serde_json::Value;
 
@@ -356,6 +356,7 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
         branch.push((id, entry));
     }
     let mut turns: VecDeque<NativeHistoryTurn> = VecDeque::new();
+    let mut tools = ToolHistory::default();
     for (id, entry) in branch.into_iter().rev() {
         if entry["type"] != "message" {
             continue;
@@ -366,6 +367,7 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                 let Some(text) = public_text(&message["content"]) else {
                     continue;
                 };
+                append_tools(turns.back_mut(), std::mem::take(&mut tools))?;
                 if turns.len() == HISTORY_TURNS {
                     earlier = true;
                     turns.pop_front();
@@ -384,6 +386,16 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                     continue;
                 };
                 let user = Id::new(&turn.identity.native_id).map_err(|_| Error::Unavailable)?;
+                if let Some(content) = message["content"].as_array() {
+                    for block in content {
+                        if block["type"] == "toolCall"
+                            && let (Some(id), Some(name)) =
+                                (block["id"].as_str(), block["name"].as_str())
+                        {
+                            tools.started(id, name);
+                        }
+                    }
+                }
                 turn.status = assistant_outcome(message);
                 let status = match turn.status {
                     TurnStatus::Completed => TextStatus::Completed,
@@ -396,9 +408,17 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
                     turn.items.push(item(&user, &user, &text, Some(status)));
                 }
             }
+            Some("toolResult") => {
+                if let (Some(id), Some(failed)) =
+                    (message["toolCallId"].as_str(), message["isError"].as_bool())
+                {
+                    tools.finished(id, failed);
+                }
+            }
             _ => {}
         }
     }
+    append_tools(turns.back_mut(), tools)?;
     Ok((
         turns.into(),
         if earlier {
@@ -407,6 +427,20 @@ fn transcript(mut file: File) -> Result<(Vec<NativeHistoryTurn>, Earlier), Error
             Earlier::None
         },
     ))
+}
+
+fn append_tools(turn: Option<&mut NativeHistoryTurn>, tools: ToolHistory) -> Result<(), Error> {
+    if let Some(turn) = turn {
+        let id = Id::new(&turn.identity.native_id).map_err(|_| Error::Unavailable)?;
+        let before_reply = turn
+            .items
+            .partition_point(|item| item.key.domain != "pi-assistant");
+        turn.items.splice(
+            before_reply..before_reply,
+            tools.items("pi-history-tool", &id),
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn item(

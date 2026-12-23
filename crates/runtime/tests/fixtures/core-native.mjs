@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const workspace = __OMUVO_WORKSPACE__;
@@ -29,8 +29,31 @@ input.on('line', (line) => {
   switch (request.method) {
     case 'initialize':
       reply(
-        process.env.OMUVO_TEST_IMAGE_AGENT ? { userAgent: process.env.OMUVO_TEST_IMAGE_AGENT } : {},
+        existsSync(workspace + '/model-catalog')
+          ? { userAgent: 'omuvo/0.172.0 fixture' }
+          : process.env.OMUVO_TEST_IMAGE_AGENT
+            ? { userAgent: process.env.OMUVO_TEST_IMAGE_AGENT }
+            : {},
       );
+      break;
+    case 'model/list':
+      assert.deepEqual(request.params, { limit: 32, includeHidden: false });
+      reply({
+        data: [
+          {
+            model: 'fixture-model',
+            hidden: false,
+            displayName: 'Fixture model',
+            supportedReasoningEfforts: (existsSync(workspace + '/stale-catalog')
+              ? ['low', 'ultra']
+              : ['low', 'high', 'ultra']
+            ).map((reasoningEffort) => ({ reasoningEffort })),
+            inputModalities: ['text'],
+          },
+          { model: 'hidden-model', hidden: true },
+        ],
+        nextCursor: null,
+      });
       break;
     case 'thread/list':
       reply({ data: [thread], nextCursor: null });
@@ -42,6 +65,15 @@ input.on('line', (line) => {
     case 'turn/start':
       if (active) throw new Error('duplicate native start');
       active = true;
+      if (existsSync(workspace + '/model-catalog')) {
+        assert.equal(request.params.model, 'fixture-model');
+        assert.equal(request.params.effort, 'high');
+        notify('turn/started', { threadId: thread.id, turn });
+        reply({ turn });
+        active = false;
+        notify('turn/completed', { threadId: thread.id, turn: { ...turn, status: 'completed' } });
+        break;
+      }
       if (process.env.OMUVO_TEST_IMAGE_FIXTURE) {
         assert.deepEqual(request.params.input, [
           { type: 'text', text: 'describe fixture', text_elements: [] },

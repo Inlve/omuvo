@@ -20,4 +20,6 @@ SDK 也会请求 `Agent.profileStatus`。支持此能力的运行层返回各 Pr
 
 创建会话、提交或停止轮次、答复交互经运行层接受后会返回操作回执。resource_exhausted 等明确拒绝会直接返回。遇到 unavailable、internal_error 等结果不确定的情况，SDK 用原操作 ID 查询回执，不自动重发写操作。查询无法确认结果时返回带原操作 ID 的 outcome_unknown。提交轮次的回执确认成功后，再清除草稿。订阅、历史投影和待处理请求均存放在内存中。
 
+由用户主动触发 `inspect(profileId)`，读取所选 Profile 声明的权限策略和模型选项。SDK 校验回显的 Profile ID，连接已协商查询能力才提交显式模型或强度。运行层仍须核验 Profile 和当前轮次能否使用这些选项。
+
 运行 pnpm --filter @omuvo/client test 验证传输故障场景，运行 pnpm --filter @omuvo/client typecheck 检查浏览器 SDK 的 TypeScript 类型。

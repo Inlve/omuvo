@@ -82,7 +82,7 @@ async fn sets_zero_unload_delay_on_managed_threads() {
     let (transport, _events, mut input, mut output) = pair();
     let adapter = crate::CodexAdapter {
         transport,
-        supports_images: false,
+        features: Default::default(),
     };
     let calls = tokio::spawn(async move {
         let cwd = std::env::temp_dir();

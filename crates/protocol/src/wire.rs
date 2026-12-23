@@ -13,6 +13,10 @@ pub const MAX_HISTORY_PAGE_BYTES: usize = 28 * 1024;
 pub const MAX_PROMPT_BYTES: usize = 8192;
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024;
 pub const MAX_IMAGE_DIMENSION: usize = 2048;
+pub const MAX_AGENT_MODELS: usize = 32;
+pub const MAX_AGENT_EFFORTS: usize = 8;
+pub const MAX_AGENT_COMMANDS: usize = 32;
+pub const MAX_AGENT_OPTION_BYTES: usize = 128;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 macro_rules! string_type {
@@ -269,6 +273,7 @@ object!(ErrorDetails {
 });
 object!(WireError { code: ErrorCode, } optional { message: String, details: ErrorDetails, });
 object!(HelloParams { supported_versions: Vec<Id>, requested_capabilities: Vec<Id>, });
+object!(AgentInspectParams { profile_id: Id });
 object!(OperationGetParams { operation_id: Id });
 object!(SessionListParams {} optional { cursor: Id, archived: bool, limit: PositiveSafeInteger, });
 object!(SessionCreateParams {} optional { profile_id: Id, workspace_id: Id, });
@@ -284,13 +289,13 @@ object!(TurnStartParams {
     session_id: Id,
     expected_revision: Id,
     text: Prompt,
-});
+} optional { model: Id, effort: Id, });
 object!(TurnStartImageParams {
     session_id: Id,
     expected_revision: Id,
     text: Prompt,
     png_base64: String,
-});
+} optional { model: Id, effort: Id, });
 object!(TurnStopParams {
     session_id: Id,
     turn_id: Id,
@@ -325,6 +330,7 @@ macro_rules! requests {
 
 requests! {
     Hello = "Protocol.hello": HelloParams;
+    AgentInspect = "Agent.inspect": AgentInspectParams;
     OperationGet = "Operation.get": OperationGetParams;
     SessionList = "Session.list": SessionListParams;
     SessionCreate = "Session.create": SessionCreateParams, operation_id;
@@ -339,6 +345,8 @@ requests! {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 pub enum Capability {
+    #[serde(rename = "Agent.inspect")]
+    AgentInspect,
     #[serde(rename = "Operation.get")]
     OperationGet,
     #[serde(rename = "Session.list")]
@@ -385,6 +393,31 @@ object!(AgentProfile {
     profile_id: Id,
     agent_kind: String,
     label: String,
+});
+string_enum!(ToolPolicy, "snake_case", ReadOnly, AskRead, Disabled);
+string_enum!(
+    CatalogStatus,
+    "lowercase",
+    Available,
+    Unsupported,
+    Unavailable,
+    Partial
+);
+object!(ModelOption {
+    model: Id,
+    label: String,
+    efforts: Vec<Id>,
+    image: bool,
+});
+object!(AgentInspectResult {
+    profile_id: Id,
+    policy: ToolPolicy,
+    tools: bool,
+    mcp: bool,
+    skills: bool,
+    commands: Vec<Id>,
+    models: Vec<ModelOption>,
+    model_status: CatalogStatus,
 });
 object!(ProfileStatus {
     profile_id: Id,
@@ -600,6 +633,7 @@ object!(OperationReceipt { operation_id: Id, status: OperationStatus, query_unti
 #[serde(untagged)]
 pub enum ResponseResult {
     Hello(HelloResult),
+    AgentInspect(AgentInspectResult),
     SessionList(SessionListResult),
     Subscribe(SessionSubscribeResult),
     History(SessionHistoryResult),
@@ -711,6 +745,7 @@ impl Request {
     pub fn request_id(&self) -> &Id {
         match self {
             Self::Hello { request_id, .. }
+            | Self::AgentInspect { request_id, .. }
             | Self::OperationGet { request_id, .. }
             | Self::SessionList { request_id, .. }
             | Self::SessionCreate { request_id, .. }
@@ -728,6 +763,7 @@ impl Request {
         use crate::Method;
         match self {
             Self::Hello { .. } => None,
+            Self::AgentInspect { .. } => Some(Method::AgentInspect),
             Self::OperationGet { .. } => Some(Method::OperationGet),
             Self::SessionList { .. } => Some(Method::SessionList),
             Self::SessionCreate { .. } => Some(Method::SessionCreate),
@@ -807,9 +843,13 @@ impl Message {
                         .iter()
                         .all(|answer| !answer.values.is_empty() && unique(answer.values.iter()))
             }
+            Self::Request(Request::TurnStart { params, .. }) => {
+                valid_turn_options(params.model.as_ref(), params.effort.as_ref())
+            }
             Self::Request(Request::TurnStartImage { params, .. }) => {
                 params.text.as_str().len() <= MAX_PROMPT_BYTES
                     && valid_image_base64(&params.png_base64)
+                    && valid_turn_options(params.model.as_ref(), params.effort.as_ref())
             }
             Self::Response(Response::Error(response)) => response.error.valid_shape(),
             Self::Response(Response::Success(response)) => match &response.result {
@@ -845,6 +885,7 @@ impl Message {
                     .as_deref()
                     .is_none_or(valid_profile_status),
                 ResponseResult::History(history) => history.valid_shape(),
+                ResponseResult::AgentInspect(inspection) => inspection.valid_shape(),
                 ResponseResult::Receipt(receipt) => {
                     (receipt.status == OperationStatus::Failed) == receipt.error.is_some()
                         && receipt.error.as_ref().is_none_or(WireError::valid_shape)
@@ -871,6 +912,42 @@ impl SessionHistoryResult {
                 .all(|item| item.item_id() != &self.before_item_id)
             && serde_json::to_vec(items).is_ok_and(|bytes| bytes.len() <= MAX_HISTORY_PAGE_BYTES)
     }
+}
+
+impl AgentInspectResult {
+    fn valid_shape(&self) -> bool {
+        self.commands.len() <= MAX_AGENT_COMMANDS
+            && unique(self.commands.iter())
+            && self.commands.iter().all(valid_agent_option_id)
+            && self.models.len() <= MAX_AGENT_MODELS
+            && (!matches!(
+                self.model_status,
+                CatalogStatus::Unsupported | CatalogStatus::Unavailable
+            ) || self.models.is_empty())
+            && unique(self.models.iter().map(|option| &option.model))
+            && self.models.iter().all(|option| {
+                valid_agent_option_id(&option.model)
+                    && valid_agent_option(&option.label)
+                    && option.efforts.len() <= MAX_AGENT_EFFORTS
+                    && unique(option.efforts.iter())
+                    && option.efforts.iter().all(valid_agent_option_id)
+            })
+    }
+}
+
+fn valid_agent_option(value: &str) -> bool {
+    value.len() <= MAX_AGENT_OPTION_BYTES
+        && !value.trim().is_empty()
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_agent_option_id(id: &Id) -> bool {
+    valid_agent_option(id.as_str())
+}
+
+fn valid_turn_options(model: Option<&Id>, effort: Option<&Id>) -> bool {
+    model.is_none_or(valid_agent_option_id)
+        && effort.is_none_or(|effort| model.is_some() && valid_agent_option_id(effort))
 }
 
 impl SessionActivity {

@@ -7,7 +7,9 @@ use omuvo_agent_core::{
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
-use omuvo_protocol::{ErrorCode, ErrorReason, Id, Method, WireError};
+use omuvo_protocol::{
+    AgentInspectResult, CatalogStatus, ErrorCode, ErrorReason, Id, Method, ToolPolicy, WireError,
+};
 use tokio::sync::mpsc;
 
 use crate::{public_error, reason};
@@ -128,6 +130,7 @@ impl Agent {
 
 pub(crate) fn profile_supports_method(profile: &Profile, method: Method) -> bool {
     let action = match method {
+        Method::AgentInspect => Action::StartTurn,
         Method::SessionList => Action::ListHistory,
         Method::SessionSubscribe | Method::SessionHistory => Action::ReadHistory,
         Method::SessionCreate => Action::CreateSession,
@@ -169,6 +172,23 @@ impl From<NativeError> for Error {
 }
 
 impl Backend {
+    pub async fn validate_options(&self, input: &TurnInput) -> Result<(), Error> {
+        if input.model.is_none() {
+            return Ok(());
+        }
+        let Self::Codex(adapter) = self else {
+            return Err(NativeError::Unsupported.into());
+        };
+        let (status, models) = adapter.models().await;
+        if status == CatalogStatus::Unavailable {
+            return Err(NativeError::Unavailable.into());
+        }
+        if !models.iter().any(|option| input.matches_model(option)) {
+            return Err(NativeError::Unsupported.into());
+        }
+        Ok(())
+    }
+
     pub async fn list(
         &self,
         archived: bool,
@@ -271,5 +291,41 @@ impl Backend {
                     || adapter.is_loaded(id).await == Ok(false)
             }
         }
+    }
+}
+
+impl crate::Runtime {
+    pub(crate) async fn inspect_agent(
+        &self,
+        profile_id: Id,
+    ) -> crate::state::Result<(AgentInspectResult, u64)> {
+        let agent = self.require_action(Some(&profile_id), Action::StartTurn)?;
+        let binding = agent.binding()?;
+        let (policy, model_status, models) = match &binding.backend {
+            Backend::Codex(adapter) => {
+                let (status, models) = adapter.models().await;
+                (ToolPolicy::ReadOnly, status, models)
+            }
+            Backend::Claude(_) if agent.profile.supports(Action::Respond) => {
+                (ToolPolicy::AskRead, CatalogStatus::Unsupported, Vec::new())
+            }
+            _ => (ToolPolicy::Disabled, CatalogStatus::Unsupported, Vec::new()),
+        };
+        if !agent.is_current(binding.generation) {
+            return Err(reason(ErrorReason::AgentUnavailable));
+        }
+        Ok((
+            AgentInspectResult {
+                profile_id,
+                tools: policy != ToolPolicy::Disabled,
+                policy,
+                mcp: false,
+                skills: false,
+                commands: Vec::new(),
+                models,
+                model_status,
+            },
+            binding.generation,
+        ))
     }
 }

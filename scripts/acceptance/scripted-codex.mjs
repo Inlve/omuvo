@@ -22,7 +22,7 @@ const history = readingHistory
           type: 'agentMessage',
           text:
             index === 0
-              ? 'Unique archived answer\n\nMath $x^2$\n\n![](https://fixture.invalid/img)\n\n' +
+              ? 'Unique archived answer\n\nMath $x^2$\n\n$$\n\\sum_{i=1}^{n} i\n$$\n\n![](https://fixture.invalid/img)\n\n' +
                 'Reading archive paragraph. '.repeat(139) +
                 '\n\nArchived answer tail'
               : `Reading reply ${index}`,
@@ -121,6 +121,31 @@ input.on('line', (line) => {
     case 'thread/list':
       reply({ data: threads, nextCursor: null });
       break;
+    case 'model/list':
+      if (!composer) {
+        emit({ id: request.id, error: { code: -32601, message: 'unsupported fixture method' } });
+        break;
+      }
+      reply({
+        nextCursor: null,
+        data: [
+          {
+            model: 'fixture-text',
+            displayName: 'Fixture Text',
+            hidden: false,
+            inputModalities: ['text'],
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+          },
+          {
+            model: 'fixture-vision',
+            displayName: 'Fixture Vision',
+            hidden: false,
+            inputModalities: ['text', 'image'],
+            supportedReasoningEfforts: [],
+          },
+        ],
+      });
+      break;
     case 'thread/start': {
       const created = {
         id: `native-new-${threads.length}`,
@@ -140,6 +165,9 @@ input.on('line', (line) => {
     case 'turn/start': {
       if (!thread || active) throw new Error('unexpected native start');
       const text = request.params.input[0].text;
+      if (composer && request.params.model) {
+        record(`native/model:${request.params.model}:${request.params.effort ?? 'default'}`);
+      }
       if (composer && request.params.input[1]?.type === 'image') {
         const url = request.params.input[1].url;
         if (typeof url !== 'string' || !url.startsWith('data:image/png;base64,'))

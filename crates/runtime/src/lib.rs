@@ -36,6 +36,7 @@ const READ_METHODS: &[Method] = &[
     Method::SessionUnsubscribe,
 ];
 const CONTROL_METHODS: &[Method] = &[
+    Method::AgentInspect,
     Method::SessionList,
     Method::SessionHistory,
     Method::SessionSubscribe,
@@ -526,6 +527,19 @@ impl Runtime {
             (client.principal.clone(), client.reports_profile_status)
         };
         match request {
+            Request::AgentInspect { params, .. } => {
+                let (result, generation) = self.inspect_agent(params.profile_id).await?;
+                let mut state = self.state();
+                let client = state
+                    .peers
+                    .get_mut(peer)
+                    .ok_or_else(|| public_error(ErrorCode::Unauthenticated))?;
+                client.inspected_profiles.insert(
+                    result.profile_id.clone(),
+                    (generation, result.models.clone()),
+                );
+                Ok(Some(ResponseResult::AgentInspect(result)))
+            }
             Request::OperationGet { params, .. } => {
                 let state = self.state();
                 let record = state
@@ -669,6 +683,7 @@ impl Workspace {
 
 fn capability(method: Method) -> Capability {
     match method {
+        Method::AgentInspect => Capability::AgentInspect,
         Method::OperationGet => Capability::OperationGet,
         Method::SessionList => Capability::SessionList,
         Method::SessionHistory => Capability::SessionHistory,

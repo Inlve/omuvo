@@ -1,5 +1,35 @@
 [
   {
+    "name": "agent-inspection-must-not-carry-operation-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"inspect\",\"operationId\":\"write\",\"method\":\"Agent.inspect\",\"params\":{\"profileId\":\"profile\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "agent-inspection-rejects-unavailable-catalog-with-models",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"inspect\",\"result\":{\"profileId\":\"profile\",\"policy\":\"read_only\",\"tools\":true,\"mcp\":false,\"skills\":false,\"commands\":[],\"models\":[{\"model\":\"model-a\",\"label\":\"Model A\",\"efforts\":[],\"image\":false}],\"modelStatus\":\"unavailable\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "agent-inspection-rejects-duplicate-effort",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"inspect\",\"result\":{\"profileId\":\"profile\",\"policy\":\"read_only\",\"tools\":true,\"mcp\":false,\"skills\":false,\"commands\":[],\"models\":[{\"model\":\"model-a\",\"label\":\"Model A\",\"efforts\":[\"low\",\"low\"],\"image\":true}],\"modelStatus\":\"available\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "turn-start-effort-requires-model",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"operationId\":\"write\",\"method\":\"Turn.start\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"review\",\"effort\":\"low\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "turn-start-image-rejects-blank-model",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"start\",\"operationId\":\"write\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"review\",\"pngBase64\":\"YQ==\",\"model\":\"　\"}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "image-turn-must-carry-operation-id",
     "valid": false,
     "wire": "{\"kind\":\"request\",\"requestId\":\"img\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"describe\",\"pngBase64\":\"YQ==\"}}",

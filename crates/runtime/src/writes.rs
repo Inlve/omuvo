@@ -9,8 +9,8 @@ use omuvo_agent_core::{
 };
 use omuvo_protocol::{
     ApprovalDecision, Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction,
-    InteractionResponse, MAX_PROMPT_BYTES, OperationDetails, OperationReceipt, OperationStatus,
-    Question, Request, Turn, TurnStatus, WireError,
+    InteractionResponse, MAX_PROMPT_BYTES, Method, OperationDetails, OperationReceipt,
+    OperationStatus, Question, Request, Turn, TurnStatus, WireError,
 };
 
 use crate::{
@@ -33,7 +33,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Dispatch {
     Create(Id, Binding),
-    Start(TurnInput),
+    Start(TurnInput, Option<u64>),
     Stop,
     Interaction(Binding, InteractionHandle, NativeResponse),
 }
@@ -113,20 +113,26 @@ impl Runtime {
             }
             Request::TurnStart { params, .. } => self.validate_start(
                 &mut state,
+                peer,
                 params.session_id,
                 &params.expected_revision,
                 TurnInput {
                     text: params.text.as_str().into(),
                     png_base64: None,
+                    model: params.model,
+                    effort: params.effort,
                 },
             )?,
             Request::TurnStartImage { params, .. } => self.validate_start(
                 &mut state,
+                peer,
                 params.session_id,
                 &params.expected_revision,
                 TurnInput {
                     text: params.text.as_str().into(),
                     png_base64: Some(params.png_base64),
+                    model: params.model,
+                    effort: params.effort,
                 },
             )?,
             Request::TurnStop { params, .. } => {
@@ -213,7 +219,7 @@ impl Runtime {
                         .await;
                 });
             }
-            Dispatch::Start(input) => {
+            Dispatch::Start(input, inspected_generation) => {
                 let turn_id = details.turn_id.expect("start reserved a turn ID");
                 if state
                     .store
@@ -250,7 +256,7 @@ impl Runtime {
                 state.commit(&details.session_id, vec![changed], None);
                 tokio::spawn(async move {
                     runtime
-                        .start_native(details.session_id, turn_id, input)
+                        .start_native(details.session_id, turn_id, input, inspected_generation)
                         .await;
                 });
             }
@@ -304,6 +310,7 @@ impl Runtime {
     fn validate_start(
         &self,
         state: &mut State,
+        peer: &ConnectionID,
         session_id: Id,
         revision: &Id,
         input: TurnInput,
@@ -313,16 +320,42 @@ impl Runtime {
         }
         let session = state
             .sessions
-            .get_mut(&session_id)
+            .get(&session_id)
             .filter(|session| !session.history_out_of_scope)
             .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         let profile_id = Some(&session.snapshot.session.profile_id);
-        self.require_action(profile_id, input.action())?;
+        let agent = self.require_action(profile_id, input.action())?;
+        let inspected_generation = if input.model.is_some() {
+            let client = &state.peers[peer];
+            if !client
+                .methods
+                .as_ref()
+                .is_some_and(|methods| methods.contains(&Method::AgentInspect))
+            {
+                return Err(public_error(ErrorCode::UnsupportedMethod));
+            }
+            let (generation, models) = client
+                .inspected_profiles
+                .get(&agent.profile.id)
+                .ok_or_else(|| reason(ErrorReason::AgentCapabilityUnavailable))?;
+            if !agent.is_current(*generation)
+                || !models.iter().any(|option| input.matches_model(option))
+            {
+                return Err(reason(ErrorReason::AgentCapabilityUnavailable));
+            }
+            Some(*generation)
+        } else {
+            None
+        };
         if !session.loaded || session.native_history_stale {
             self.require_action(profile_id, Action::ResumeSession)?;
         }
         if session.lease_releasing {
-            session.retry_release_check();
+            state
+                .sessions
+                .get_mut(&session_id)
+                .expect("checked session")
+                .retry_release_check();
             return Err(reason(ErrorReason::SessionBusy));
         }
         if session.active.is_some()
@@ -351,7 +384,7 @@ impl Runtime {
         workspace.verify()?;
         Ok((
             details(session_id, Some(new_id()), None),
-            Dispatch::Start(input),
+            Dispatch::Start(input, inspected_generation),
         ))
     }
 
@@ -441,8 +474,14 @@ impl Runtime {
         }
     }
 
-    async fn start_native(&self, session_id: Id, turn_id: Id, input: TurnInput) {
-        let (native, workspace, loaded, stale, generation, binding) = {
+    async fn start_native(
+        &self,
+        session_id: Id,
+        turn_id: Id,
+        input: TurnInput,
+        inspected_generation: Option<u64>,
+    ) {
+        let (native, workspace, loaded, stale, generation, binding, profile_id) = {
             let mut state = self.state();
             let Some(session) = state.sessions.get_mut(&session_id).filter(|session| {
                 session
@@ -459,7 +498,15 @@ impl Runtime {
             let binding = match self
                 .require_action(Some(profile), input.action())
                 .and_then(|agent| agent.binding())
-            {
+                .and_then(|binding| {
+                    if inspected_generation
+                        .is_none_or(|generation| generation == binding.generation)
+                    {
+                        Ok(binding)
+                    } else {
+                        Err(reason(ErrorReason::AgentCapabilityUnavailable))
+                    }
+                }) {
                 Ok(binding) => binding,
                 Err(error) => {
                     self.close_turn(&mut state, &session_id, TurnStatus::Failed, Some(error));
@@ -474,11 +521,26 @@ impl Runtime {
                 session.native_history_stale,
                 session.generation,
                 binding,
+                profile.clone(),
             )
         };
-        let preparation = self
-            .prepare(&native, &workspace, &binding, loaded, stale)
-            .await;
+        let options = binding
+            .backend
+            .validate_options(&input)
+            .await
+            .map_err(AgentError::wire);
+        let preparation = match options {
+            Ok(())
+                if self
+                    .agent(profile_id.as_str())
+                    .is_some_and(|agent| agent.is_current(binding.generation)) =>
+            {
+                self.prepare(&native, &workspace, &binding, loaded, stale)
+                    .await
+            }
+            Ok(()) => Err(reason(ErrorReason::AgentUnavailable)),
+            Err(error) => Err(error),
+        };
         {
             let mut state = self.state();
             let Some(session) = state
@@ -499,6 +561,18 @@ impl Runtime {
             };
             if let Err(error) = preparation {
                 self.close_turn(&mut state, &session_id, TurnStatus::Failed, Some(error));
+                return;
+            }
+            if !self
+                .agent(profile_id.as_str())
+                .is_some_and(|agent| agent.is_current(binding.generation))
+            {
+                self.close_turn(
+                    &mut state,
+                    &session_id,
+                    TurnStatus::Failed,
+                    Some(reason(ErrorReason::AgentUnavailable)),
+                );
                 return;
             }
             let mut start = active.start.clone();

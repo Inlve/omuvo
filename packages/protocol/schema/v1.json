@@ -33,6 +33,64 @@
       ],
       "type": "string"
     },
+    "AgentInspectParams": {
+      "additionalProperties": false,
+      "properties": {
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "profileId"
+      ],
+      "type": "object"
+    },
+    "AgentInspectResult": {
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "mcp": {
+          "type": "boolean"
+        },
+        "modelStatus": {
+          "$ref": "#/$defs/CatalogStatus"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelOption"
+          },
+          "type": "array"
+        },
+        "policy": {
+          "$ref": "#/$defs/ToolPolicy"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Id"
+        },
+        "skills": {
+          "type": "boolean"
+        },
+        "tools": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "profileId",
+        "policy",
+        "tools",
+        "mcp",
+        "skills",
+        "commands",
+        "models",
+        "modelStatus"
+      ],
+      "type": "object"
+    },
     "AgentProfile": {
       "additionalProperties": false,
       "properties": {
@@ -82,6 +140,7 @@
     },
     "Capability": {
       "enum": [
+        "Agent.inspect",
         "Operation.get",
         "Session.list",
         "Session.create",
@@ -92,6 +151,15 @@
         "Turn.startImage",
         "Turn.stop",
         "Interaction.respond"
+      ],
+      "type": "string"
+    },
+    "CatalogStatus": {
+      "enum": [
+        "available",
+        "unsupported",
+        "unavailable",
+        "partial"
       ],
       "type": "string"
     },
@@ -647,6 +715,33 @@
       ],
       "type": "object"
     },
+    "ModelOption": {
+      "additionalProperties": false,
+      "properties": {
+        "efforts": {
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "type": "array"
+        },
+        "image": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "model",
+        "label",
+        "efforts",
+        "image"
+      ],
+      "type": "object"
+    },
     "OperationDetails": {
       "additionalProperties": false,
       "properties": {
@@ -869,6 +964,31 @@
             },
             "params": {
               "$ref": "#/$defs/HelloParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
+              "const": "Agent.inspect",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/AgentInspectParams"
             },
             "requestId": {
               "$ref": "#/$defs/Id"
@@ -1188,6 +1308,9 @@
       "anyOf": [
         {
           "$ref": "#/$defs/HelloResult"
+        },
+        {
+          "$ref": "#/$defs/AgentInspectResult"
         },
         {
           "$ref": "#/$defs/SessionListResult"
@@ -1849,6 +1972,14 @@
         }
       ]
     },
+    "ToolPolicy": {
+      "enum": [
+        "read_only",
+        "ask_read",
+        "disabled"
+      ],
+      "type": "string"
+    },
     "Turn": {
       "additionalProperties": false,
       "properties": {
@@ -1871,7 +2002,13 @@
     "TurnStartImageParams": {
       "additionalProperties": false,
       "properties": {
+        "effort": {
+          "$ref": "#/$defs/Id"
+        },
         "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "model": {
           "$ref": "#/$defs/Id"
         },
         "pngBase64": {
@@ -1895,7 +2032,13 @@
     "TurnStartParams": {
       "additionalProperties": false,
       "properties": {
+        "effort": {
+          "$ref": "#/$defs/Id"
+        },
         "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "model": {
           "$ref": "#/$defs/Id"
         },
         "sessionId": {

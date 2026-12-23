@@ -6,3 +6,5 @@ engineStrict: true
 allowBuilds:
   electron: false
 verifyDepsBeforeRun: error
+overrides:
+  katex: 0.18.10

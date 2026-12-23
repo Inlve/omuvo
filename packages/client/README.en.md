@@ -20,4 +20,6 @@ Use `history(sessionId, beforeItemId)` when `Session.history` is negotiated and 
 
 Session creation, turn start and stop, and interaction responses return an operation receipt once the Runtime accepts the action. Explicit rejections such as resource_exhausted are returned directly. On an uncertain outcome, including unavailable and internal_error, the SDK queries the original operation ID without repeating the write. An inconclusive lookup reports outcome_unknown with the original operation ID. Keep the draft until the start receipt confirms success. The SDK stores subscriptions, history projections, and pending request state in memory.
 
+Call `inspect(profileId)` on explicit request to read the selected Profile's advertised policy and model options. The SDK checks the returned Profile ID and requires negotiated inspection support before sending model or effort overrides. The Runtime still checks whether the Profile and current turn can use the choices.
+
 Run pnpm --filter @omuvo/client test for deterministic transport fault tests and pnpm --filter @omuvo/client typecheck for the browser SDK's TypeScript checks.

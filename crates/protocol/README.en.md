@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+`Agent.inspect` returns a bounded Profile capability and model catalog. The decoders reject duplicate or invalid options and effort overrides without a model. The Runtime authorizes catalog access and model selection. See the [native inspection contract](../../packages/contracts/v1/sessions.en.md#native-capability-inspection).
+
 `Turn.startImage` is a negotiated write. Both decoders enforce the UTF-8 prompt budget and accept only canonical, bounded base64. The Runtime verifies the PNG header and size before dispatch. See the [image contract](../../packages/contracts/v1/sessions.en.md#image-turns).
 
 This crate defines Rust protocol types and shared rules for cross-language transport. Service behavior follows the [v1 core contract](../../packages/contracts/v1/core.en.md).

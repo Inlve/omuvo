@@ -48,6 +48,14 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 
 首版审批决定 `decision` 为 `acceptOnce`、`decline` 或 `cancel`，且必须出现在当前交互的 `allowedDecisions`。普通提问的 `answers` 为 `[{questionId, values: string[]}]`，每道题有且仅有一条答案。未定义的题目 ID、空值、重复选项和不符合题目模式的答案均拒绝。答复内容仅用于原意图，关闭交互事件不包含答案。敏感回答首版按不支持处理。Runtime 在受理时读取当前主体授权，核对交互归属、轮次、待处理状态及准确意图。原生请求结束、过期、轮次关闭或撤权后失效，同一请求不能审批两次。原生能力不支持的决定、未识别决定或新增未知权限字段一律拒绝。
 
+### 原生能力查询
+
+`Agent.inspect` 是可选的只读方法。协商后发送 `{profileId}`，返回 `{profileId, policy, tools, mcp, skills, commands, models, modelStatus}`。查询描述当前集成为该 Profile 开放的能力，不启动轮次、建立回执或扩大授权。工具、MCP、Skills 字段反映本集成可用范围。`policy` 为 `read_only`、`ask_read` 或 `disabled`。`commands` 仅列出发现的命令标识，不定义执行路径。
+
+模型选项为 `{model, label, efforts, image}`，最多 32 个不同模型 ID。每个模型最多有八个不同的推理强度 ID，并声明图片输入能力。命令列表最多有 32 个不同标识。上述标识和名称非空白，不含控制字符，每项最多占 128 个 UTF-8 字节。`modelStatus` 可为 `available`、`partial`、`unsupported` 或 `unavailable`。不支持或无法获取的目录返回空模型列表。目录部分可用时，只能选择实际返回的选项。
+
+协商到 `Agent.inspect` 后，`Turn.start` 与 `Turn.startImage` 可带可选的 `model`、`effort` 字段。指定推理强度时必须同时提供模型。运行层根据当前授权的 Profile 校验模型和强度，图片轮次派发前另行核验模型图片输入能力。已变化或无法使用的选项会被拒绝。两个字段均省略时，沿用 Profile 原有行为。
+
 ### 图片轮次
 
 `Turn.startImage` 沿用 `Turn.start` 的授权、工作区、预期版本、当前轮次和原生确认检查。连接须协商 `Turn.startImage` 和 `Operation.get`，选中的 Profile 也须支持图片输入。如果图片能力不可用，由用户决定是否另发文本。

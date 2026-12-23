@@ -19,6 +19,9 @@ import type {
 } from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
+import { AgentControls } from './AgentControls';
+import { resolveModelSelection, type ModelSelection } from './modelSelection';
+import { useAgentInspection } from './useAgentInspection';
 import {
   appendAttachments,
   emptyAttachments,
@@ -93,6 +96,7 @@ type Draft = DraftInput & {
   importing?: boolean;
   attachmentError?: string;
   textRevision?: number;
+  modelSelection?: ModelSelection;
 };
 const emptyDraft: Draft = { text: '', attachments: emptyAttachments };
 const hasDraft = (draft: DraftInput) => Boolean(draft.text || draft.attachments.length);
@@ -143,6 +147,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   const [queued, setQueued] = useState(new Map<string, Draft>());
   const [sendShortcut, setSendShortcut] = useState<SendShortcut>('enter');
+  const [agentControlsKey, setAgentControlsKey] = useState<string>();
   const [draftProfiles, setDraftProfiles] = useState(new Map<string, Readonly<AgentProfile>>());
   const [notices, setNotices] = useState(new Map<string, Notice>());
   const [pending, setPending] = useState(new Set<string>());
@@ -229,10 +234,32 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       )
     : false;
   const selectedProfile = currentId ? currentSession : draftProfile;
+  const canInspectAgent = Boolean(
+    selectedProfile && hasAgentCapability(connection, selectedProfile, 'Agent.inspect'),
+  );
+  const { inspect, inspection, isCurrentConnection } = useAgentInspection(
+    client,
+    key,
+    selectedProfile,
+    canInspectAgent,
+  );
+  const catalog = inspection?.status === 'ready' ? inspection.result : undefined;
+  const selection = draft.modelSelection;
+  const modelOptions =
+    selection && resolveModelSelection(selection, selectedProfile, catalog, false);
   const allowImage = canSendImage(connection, selectedProfile);
   const image = draft.attachments.find(
     (attachment): attachment is ImageAttachment => attachment.kind === 'image',
   );
+  const allowsSelectedImage =
+    !selection || Boolean(resolveModelSelection(selection, selectedProfile, catalog, true));
+  const modelIssue =
+    selection &&
+    (!modelOptions
+      ? labels.modelSelectionRequired
+      : image && !allowsSelectedImage
+        ? labels.imageModelUnavailable
+        : '');
   const selectedStatus = connection.profileStatus?.find(
     ({ profileId, agentKind }) =>
       profileId === selectedProfile?.profileId && agentKind === selectedProfile?.agentKind,
@@ -285,7 +312,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       if (turn.status === 'failed') {
         setDrafts((current) => {
           const editing = current.get(currentId);
-          return editing && (hasDraft(editing) || editing.importing || editing.attachmentError)
+          return editing &&
+            (hasDraft(editing) ||
+              editing.importing ||
+              editing.attachmentError ||
+              editing.modelSelection !== previous.draft.modelSelection)
             ? current
             : new Map(current).set(currentId, previous.draft);
         });
@@ -349,7 +380,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setNotice(key, { text: labels.existingDraft });
       return;
     }
-    updateDraft(key, () => ({ ...emptyDraft, text, editing: true }));
+    updateDraft(key, (previous) => ({ ...previous, text, editing: true }));
     setFocusVersion((number) => number + 1);
   }
 
@@ -385,7 +416,13 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     );
   }
 
-  const restorable = Boolean(deferred) && !hasDraft(draft) && !pending.has(key) && !draft.importing;
+  const restorable =
+    Boolean(deferred) &&
+    !hasDraft(draft) &&
+    !pending.has(key) &&
+    !draft.importing &&
+    !draft.attachmentError &&
+    !draft.modelSelection;
   const queueable =
     running &&
     !deferred &&
@@ -532,6 +569,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       inflight.current.has(key) ||
       draft.importing ||
       draft.attachmentError ||
+      modelIssue ||
       (image && !allowImage)
     )
       return;
@@ -594,6 +632,13 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         throw new Error(labels.contextChanged);
       }
       if (!validPrompt(text)) throw new Error(labels.promptSize);
+      if (
+        modelOptions &&
+        (!isCurrentConnection() ||
+          !hasAgentCapability(client.state, selectedProfile, 'Agent.inspect'))
+      ) {
+        throw new Error(labels.modelSelectionRequired);
+      }
       if (image && !canSendImage(client.state, selectedProfile)) {
         throw new Error(labels.imageUnavailable);
       }
@@ -601,8 +646,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         sessionId,
         () =>
           image
-            ? client.startImage({ sessionId, expectedRevision, text, pngBase64: image.pngBase64 })
-            : client.startTurn({ sessionId, expectedRevision, text }),
+            ? client.startImage({
+                sessionId,
+                expectedRevision,
+                text,
+                pngBase64: image.pngBase64,
+                ...modelOptions,
+              })
+            : client.startTurn({ sessionId, expectedRevision, text, ...modelOptions }),
         (receipt) => {
           if (attachment) organization.clearAttachment(attachment);
           const turnId = receipt.details?.turnId;
@@ -612,7 +663,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
             if (!current) return previous;
             const remaining = new Map(previous);
             if (current === draft) {
-              remaining.delete(sessionId);
+              if (selection) remaining.set(sessionId, { ...emptyDraft, modelSelection: selection });
+              else remaining.delete(sessionId);
             } else {
               const submitted = new Set(draft.attachments.map(({ id }) => id));
               remaining.set(sessionId, {
@@ -871,7 +923,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 }}
                 running={running}
                 canSend={
-                  maySend && (currentId !== null || agentAvailable) && (!image || allowImage)
+                  maySend &&
+                  (currentId !== null || agentAvailable) &&
+                  (!image || allowImage) &&
+                  !modelIssue
                 }
                 canStop={mayStop}
                 busy={pending.has(key)}
@@ -911,7 +966,34 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 onDiscard={clearQueued}
                 editing={Boolean(draft.editing)}
                 onEndEdit={() => updateDraft(key, (previous) => ({ ...previous, editing: false }))}
+                modelLabel={selection?.model}
+                nativeCommands={catalog?.commands}
+                onAgentControls={() => {
+                  setAgentControlsKey(key);
+                  if (!inspection) inspect();
+                }}
+                agentControls={
+                  agentControlsKey === key && (
+                    <AgentControls
+                      profile={selectedProfile}
+                      inspect={inspect}
+                      inspection={inspection}
+                      selected={selection}
+                      onSelect={(modelSelection) =>
+                        updateDraft(key, (previous) => ({ ...previous, modelSelection }))
+                      }
+                      onClose={() => setAgentControlsKey(undefined)}
+                      canInspect={canInspectAgent}
+                      busy={pending.has(key) || locked}
+                    />
+                  )
+                }
               />
+              {modelIssue && (
+                <p className="compose-hint" role="status">
+                  {modelIssue}
+                </p>
+              )}
               {image && !allowImage && <p className="compose-hint">{labels.imageUnavailable}</p>}
               {selectedAgentUnavailable && (
                 <p className="compose-hint">{labels.agentUnavailable}</p>

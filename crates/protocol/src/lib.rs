@@ -7,6 +7,7 @@ pub const VERSION: &str = "1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
+    AgentInspect,
     OperationGet,
     SessionList,
     SessionCreate,
@@ -22,6 +23,7 @@ pub enum Method {
 impl Method {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::AgentInspect => "Agent.inspect",
             Self::OperationGet => "Operation.get",
             Self::SessionList => "Session.list",
             Self::SessionCreate => "Session.create",

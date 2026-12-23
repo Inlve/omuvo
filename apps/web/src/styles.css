@@ -724,8 +724,9 @@ svg {
   white-space: nowrap;
 }
 .composer-actions {
-  flex: none;
+  flex: 0 1 auto;
   flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .composer-secondary,
 .composer-attachment {
@@ -736,6 +737,30 @@ svg {
   margin-block: 5px;
   color: var(--text-muted);
   font-size: 12px;
+}
+.agent-controls {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  max-height: 210px;
+  overflow: auto;
+}
+.agent-controls dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 3px 10px;
+}
+.agent-controls dd {
+  margin: 0;
+}
+.composer-agent-controls {
+  display: inline-block;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .composer-attachment details {
   min-width: 0;
