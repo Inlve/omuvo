@@ -182,6 +182,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const connection = useRuntime(client);
   const { badges, markRead } = useSessionActivity(client);
   const [readingPositions] = useState<ReadingPositions>(() => new Map());
+  const [initialReadingPosition, setInitialReadingPosition] =
+    useState<ReturnType<typeof adoptReadingPositions>>();
   const connected = connection.status === 'ready';
   const canList = hasRuntimeCapability(connection, 'Session.list');
   const list = useSessions(client, canList);
@@ -327,7 +329,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     setSendShortcut(restoreShortcut(state.layout));
     setPositions(state.positions);
     setLastSessionId(initial && authorizedSessionId ? authorizedSessionId : state.lastSessionId);
-    adoptReadingPositions(readingPositions, positions, state.positions, selected.current, initial);
+    const initialPosition = adoptReadingPositions(
+      readingPositions,
+      positions,
+      state.positions,
+      selected.current,
+      initial,
+    );
+    if (initialPosition) setInitialReadingPosition(initialPosition);
     if (
       initial &&
       state.lastSessionId &&
@@ -925,6 +934,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 key={currentId}
                 sessionId={currentId}
                 readingPositions={readingPositions}
+                initialReadingPosition={
+                  initialReadingPosition?.sessionId === currentId
+                    ? initialReadingPosition.position
+                    : undefined
+                }
                 onReadingPosition={rememberReadingPosition}
                 onReadLatest={markLatestRead}
                 agentName={agentName}

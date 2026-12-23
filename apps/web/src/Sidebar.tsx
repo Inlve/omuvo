@@ -17,6 +17,7 @@ import type { ActivityBadge } from './activity';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
+import { organizationNameIssue } from './organizationName';
 import type { Destination, Organization } from './organization';
 import type { SidebarPreferences } from './workbenchPreferences';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -364,6 +365,20 @@ export function Sidebar({
                       <button type="button" onClick={() => show({ kind: 'promote', workspace })}>
                         转为项目
                       </button>
+                      {organizationNameIssue(workspace.name) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            show({
+                              kind: 'rename',
+                              destination: { workspaceId },
+                              name: workspace.name,
+                            })
+                          }
+                        >
+                          {labels.renameWorkspace}
+                        </button>
+                      )}
                     </>,
                   )}
                   {(!collapsed.has(workspaceId) || search) && (
@@ -401,6 +416,20 @@ export function Sidebar({
                                 >
                                   查看绑定目录
                                 </button>
+                                {organizationNameIssue(project.name) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      show({
+                                        kind: 'rename',
+                                        destination: { workspaceId, projectId },
+                                        name: project.name,
+                                      })
+                                    }
+                                  >
+                                    {labels.renameProject}
+                                  </button>
+                                )}
                               </>,
                             )}
                             {(!collapsed.has(projectId) || search) && (

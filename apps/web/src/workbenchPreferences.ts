@@ -25,7 +25,7 @@ export const defaultSidebar = {
 export type Layout = typeof defaultLayout;
 export type SidebarPreferences = typeof defaultSidebar;
 export type Preferences = Omit<WorkbenchState, 'drafts'>;
-type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
+export type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
 export type ReadingPositions = Map<string, ReadingPosition>;
 
 export function adoptReadingPositions(
@@ -35,14 +35,18 @@ export function adoptReadingPositions(
   activeSession: string | null,
   initial: boolean,
 ) {
+  let initialActivePosition: { sessionId: string; position: ReadingPosition } | undefined;
   for (const { sessionId } of previous) {
     if (sessionId !== activeSession) cache.delete(sessionId);
   }
   for (const { sessionId, itemId, offset } of next) {
     if (sessionId !== activeSession || (initial && !cache.has(sessionId))) {
-      cache.set(sessionId, { follow: false, itemId, offset });
+      const position = { follow: false, itemId, offset };
+      cache.set(sessionId, position);
+      if (sessionId === activeSession) initialActivePosition = { sessionId, position };
     }
   }
+  return initialActivePosition;
 }
 
 export function rememberPosition(

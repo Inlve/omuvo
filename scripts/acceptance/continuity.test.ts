@@ -27,6 +27,98 @@ async function settings(page: Page) {
 }
 
 test(
+  'an explicit URL restores an older reading position after the conversation has mounted',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page } = await bootstrap(context, 'reading');
+    const savedAnchor = Promise.withResolvers<void>();
+    const delayedRead = Promise.withResolvers<() => void>();
+    let expectedAnchor: string | null = null;
+    let delayRead = false;
+    await page.routeWebSocket(/^ws:\/\/127\.0\.0\.1:[0-9]+\/v1$/u, (socket) => {
+      const server = socket.connectToServer();
+      let deferredRead: string | undefined;
+      socket.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (delayRead && message.kind === 'request' && message.method === 'Workbench.read') {
+          delayRead = false;
+          deferredRead = message.requestId;
+        }
+        server.send(frame);
+      });
+      server.onMessage((frame) => {
+        const message = JSON.parse(frame.toString()) as Message;
+        if (message.kind === 'response' && message.requestId === deferredRead) {
+          deferredRead = undefined;
+          delayedRead.resolve(() => socket.send(frame));
+          return;
+        }
+        if (
+          expectedAnchor &&
+          message.kind === 'response' &&
+          'result' in message &&
+          'revision' in message.result &&
+          message.result.state?.positions.some(({ itemId }) => itemId === expectedAnchor)
+        )
+          savedAnchor.resolve();
+        socket.send(frame);
+      });
+    });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    await selectSession(page, 'Existing history');
+    const dialog = await settings(page);
+    await button(page, '开启工作台接续').click();
+    await dialog.getByText('工作台接续已开启', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+    await button(page, '加载更早记录').click();
+    const old = page.locator('[data-timeline-item]').filter({
+      has: page.getByText('Reading query 0', { exact: true }),
+    });
+    expectedAnchor = await old.getAttribute('data-timeline-item');
+    assert.ok(expectedAnchor);
+    await old.evaluate((item) => {
+      const viewport = item.closest('.conversation')!;
+      viewport.scrollTop +=
+        item.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 6;
+    });
+    await Promise.race([
+      savedAnchor.promise,
+      delay(7000, undefined, { ref: false }).then(() =>
+        assert.fail('Reading position was not saved'),
+      ),
+    ]);
+
+    delayRead = true;
+    assert.ok(new URL(page.url()).searchParams.get('session'));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await ready(page);
+    const release = await Promise.race([
+      delayedRead.promise,
+      delay(5000, undefined, { ref: false }).then(() =>
+        assert.fail('Workbench read was not delayed'),
+      ),
+    ]);
+    await page.getByText('Reading query 24', { exact: true }).waitFor();
+    assert.equal(await old.count(), 0);
+    release();
+    await old.waitFor();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const offset = await old.evaluate(
+        (item) =>
+          item.getBoundingClientRect().top -
+          item.closest('.conversation')!.getBoundingClientRect().top,
+      );
+      if (Math.abs(offset + 6) < 5) return;
+      await delay(25);
+    }
+    assert.fail('The restored item did not return to its saved viewport offset');
+  },
+);
+
+test(
   'Web and desktop share opted-in settings and explicit text drafts without moving active views',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {

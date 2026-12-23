@@ -27,4 +27,6 @@ The UI uses the [v1 transport](../../packages/contracts/v1/transport.en.md) thro
 
 Adopting Runtime reading positions updates inactive sessions while preserving the active view. Continuity can be turned off during a settings conflict, including while workspace material is attached. If the observed revision changes before clearing, confirm again against that revision.
 
+Workspace and project names must be nonblank, contain no control characters, and fit within 128 UTF-8 bytes. The form keeps invalid input for correction. If an existing name fails validation, use its sidebar menu to fix the name without changing its assignments or project folder, then retry saving the workbench settings.
+
 Desktop and Web share catalogs through `@omuvo/ui/i18n`. Add UI message keys to the Simplified Chinese catalog first and supply translations as needed. English locales share one catalog. Unsupported languages and missing translations fall back to Simplified Chinese. The interface currently uses Simplified Chinese, with the welcome screen, new sessions, and connection state wired into the catalog. The Electron startup check reads a state identifier independent of displayed text.

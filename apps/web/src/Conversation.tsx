@@ -20,7 +20,7 @@ import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1'
 import { CodeBlockActions, MessageCopyAction } from './CodeBlockActions';
 import { ConversationFind } from './ConversationFind';
 import { workbenchLabels as labels } from './workbenchLabels';
-import type { ReadingPositions } from './workbenchPreferences';
+import type { ReadingPosition, ReadingPositions } from './workbenchPreferences';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   const pre = useRef<HTMLPreElement>(null);
@@ -254,6 +254,7 @@ function whenVisible(node: HTMLDivElement) {
 export function Conversation({
   sessionId,
   readingPositions,
+  initialReadingPosition,
   onReadingPosition,
   onReadLatest,
   agentName,
@@ -269,6 +270,7 @@ export function Conversation({
 }: {
   sessionId: string;
   readingPositions: ReadingPositions;
+  initialReadingPosition?: ReadingPosition;
   onReadingPosition: (sessionId: string, itemId?: string, offset?: number) => void;
   onReadLatest: () => void;
   agentName: string;
@@ -286,7 +288,11 @@ export function Conversation({
   const timeline = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
   const pendingAnchor = useRef(readingPositions.get(sessionId)?.itemId);
-  const [readingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
+  const [observedReadingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
+  const readingStatus =
+    initialReadingPosition && readingPositions.get(sessionId) === initialReadingPosition
+      ? initialReadingPosition
+      : observedReadingStatus;
   const [resultId, setResultId] = useState<string>();
   const locateItem = useRef<string | null>(null);
   const marker = useMemo(
@@ -382,9 +388,20 @@ export function Conversation({
     }
   });
 
+  const acceptInitialPosition = useEffectEvent(() => {
+    if (initialReadingPosition && readingPositions.get(sessionId) === initialReadingPosition) {
+      pendingAnchor.current = initialReadingPosition.itemId;
+      restore();
+    }
+  });
+
+  useLayoutEffect(() => {
+    acceptInitialPosition();
+  }, [initialReadingPosition]);
+
   useEffect(() => {
     loadForAnchor();
-  }, [history.mayLoad, history.loading, history.failed, items]);
+  }, [history.mayLoad, history.loading, history.failed, initialReadingPosition, items]);
 
   useLayoutEffect(() => {
     restore();

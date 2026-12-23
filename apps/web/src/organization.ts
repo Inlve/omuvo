@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { WorkbenchState } from '@omuvo/protocol/v1';
+import { organizationNameIssue, trimOrganizationName } from './organizationName';
 
 type SavedOrganization = Pick<WorkbenchState, 'workspaces' | 'assignments'>;
 
@@ -87,17 +88,42 @@ export function useOrganization(currentId: string | null) {
       : undefined;
 
   function createWorkspace(name: string) {
-    const next = { id: crypto.randomUUID(), name, projects: [] };
+    if (organizationNameIssue(name)) return;
+    const next = { id: crypto.randomUUID(), name: trimOrganizationName(name), projects: [] };
     setState((previous) => ({ ...previous, workspaces: [...previous.workspaces, next] }));
   }
 
   function createProject(workspaceId: string, name: string) {
-    const next: Project = { id: crypto.randomUUID(), name, directory: 'local' };
+    if (organizationNameIssue(name)) return;
+    const next: Project = {
+      id: crypto.randomUUID(),
+      name: trimOrganizationName(name),
+      directory: 'local',
+    };
     setState((previous) => ({
       ...previous,
       workspaces: previous.workspaces.map((group) =>
         group.id === workspaceId ? { ...group, projects: [...group.projects, next] } : group,
       ),
+    }));
+  }
+
+  function rename(destination: Destination, name: string) {
+    if (organizationNameIssue(name)) return;
+    const normalized = trimOrganizationName(name);
+    const { workspaceId, projectId } = destination;
+    setState((previous) => ({
+      ...previous,
+      workspaces: previous.workspaces.map((workspace) => {
+        if (workspace.id !== workspaceId) return workspace;
+        if (!projectId) return { ...workspace, name: normalized };
+        return {
+          ...workspace,
+          projects: workspace.projects.map((project) =>
+            project.id === projectId ? { ...project, name: normalized } : project,
+          ),
+        };
+      }),
     }));
   }
 
@@ -107,6 +133,7 @@ export function useOrganization(currentId: string | null) {
       const source = previous.workspaces.find(({ id }) => id === workspaceId);
       const target = previous.workspaces.find(({ id }) => id === targetId);
       if (!source || source.projects.length || !target || target === source) return previous;
+      if (organizationNameIssue(source.name)) return previous;
       const project: Project = { id: projectId, name: source.name, directory: 'local' };
       const assignments = { ...previous.assignments };
       for (const id of Object.keys(assignments)) {
@@ -203,6 +230,7 @@ export function useOrganization(currentId: string | null) {
     draftKey: 'draft:' + (draftOwnerId ?? ''),
     createWorkspace,
     createProject,
+    rename,
     promote,
     assign,
     created,

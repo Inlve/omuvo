@@ -300,6 +300,39 @@ test(
 );
 
 test(
+  'workbench keeps invalid organization names available for correction',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page } = await bootstrap(context, 'scripted');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const longName = '研'.repeat(43);
+    const workspace = '研'.repeat(42) + 'AB';
+    await button('新建工作区').click();
+    const workspaceName = dialog.getByLabel('工作区名称');
+    await workspaceName.fill(longName);
+    await dialog.getByRole('alert').filter({ hasText: '名称超过字节上限' }).waitFor();
+    assert.equal(await button('创建工作区').isDisabled(), true);
+    assert.equal(await workspaceName.inputValue(), longName);
+    await workspaceName.fill(workspace);
+    await workspaceName.press('Enter');
+
+    await button(`${workspace} 操作`).click();
+    await button('新建项目').click();
+    const projectName = dialog.getByLabel('项目名称');
+    await dialog.getByLabel('项目文件夹').selectOption('local');
+    await projectName.fill('Project\nName');
+    await dialog.getByRole('alert').filter({ hasText: '名称含有控制字符' }).waitFor();
+    assert.equal(await button('创建项目').isDisabled(), true);
+    assert.equal(await projectName.inputValue(), 'Project\nName');
+    await projectName.fill('Project Name');
+    await button('创建项目').click();
+    await button('Project Name 操作').waitFor();
+  },
+);
+
+test(
   'workbench groups live sessions and keeps captured memory within its workspace',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {

@@ -88,3 +88,16 @@ test('remote positions replace or clear inactive anchors while preserving the ac
   assert.deepEqual(cache.get('changed'), { follow: false, itemId: 'new', offset: -7 });
   assert.equal(cache.has('removed'), false);
 });
+
+test('only initial adoption can supply a reading anchor to an active untouched session', () => {
+  const cache: ReadingPositions = new Map();
+  const incoming = [{ sessionId: 'active', itemId: 'archived', offset: -6 }];
+  assert.equal(adoptReadingPositions(cache, [], incoming, 'active', false), undefined);
+  assert.equal(cache.has('active'), false);
+  const initial = adoptReadingPositions(cache, [], incoming, 'active', true);
+  assert.equal(initial?.sessionId, 'active');
+  assert.equal(initial.position, cache.get('active'));
+  cache.set('active', { follow: true, offset: 0 });
+  assert.equal(adoptReadingPositions(cache, [], incoming, 'active', true), undefined);
+  assert.deepEqual(cache.get('active'), { follow: true, offset: 0 });
+});
