@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
-import { ArrowUp, BookOpen, Folder, Square, Terminal } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowUp, BookOpen, Folder, Paperclip, Square, Terminal, X } from 'lucide-react';
 import type { AgentProfile } from '@omuvo/protocol/v1';
+import type { Attachment, SendShortcut } from './composerDraft';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 interface ComposerProps {
@@ -12,6 +13,7 @@ interface ComposerProps {
     onSelect: (id: string) => void;
   };
   value: string;
+  hasPayload: boolean;
   onChange: (text: string) => void;
   onSend: () => void;
   onStop: () => void;
@@ -19,6 +21,22 @@ interface ComposerProps {
   canStop: boolean;
   busy: boolean;
   running: boolean;
+  shortcut: SendShortcut;
+  attachments: readonly Attachment[];
+  attachmentError?: string;
+  importing: boolean;
+  allowImage: boolean;
+  onImport: (files: File[], selection: 'files' | 'directory') => void;
+  onClearAttachmentError: () => void;
+  onRemove: (id: string) => void;
+  queued: boolean;
+  canQueue: boolean;
+  canRestore: boolean;
+  onQueue: () => void;
+  onRestore: () => void;
+  onDiscard: () => void;
+  editing: boolean;
+  onEndEdit: () => void;
   focusVersion: number;
   projectName: string;
   onMemory: () => void;
@@ -29,6 +47,7 @@ export function Composer({
   agentName,
   agentSelection,
   value,
+  hasPayload,
   onChange,
   onSend,
   onStop,
@@ -36,12 +55,43 @@ export function Composer({
   canStop,
   busy,
   running,
+  shortcut,
+  attachments,
+  attachmentError,
+  importing,
+  allowImage,
+  onImport,
+  onClearAttachmentError,
+  onRemove,
+  queued,
+  canQueue,
+  canRestore,
+  onQueue,
+  onRestore,
+  onDiscard,
+  editing,
+  onEndEdit,
   focusVersion,
   projectName,
   onMemory,
   memoryAttached,
 }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const directoryPicker = useRef<HTMLInputElement>(null);
+  const [referencesOpen, setReferencesOpen] = useState(false);
+  const composing = useRef(false);
+
+  useLayoutEffect(() => {
+    const node = field.current;
+    if (!node) return;
+    node.style.height = 'auto';
+    node.style.height = node.scrollHeight + 'px';
+  }, [value]);
+
+  useEffect(() => {
+    directoryPicker.current?.setAttribute('webkitdirectory', '');
+  }, []);
 
   useEffect(() => {
     if (focusVersion > 0) field.current?.focus();
@@ -49,12 +99,84 @@ export function Composer({
 
   function submit(event: { preventDefault(): void }) {
     event.preventDefault();
-    if (!canSend || !value.trim() || running || busy) return;
+    if (!canSend || !hasPayload || running || busy || importing || attachmentError) return;
     onSend();
   }
 
   return (
-    <form className="composer" onSubmit={submit}>
+    <form
+      className="composer"
+      onSubmit={submit}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        const files = Array.from(event.dataTransfer.files);
+        if (!files.length && !event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        if (!importing && !busy && files.length) onImport(files, 'files');
+      }}
+    >
+      {editing && (
+        <div className="composer-secondary">
+          {labels.editingMessage}
+          <button type="button" className="workbench-button" onClick={onEndEdit}>
+            {labels.close}
+          </button>
+        </div>
+      )}
+      {attachments.map((attachment) => (
+        <div key={attachment.id} className="composer-attachment">
+          <details>
+            <summary>{attachment.name}</summary>
+            {attachment.kind === 'image' ? (
+              <img src={'data:image/png;base64,' + attachment.pngBase64} alt={attachment.name} />
+            ) : (
+              <pre>{attachment.content}</pre>
+            )}
+          </details>
+          {attachment.kind === 'image' && (
+            <small>
+              {attachment.scaled && labels.scaledImage + ' '}
+              {labels.imageDisclosure}
+            </small>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={labels.removeAttachment + ' ' + attachment.name}
+            onClick={() => onRemove(attachment.id)}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      ))}
+      {(attachmentError || importing) && (
+        <div className="composer-secondary" role={attachmentError ? 'alert' : 'status'}>
+          {attachmentError ?? labels.readingAttachment}
+          {attachmentError && (
+            <button type="button" className="workbench-button" onClick={onClearAttachmentError}>
+              {labels.close}
+            </button>
+          )}
+        </div>
+      )}
+      {queued && (
+        <div className="composer-secondary">
+          {labels.queuedDraft}
+          <button
+            type="button"
+            className="workbench-button"
+            disabled={!canRestore}
+            onClick={onRestore}
+          >
+            {labels.restoreDraft}
+          </button>
+          <button type="button" className="workbench-button" onClick={onDiscard}>
+            {labels.discardDraft}
+          </button>
+        </div>
+      )}
       <textarea
         ref={field}
         aria-label="消息"
@@ -62,17 +184,96 @@ export function Composer({
         rows={2}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData.files);
+          if (!files.length) return;
+          event.preventDefault();
+          if (!busy && !importing) onImport(files, 'files');
+        }}
         onKeyDown={(event) => {
+          if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === '@' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            setReferencesOpen(true);
+          }
           if (
             event.key === 'Enter' &&
+            !running &&
             !event.shiftKey &&
-            !event.nativeEvent.isComposing &&
-            event.keyCode !== 229
+            !event.altKey &&
+            (shortcut === 'enter'
+              ? !event.metaKey && !event.ctrlKey
+              : event.metaKey || event.ctrlKey)
           ) {
             submit(event);
           }
         }}
       />
+      <input
+        ref={filePicker}
+        type="file"
+        aria-label={labels.selectFiles}
+        accept={allowImage ? undefined : 'text/*,.md,.rs,.ts,.json,.toml,.py'}
+        multiple
+        disabled={busy || importing}
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          if (files.length) onImport(files, 'files');
+        }}
+      />
+      <input
+        ref={directoryPicker}
+        type="file"
+        aria-label={labels.selectDirectory}
+        multiple
+        disabled={busy || importing}
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          if (files.length) onImport(files, 'directory');
+        }}
+      />
+      {referencesOpen && (
+        <div className="composer-secondary">
+          <button
+            type="button"
+            className="workbench-button"
+            disabled={busy || importing}
+            onClick={() => {
+              setReferencesOpen(false);
+              filePicker.current?.click();
+            }}
+          >
+            {labels.selectFiles}
+          </button>
+          <button
+            type="button"
+            className="workbench-button"
+            disabled={busy || importing}
+            onClick={() => {
+              setReferencesOpen(false);
+              directoryPicker.current?.click();
+            }}
+          >
+            {labels.selectDirectory}
+          </button>
+          <button
+            type="button"
+            className="workbench-button"
+            onClick={() => setReferencesOpen(false)}
+          >
+            {labels.close}
+          </button>
+        </div>
+      )}
       <div className="composer-footer">
         <div className="composer-context">
           <span className="provider">
@@ -109,6 +310,26 @@ export function Composer({
           )}
         </div>
         <div className="composer-actions">
+          {running && (
+            <button
+              type="button"
+              className="workbench-button"
+              disabled={!canQueue}
+              onClick={onQueue}
+            >
+              {labels.queueDraft}
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={labels.addAttachment}
+            title={labels.addAttachment}
+            aria-expanded={referencesOpen}
+            onClick={() => setReferencesOpen((open) => !open)}
+          >
+            <Paperclip size={16} />
+          </button>
           <button
             type="button"
             className="workbench-button composer-memory"
@@ -133,7 +354,7 @@ export function Composer({
             <button
               type="submit"
               className="send-button"
-              disabled={!value.trim() || !canSend || busy}
+              disabled={!hasPayload || !canSend || busy || importing || Boolean(attachmentError)}
               title="发送消息"
               aria-label="发送消息"
             >

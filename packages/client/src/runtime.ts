@@ -21,6 +21,7 @@ import {
   type SessionListResult,
   type SessionSnapshot,
   type SessionSubscribeResult,
+  type TurnStartImageParams,
   type TurnStartParams,
   type TurnStopParams,
   type WireError,
@@ -40,6 +41,7 @@ export type {
   SessionSnapshot,
   SessionSummary,
   TimelineItem,
+  TurnStartImageParams,
   Turn,
 } from '@omuvo/protocol/v1';
 
@@ -51,6 +53,7 @@ const capabilities: Capability[] = [
   'Session.history',
   'Session.unsubscribe',
   'Turn.start',
+  'Turn.startImage',
   'Turn.stop',
   'Interaction.respond',
 ];
@@ -306,6 +309,10 @@ export class RuntimeClient {
 
   startTurn(params: TurnStartParams): Promise<OperationReceipt> {
     return this.write({ method: 'Turn.start', params, operationId: crypto.randomUUID() });
+  }
+
+  startImage(params: TurnStartImageParams): Promise<OperationReceipt> {
+    return this.write({ method: 'Turn.startImage', params, operationId: crypto.randomUUID() });
   }
 
   stopTurn(params: TurnStopParams): Promise<OperationReceipt> {

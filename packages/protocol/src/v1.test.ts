@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
-import { decodeControlMessage, MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS } from './v1.ts';
+import {
+  decodeControlMessage,
+  MAX_HISTORY_PAGE_BYTES,
+  MAX_HISTORY_PAGE_ITEMS,
+  MAX_IMAGE_BYTES,
+  MAX_PROMPT_BYTES,
+} from './v1.ts';
 
 interface FixtureBase {
   name: string;
@@ -70,6 +76,32 @@ test('history pages enforce item and UTF-8 budgets', () => {
   const text = '终'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3);
   assert.doesNotThrow(() => decodeControlMessage(page([{ ...item, text }])));
   assert.throws(() => decodeControlMessage(page([{ ...item, text: text + 'x' }])), {
+    message: 'invalid_request',
+  });
+});
+
+test('image turn budgets apply to decoded image bytes and UTF-8 prompt bytes', () => {
+  const text = '字'.repeat(Math.floor(MAX_PROMPT_BYTES / 3)) + 'x'.repeat(MAX_PROMPT_BYTES % 3);
+  const request = (length: number, prompt = text) =>
+    Buffer.from(
+      JSON.stringify({
+        kind: 'request',
+        method: 'Turn.startImage',
+        requestId: 'request',
+        operationId: 'image',
+        params: {
+          sessionId: 'session',
+          expectedRevision: 'revision',
+          text: prompt,
+          pngBase64: Buffer.alloc(length).toString('base64'),
+        },
+      }),
+    );
+  assert.doesNotThrow(() => decodeControlMessage(request(MAX_IMAGE_BYTES)));
+  assert.throws(() => decodeControlMessage(request(MAX_IMAGE_BYTES + 1)), {
+    message: 'invalid_request',
+  });
+  assert.throws(() => decodeControlMessage(request(MAX_IMAGE_BYTES, text + 'x')), {
     message: 'invalid_request',
   });
 });

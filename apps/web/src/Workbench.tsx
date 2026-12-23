@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { workbenchLabels as labels } from './workbenchLabels';
+import type { SendShortcut } from './composerDraft';
 
 const defaultLayout = {
   sidebarWidth: 292,
@@ -54,6 +55,8 @@ export function Workbench({
   statusClass,
   runtimeState,
   onRetry,
+  sendShortcut,
+  setSendShortcut,
 }: {
   agentName: string;
   open: boolean;
@@ -66,6 +69,8 @@ export function Workbench({
   statusClass: string;
   runtimeState: string;
   onRetry?: () => void;
+  sendShortcut: SendShortcut;
+  setSendShortcut: (shortcut: SendShortcut) => void;
 }) {
   const [layout, setLayout] = useState(defaultLayout);
   const [activity, setActivity] = useState<Activity>('conversation');
@@ -231,6 +236,20 @@ export function Workbench({
         </header>
         <div className="layout-controls">
           <label>
+            {labels.sendShortcut}
+            <select
+              value={sendShortcut}
+              onChange={(event) =>
+                setSendShortcut(
+                  event.target.value === 'modifier-enter' ? 'modifier-enter' : 'enter',
+                )
+              }
+            >
+              <option value="enter">{labels.sendWithEnter}</option>
+              <option value="modifier-enter">{labels.sendWithModifier}</option>
+            </select>
+          </label>
+          <label>
             {labels.sidebar}
             <input
               type="checkbox"
@@ -295,6 +314,7 @@ export function Workbench({
             className="workbench-button"
             onClick={() => {
               setLayout(defaultLayout);
+              setSendShortcut('enter');
               setOpen(!narrow);
             }}
           >

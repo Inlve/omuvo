@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+`Turn.startImage` is a negotiated write. Both decoders enforce the UTF-8 prompt budget and accept only canonical, bounded base64. The Runtime verifies the PNG header and size before dispatch. See the [image contract](../../packages/contracts/v1/sessions.en.md#image-turns).
+
 This crate defines Rust protocol types and shared rules for cross-language transport. Service behavior follows the [v1 core contract](../../packages/contracts/v1/core.en.md).
 
 The crate provides v1 wire types, capability selection, and strict decoding with `decode_message`. Pass the original UTF-8 bytes so the decoder can reject duplicate keys, enforce message and nesting limits, and check positional arrays before the message reaches dispatch. The Runtime owns authentication, authorization, request/response correlation, and session state transitions.

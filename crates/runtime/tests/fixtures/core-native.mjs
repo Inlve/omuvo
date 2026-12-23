@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -27,7 +28,9 @@ input.on('line', (line) => {
   const reply = (result) => emit({ id: request.id, result });
   switch (request.method) {
     case 'initialize':
-      reply({});
+      reply(
+        process.env.OMUVO_TEST_IMAGE_AGENT ? { userAgent: process.env.OMUVO_TEST_IMAGE_AGENT } : {},
+      );
       break;
     case 'thread/list':
       reply({ data: [thread], nextCursor: null });
@@ -39,6 +42,26 @@ input.on('line', (line) => {
     case 'turn/start':
       if (active) throw new Error('duplicate native start');
       active = true;
+      if (process.env.OMUVO_TEST_IMAGE_FIXTURE) {
+        assert.deepEqual(request.params.input, [
+          { type: 'text', text: 'describe fixture', text_elements: [] },
+          { type: 'image', url: 'data:image/png;base64,' + process.env.OMUVO_TEST_IMAGE_FIXTURE },
+        ]);
+        notify('turn/started', { threadId: thread.id, turn });
+        notify('item/completed', {
+          threadId: thread.id,
+          turnId: turn.id,
+          item: {
+            id: 'fixture-image',
+            type: 'userMessage',
+            content: request.params.input,
+          },
+        });
+        reply({ turn });
+        active = false;
+        notify('turn/completed', { threadId: thread.id, turn: { ...turn, status: 'completed' } });
+        break;
+      }
       if (request.params.input[0].text === 'late') {
         emit({ id: request.id, error: { message: 'fixture omits dispatch evidence' } });
         setTimeout(() => {

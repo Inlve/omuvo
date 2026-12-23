@@ -1,13 +1,13 @@
 use std::{path::Path, sync::Mutex};
 
 use omuvo_agent_core::{
-    Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory, NativeSession,
-    NativeSessionPage, Profile, StartOutcome,
+    Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
+    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
 };
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
-use omuvo_protocol::{ErrorCode, ErrorReason, Id, WireError};
+use omuvo_protocol::{ErrorCode, ErrorReason, Id, Method, WireError};
 use tokio::sync::mpsc;
 
 use crate::{public_error, reason};
@@ -74,6 +74,20 @@ impl Agent {
         }
     }
 
+    pub fn supports(&self, action: Action) -> bool {
+        self.profile.supports(action)
+            && (action != Action::StartImage
+                || matches!(
+                    self.slot.lock().expect("profile slot mutex is not poisoned").backend.as_ref(),
+                    Some(Backend::Codex(adapter)) if adapter.supports_images()
+                ))
+    }
+
+    pub fn supports_method(&self, method: Method) -> bool {
+        profile_supports_method(&self.profile, method)
+            && (method != Method::TurnStartImage || self.supports(Action::StartImage))
+    }
+
     pub fn binding(&self) -> crate::state::Result<Binding> {
         let slot = self
             .slot
@@ -110,6 +124,20 @@ impl Agent {
         slot.backend = Some(backend);
         slot.generation
     }
+}
+
+pub(crate) fn profile_supports_method(profile: &Profile, method: Method) -> bool {
+    let action = match method {
+        Method::SessionList => Action::ListHistory,
+        Method::SessionSubscribe | Method::SessionHistory => Action::ReadHistory,
+        Method::SessionCreate => Action::CreateSession,
+        Method::TurnStart => Action::StartTurn,
+        Method::TurnStartImage => Action::StartImage,
+        Method::TurnStop => Action::StopTurn,
+        Method::InteractionRespond => Action::Respond,
+        Method::OperationGet | Method::SessionUnsubscribe => return true,
+    };
+    profile.supports(action)
 }
 
 pub(crate) enum Error {
@@ -189,13 +217,22 @@ impl Backend {
         &self,
         id: &str,
         turn: &Id,
-        text: &str,
+        input: &TurnInput,
         expected_cwd: &Path,
     ) -> Result<StartOutcome, Error> {
         Ok(match self {
-            Self::Codex(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
-            Self::Claude(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
-            Self::Pi(adapter) => adapter.start_turn(id, turn, text, expected_cwd).await?,
+            Self::Codex(adapter) => adapter.start_turn(id, turn, input).await?,
+            _ if input.png_base64.is_some() => return Err(NativeError::Unsupported.into()),
+            Self::Claude(adapter) => {
+                adapter
+                    .start_turn(id, turn, &input.text, expected_cwd)
+                    .await?
+            }
+            Self::Pi(adapter) => {
+                adapter
+                    .start_turn(id, turn, &input.text, expected_cwd)
+                    .await?
+            }
         })
     }
 

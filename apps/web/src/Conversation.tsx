@@ -120,12 +120,14 @@ const TimelineItem = memo(function TimelineItem({
   item,
   onChangeSelect,
   onQuote,
+  onEdit,
   located,
 }: {
   agentName: string;
   item: TimelineEntry;
   onChangeSelect: (itemId: string) => void;
   onQuote: (text: string) => void;
+  onEdit?: (text: string) => void;
   located: boolean;
 }) {
   const [expanded, setExpanded] = useState<boolean>();
@@ -161,6 +163,11 @@ const TimelineItem = memo(function TimelineItem({
             <button type="button" onClick={() => onQuote(item.text)}>
               <Quote size={14} aria-hidden="true" /> {labels.quoteMessage}
             </button>
+            {!assistant && !item.truncated && onEdit && (
+              <button type="button" onClick={() => onEdit(item.text)}>
+                {labels.editMessage}
+              </button>
+            )}
           </div>
         )}
       </article>
@@ -258,6 +265,7 @@ export function Conversation({
   requestCount,
   onChangeSelect,
   onQuote,
+  onEdit,
   children,
 }: {
   sessionId: string;
@@ -271,6 +279,7 @@ export function Conversation({
   requestCount: number;
   onChangeSelect: (itemId: string) => void;
   onQuote: (text: string) => void;
+  onEdit?: (text: string) => void;
   children?: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -453,6 +462,7 @@ export function Conversation({
                 item={item}
                 onChangeSelect={onChangeSelect}
                 onQuote={onQuote}
+                onEdit={onEdit}
                 located={item.itemId === resultId}
               />
             </div>

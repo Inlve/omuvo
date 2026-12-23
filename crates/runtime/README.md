@@ -28,6 +28,8 @@ Rust Runtime 复用一个本机 Codex `app-server` 进程。Claude Code 首轮�
 
 操作回执可查询 24 小时。过期后仍保留主体和操作 ID，防止重复执行。每个数据库最多保留 65,536 个操作 ID，包含过期记录。到达上限后，已有记录仍可按有效期查询，新操作返回 `resource_exhausted`。当前版本尚无安全轮换机制。请勿通过删除数据库重试结果不明的操作。
 
+支持图片输入的 Profile 可为控制端协商 `Turn.startImage`。会话写锁、版本校验和操作回执沿用文本发送规则。Runtime 在接收操作前校验规范 Base64 编码、解码后大小、PNG 文件头及宽高，再将单张 PNG 和随附文字交给该会话的原生适配器。配置的模型服务可能收到图片，原生历史也可能保留。Runtime 沿用操作意图摘要，时间线使用图片占位符。
+
 私有状态目录内保存 SQLite 操作回执、原生 ID 与公开 ID 的映射、工作区绑定和游标认证密钥。Runtime 在调用原生操作前写入接收与分派状态，重启后把未确认的已中断操作标记为 `outcomeUnknown` 并保留其操作 ID。对话正文由各自的 Agent 保存。已开始的任务若无法验证已结束，重启后仍会阻止新的写入。
 
 默认探测 PATH 中的 `codex`、`claude` 和 `pi`，并注册成功打开的适配器。可通过 `--codex PATH` 或 `OMUVO_CODEX_EXECUTABLE` 指定 Codex，通过 `--claude PATH` 或 `OMUVO_CLAUDE_EXECUTABLE` 指定 Claude Code，通过 `--pi PATH` 或 `OMUVO_PI_EXECUTABLE` 指定 Pi。显式配置可执行文件时，仅探测已指定的适配器。Runtime 启动至少需要一个可用适配器。支持 `Agent.profileStatus` 的客户端可看到显式配置失败的 Profile 及已打开的 Profile 后续发生的故障。自动启动探测未通过的候选不会进入 Profile 状态。未加载默认 Codex Profile 时，客户端须请求 Profile 发现才能新建会话。Claude 和 Pi 适配器提供工作区内的历史、流式文本和停止，当前文本模式关闭原生工具和审批。Pi 使用原生 RPC 与会话文件，并沿用本机的模型配置。启动和验证命令见[开发指南](../../docs/development.md)。

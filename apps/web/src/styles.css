@@ -668,7 +668,7 @@ svg {
   border: 0;
   outline: 0;
   padding: 3px;
-  resize: vertical;
+  resize: none;
   min-height: 53px;
   max-height: 170px;
   line-height: 1.55;
@@ -725,6 +725,31 @@ svg {
 }
 .composer-actions {
   flex: none;
+  flex-wrap: wrap;
+}
+.composer-secondary,
+.composer-attachment {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.composer-attachment details {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.composer-attachment pre,
+.composer-attachment img {
+  max-height: 160px;
+  max-width: 100%;
+  overflow: auto;
+}
+.composer-attachment pre {
+  white-space: pre-wrap;
 }
 .composer-memory {
   align-self: auto;

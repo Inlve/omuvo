@@ -8,6 +8,8 @@ The Runtime intersects adapter declarations with connection permissions and chec
 
 The Runtime routes by profile and consumes the same typed history, events, errors, and opaque interaction handles for each adapter. Adapters parse native frames and prepare public-safe content. The Runtime assigns public timeline IDs, enforces permissions and write ownership, and publishes session changes.
 
+Turn input carries text and an optional validated PNG. The Runtime checks the separate image action when a PNG is present. Image support is bound to the current adapter and can be absent on older or unverified protocol versions.
+
 A dispatched turn can expose an interrupt target before there is evidence that the Agent accepted the prompt. Starting, finishing, stopping, and releasing a session each need their own evidence. A transport failure after dispatch can leave the outcome unknown.
 
 Interaction resolution reports whether the native Agent consumed the user's decision, withdrew the request, or left the decision outcome unknown. The timeline reports the separate result of tool execution.

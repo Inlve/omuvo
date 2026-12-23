@@ -6,6 +6,8 @@ import {
   MAX_CONTROL_MESSAGE_BYTES,
   MAX_HISTORY_PAGE_BYTES,
   MAX_HISTORY_PAGE_ITEMS,
+  MAX_IMAGE_BYTES,
+  MAX_PROMPT_BYTES,
 } from './v1.generated.ts';
 import type { Capability, Message, ProfileStatus, SessionActivity } from './v1.generated.ts';
 
@@ -15,6 +17,9 @@ export {
   MAX_CONTROL_MESSAGE_BYTES,
   MAX_HISTORY_PAGE_BYTES,
   MAX_HISTORY_PAGE_ITEMS,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_DIMENSION,
+  MAX_PROMPT_BYTES,
   SESSION_ACTIVITY_CAPABILITY,
 } from './v1.generated.ts';
 export type * from './v1.generated.ts';
@@ -190,7 +195,13 @@ function validCapabilities(capabilities: readonly Capability[]): boolean {
     distinct(capabilities) &&
     (capabilities.includes('Operation.get') ||
       !capabilities.some((capability) =>
-        ['Session.create', 'Turn.start', 'Turn.stop', 'Interaction.respond'].includes(capability),
+        [
+          'Session.create',
+          'Turn.start',
+          'Turn.startImage',
+          'Turn.stop',
+          'Interaction.respond',
+        ].includes(capability),
       ))
   );
 }
@@ -219,6 +230,18 @@ function validActivity({ turnId, status, attention }: SessionActivity): boolean 
   );
 }
 
+function validImageBase64(encoded: string): boolean {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const match = /^([A-Za-z0-9+/]+)(={0,2})$/u.exec(encoded);
+  return (
+    match !== null &&
+    match[0].length === encoded.length &&
+    encoded.length % 4 === 0 &&
+    (encoded.length / 4) * 3 - match[2].length <= MAX_IMAGE_BYTES &&
+    alphabet.indexOf(match[1].at(-1) ?? '') % (1 << (match[2].length * 2)) === 0
+  );
+}
+
 function validMessage(message: Message): boolean {
   if (!validScalarConstraints(message)) {
     return false;
@@ -237,6 +260,10 @@ function validMessage(message: Message): boolean {
         distinct(response.answers.map((answer) => answer.questionId)) &&
         response.answers.every((answer) => answer.values.length > 0 && distinct(answer.values)))
     );
+  }
+  if (message.kind === 'request' && message.method === 'Turn.startImage') {
+    const { text, pngBase64 } = message.params;
+    return encoder.encode(text).byteLength <= MAX_PROMPT_BYTES && validImageBase64(pngBase64);
   }
   if (message.kind === 'event') {
     return message.event === 'Session.activity'

@@ -1,5 +1,10 @@
 [
   {
+    "name": "image-turn-request",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"img\",\"operationId\":\"op-img\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"describe\",\"pngBase64\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4qsAAAAASUVORK5CYII=\"}}"
+  },
+  {
     "name": "history-read-only-request",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"page\",\"method\":\"Session.history\",\"params\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\"}}"

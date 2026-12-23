@@ -1,6 +1,7 @@
 mod agents;
 mod history;
 mod native;
+mod prompt;
 mod state;
 mod store;
 mod writes;
@@ -12,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use omuvo_agent_core::{Action, Event, Profile};
+use omuvo_agent_core::{Action, Event};
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_pi_adapter::PiAdapter;
 use omuvo_protocol::{
@@ -42,22 +43,11 @@ const CONTROL_METHODS: &[Method] = &[
     Method::OperationGet,
     Method::SessionCreate,
     Method::TurnStart,
+    Method::TurnStartImage,
     Method::TurnStop,
     Method::InteractionRespond,
 ];
 type ConnectionID = Id;
-
-fn profile_supports_method(profile: &Profile, method: Method) -> bool {
-    match method {
-        Method::SessionList => profile.supports(Action::ListHistory),
-        Method::SessionSubscribe | Method::SessionHistory => profile.supports(Action::ReadHistory),
-        Method::SessionCreate => profile.supports(Action::CreateSession),
-        Method::TurnStart => profile.supports(Action::StartTurn),
-        Method::TurnStop => profile.supports(Action::StopTurn),
-        Method::InteractionRespond => profile.supports(Action::Respond),
-        Method::OperationGet | Method::SessionUnsubscribe => true,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -333,6 +323,9 @@ impl Runtime {
         if !agent.health().available {
             return Err(reason(ErrorReason::AgentUnavailable));
         }
+        if !agent.supports(action) {
+            return Err(reason(ErrorReason::AgentCapabilityUnavailable));
+        }
         Ok(agent)
     }
 
@@ -367,27 +360,32 @@ impl Runtime {
         self.0
             .agents
             .iter()
-            .map(|agent| (&agent.profile, agent.health().available))
+            .map(|agent| (&agent.profile, Some(agent)))
             .chain(
                 state
                     .unavailable_profiles
                     .iter()
-                    .map(|profile| (profile, false)),
+                    .map(|profile| (profile, None)),
             )
-            .map(|(profile, available)| ProfileStatus {
-                profile_id: profile.id.clone(),
-                agent_kind: profile.agent_kind.into(),
-                label: profile.label.into(),
-                available,
-                capabilities: methods
-                    .iter()
-                    .copied()
-                    .filter(|method| available && profile_supports_method(profile, *method))
-                    .map(capability)
-                    .collect(),
-                history_unavailable: methods.contains(&Method::SessionList)
-                    && profile.supports(Action::ListHistory)
-                    && (!available || failed.contains(&profile.id)),
+            .map(|(profile, agent)| {
+                let available = agent.is_some_and(|agent| agent.health().available);
+                ProfileStatus {
+                    profile_id: profile.id.clone(),
+                    agent_kind: profile.agent_kind.into(),
+                    label: profile.label.into(),
+                    available,
+                    capabilities: methods
+                        .iter()
+                        .copied()
+                        .filter(|method| {
+                            available && agent.is_some_and(|agent| agent.supports_method(*method))
+                        })
+                        .map(capability)
+                        .collect(),
+                    history_unavailable: methods.contains(&Method::SessionList)
+                        && profile.supports(Action::ListHistory)
+                        && (!available || failed.contains(&profile.id)),
+                }
             })
             .collect()
     }
@@ -427,14 +425,14 @@ impl Runtime {
                                 || reports_profile_status
                                 || agent.profile.id.as_str() == LEGACY_PROFILE)
                                 && (reports_profile_status || agent.health().available)
-                                && profile_supports_method(&agent.profile, *method)
+                                && agent.supports_method(*method)
                         })
                 })
                 .filter(|method| {
                     self.0
                         .agents
                         .iter()
-                        .any(|agent| profile_supports_method(&agent.profile, *method))
+                        .any(|agent| agent.supports_method(*method))
                 })
                 .collect::<Vec<_>>();
             let selected = negotiate_v1(
@@ -678,6 +676,7 @@ fn capability(method: Method) -> Capability {
         Method::SessionSubscribe => Capability::SessionSubscribe,
         Method::SessionUnsubscribe => Capability::SessionUnsubscribe,
         Method::TurnStart => Capability::TurnStart,
+        Method::TurnStartImage => Capability::TurnStartImage,
         Method::TurnStop => Capability::TurnStop,
         Method::InteractionRespond => Capability::InteractionRespond,
     }
@@ -728,6 +727,7 @@ mod profile_status_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use omuvo_agent_core::Profile;
 
     #[test]
     fn profile_can_send_in_a_loaded_session_without_resumption_support() {
@@ -738,9 +738,15 @@ mod tests {
             actions: &[Action::CreateSession, Action::StartTurn],
         };
 
-        assert!(profile_supports_method(&profile, Method::SessionCreate));
-        assert!(profile_supports_method(&profile, Method::TurnStart));
-        assert!(!profile_supports_method(&profile, Method::SessionSubscribe));
+        assert!(agents::profile_supports_method(
+            &profile,
+            Method::SessionCreate
+        ));
+        assert!(agents::profile_supports_method(&profile, Method::TurnStart));
+        assert!(!agents::profile_supports_method(
+            &profile,
+            Method::SessionSubscribe
+        ));
         assert!(!profile.supports(Action::ResumeSession));
     }
 

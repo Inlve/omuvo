@@ -7,7 +7,7 @@ use std::{path::Path, time::Duration};
 use chrono::{DateTime, SecondsFormat};
 use omuvo_agent_core::{
     Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, StartOutcome,
+    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
 };
 use omuvo_protocol::{Id, TurnStatus, UtcTimestamp};
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ pub fn default_profile() -> Profile {
             Action::CreateSession,
             Action::ResumeSession,
             Action::StartTurn,
+            Action::StartImage,
             Action::StopTurn,
             Action::Respond,
         ],
@@ -37,6 +38,7 @@ pub fn default_profile() -> Profile {
 #[derive(Clone)]
 pub struct CodexAdapter {
     transport: Transport,
+    supports_images: bool,
 }
 
 impl CodexAdapter {
@@ -53,8 +55,7 @@ impl CodexAdapter {
         timeout: Duration,
     ) -> Result<(Self, mpsc::Receiver<Event>), NativeError> {
         let (transport, events) = Transport::spawn(command, timeout)?;
-        let adapter = Self { transport };
-        adapter
+        let initialized = transport
             .request(
                 "initialize",
                 json!({
@@ -63,11 +64,22 @@ impl CodexAdapter {
                 }),
             )
             .await?;
+        let supports_images = field(&initialized, "userAgent")
+            .and_then(|agent| agent.split_ascii_whitespace().next())
+            .is_some_and(|product| product == "omuvo/0.172.0");
+        let adapter = Self {
+            transport,
+            supports_images,
+        };
         adapter
             .transport
             .send(json!({ "method": "initialized" }))
             .await?;
         Ok((adapter, events))
+    }
+
+    pub fn supports_images(&self) -> bool {
+        self.supports_images
     }
 
     pub async fn list(
@@ -200,16 +212,26 @@ impl CodexAdapter {
         &self,
         thread_id: &str,
         public_turn: &Id,
-        text: &str,
-        _expected_cwd: &Path,
+        prompt: &TurnInput,
     ) -> Result<StartOutcome, NativeError> {
-        let result = self.transport.request_start(
-            "turn/start",
-            json!({ "threadId": thread_id, "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
-            thread_id,
-            public_turn,
-        )
-        .await?;
+        let mut input = vec![json!({ "type": "text", "text": prompt.text, "text_elements": [] })];
+        if let Some(encoded) = &prompt.png_base64 {
+            if !self.supports_images {
+                return Err(NativeError::Unsupported);
+            }
+            input.push(
+                json!({ "type": "image", "url": format!("data:image/png;base64,{encoded}") }),
+            );
+        }
+        let result = self
+            .transport
+            .request_start(
+                "turn/start",
+                json!({ "threadId": thread_id, "input": input }),
+                thread_id,
+                public_turn,
+            )
+            .await?;
         native_id(&result["turn"], "id").ok_or(NativeError::OutcomeUnknown)?;
         Ok(StartOutcome::Reported)
     }

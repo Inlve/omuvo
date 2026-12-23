@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use omuvo_protocol::{
     AGENT_PROFILE_STATUS_CAPABILITY, MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES,
-    MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, Message, SESSION_ACTIVITY_CAPABILITY,
+    MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION,
+    MAX_PROMPT_BYTES, Message, SESSION_ACTIVITY_CAPABILITY,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -93,6 +94,9 @@ fn render_typescript(schema: &Value) -> Result<String, Box<dyn Error>> {
          export const MAX_CONTROL_DEPTH = {MAX_CONTROL_DEPTH};\n\
          export const MAX_HISTORY_PAGE_ITEMS = {MAX_HISTORY_PAGE_ITEMS};\n\
          export const MAX_HISTORY_PAGE_BYTES = {MAX_HISTORY_PAGE_BYTES};\n\
+         export const MAX_PROMPT_BYTES = {MAX_PROMPT_BYTES};\n\
+         export const MAX_IMAGE_BYTES = {MAX_IMAGE_BYTES};\n\
+         export const MAX_IMAGE_DIMENSION = {MAX_IMAGE_DIMENSION};\n\
          export const AGENT_PROFILE_STATUS_CAPABILITY = '{AGENT_PROFILE_STATUS_CAPABILITY}';\n\
          export const SESSION_ACTIVITY_CAPABILITY = '{SESSION_ACTIVITY_CAPABILITY}';\n\n"
     );

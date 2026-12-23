@@ -89,6 +89,7 @@
         "Session.history",
         "Session.unsubscribe",
         "Turn.start",
+        "Turn.startImage",
         "Turn.stop",
         "Interaction.respond"
       ],
@@ -1071,6 +1072,35 @@
               "$ref": "#/$defs/RequestKind"
             },
             "method": {
+              "const": "Turn.startImage",
+              "type": "string"
+            },
+            "operationId": {
+              "$ref": "#/$defs/Id"
+            },
+            "params": {
+              "$ref": "#/$defs/TurnStartImageParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params",
+            "operationId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
               "const": "Turn.stop",
               "type": "string"
             },
@@ -1835,6 +1865,30 @@
       "required": [
         "turnId",
         "status"
+      ],
+      "type": "object"
+    },
+    "TurnStartImageParams": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "$ref": "#/$defs/Id"
+        },
+        "pngBase64": {
+          "type": "string"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "text": {
+          "$ref": "#/$defs/Prompt"
+        }
+      },
+      "required": [
+        "sessionId",
+        "expectedRevision",
+        "text",
+        "pngBase64"
       ],
       "type": "object"
     },
