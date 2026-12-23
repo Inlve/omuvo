@@ -540,8 +540,12 @@ impl Session {
         (self.epoch.clone(), self.generation)
     }
 
+    pub fn matches_history_anchor(&self, anchor: &(Id, u64)) -> bool {
+        self.epoch == anchor.0 && self.generation == anchor.1
+    }
+
     pub fn matches_history_request(&self, anchor: &(Id, u64), request: u64) -> bool {
-        self.epoch == anchor.0 && self.generation == anchor.1 && request > self.history_observed_at
+        self.matches_history_anchor(anchor) && request > self.history_observed_at
     }
 
     fn activity(&self) -> Option<SessionActivity> {

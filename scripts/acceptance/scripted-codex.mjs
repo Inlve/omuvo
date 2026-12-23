@@ -20,15 +20,17 @@ const notify = (method, params) => emit({ method, params });
 const record = (action) => appendFileSync(journal, `${action}\n`);
 const input = createInterface({ input: process.stdin });
 
-async function requestApproval(threadId, turn, gated) {
-  if (gated) {
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(`${journal}.activity-approval`)) {
-      if (Date.now() >= deadline) throw new Error('activity approval gate was never opened');
-      await setTimeout(10);
-    }
-    if (active?.turn !== turn) return;
+async function waitForGate(gate, turn) {
+  const deadline = Date.now() + 10_000;
+  while (active?.turn === turn && !existsSync(`${journal}.${gate}`)) {
+    if (Date.now() >= deadline) throw new Error(`fixture gate was never opened: ${gate}`);
+    await setTimeout(10);
   }
+  return active?.turn === turn;
+}
+
+async function requestApproval(threadId, turn, gated) {
+  if (gated && !(await waitForGate('activity-approval', turn))) return;
   const id = 9000 + turnCount;
   pendingApproval = { id, threadId };
   emit({
@@ -42,6 +44,32 @@ async function requestApproval(threadId, turn, gated) {
       availableDecisions: ['accept', 'decline'],
     },
   });
+}
+
+async function continueEarlierItem(threadId, turn, itemId) {
+  const tailId = `${itemId}-tail`;
+  notify('item/started', {
+    threadId,
+    turnId: turn.id,
+    item: { id: tailId, type: 'agentMessage', text: '' },
+  });
+  notify('item/agentMessage/delta', {
+    threadId,
+    turnId: turn.id,
+    itemId: tailId,
+    delta: 'Later reading position item',
+  });
+  for (const gate of ['paused-earlier-output', 'following-earlier-output']) {
+    if (!(await waitForGate(gate, turn))) return;
+    notify('item/agentMessage/delta', {
+      threadId,
+      turnId: turn.id,
+      itemId,
+      delta:
+        '\n\n' +
+        Array.from({ length: 12 }, (_, index) => `${gate} paragraph ${index + 1}`).join('\n\n'),
+    });
+  }
 }
 
 input.on('line', (line) => {
@@ -142,6 +170,9 @@ input.on('line', (line) => {
             : ''),
       });
       reply({ turn });
+      if (text === 'Reading position with approval') {
+        void continueEarlierItem(threadId, turn, itemId);
+      }
       if (
         text === 'approval' ||
         text === 'activity approval' ||

@@ -346,6 +346,29 @@ async fn late_history_observations_cannot_undo_fresher_activity_visibility() {
 }
 
 #[tokio::test]
+async fn concurrent_unchanged_history_reads_both_subscribe_when_the_earlier_read_finishes_last() {
+    let fixture = Fixture::new();
+    let runtime = fixture.runtime(&fixture.inside, "state").await;
+    let mut first = Peer::connect(&runtime, Access::Observe).await;
+    let mut second = Peer::connect(&runtime, Access::Observe).await;
+    let session = first.list(8).await.sessions.remove(0).session_id;
+    let initial = snapshot(first.subscribe(json!({ "sessionId": session })).await);
+
+    fixture.point_session(&fixture.inside, Some("thread/read"));
+    let (earlier, later) = tokio::join!(first.subscribe(json!({ "sessionId": session })), async {
+        fixture.wait_for_captured_history().await;
+        fixture.move_session(&fixture.inside);
+        let subscription = second.subscribe(json!({ "sessionId": session })).await;
+        fixture.release_captured_history();
+        subscription
+    });
+
+    assert_ne!(earlier.subscription_id, later.subscription_id);
+    assert_eq!(snapshot(earlier), initial);
+    assert_eq!(snapshot(later), initial);
+}
+
+#[tokio::test]
 async fn history_uses_one_workspace_scope_for_lists_and_known_ids() {
     let fixture = Fixture::new();
     let broad = fixture.runtime(&fixture.root, "state").await;

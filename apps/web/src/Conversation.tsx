@@ -5,6 +5,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -212,13 +213,24 @@ export function Conversation({
   const viewport = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
   const [readingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
-  const latest = items.at(-1);
-  const marker = JSON.stringify([
-    latest?.itemId,
-    latest?.status,
-    latest && 'text' in latest ? latest.text?.length : 0,
-    requestCount,
-  ]);
+  const marker = useMemo(
+    () =>
+      JSON.stringify([
+        requestCount,
+        items.map((item) => [
+          item.itemId,
+          item.kind,
+          item.status,
+          item.truncated,
+          'text' in item ? item.text?.length : 0,
+          item.kind === 'tool' ? item.exitCode : undefined,
+          item.kind === 'plan'
+            ? item.steps?.map(({ status, text }) => [status, text.length])
+            : undefined,
+        ]),
+      ]),
+    [items, requestCount],
+  );
   const newOutput = Boolean(
     readingStatus && !readingStatus.follow && readingStatus.latest !== marker,
   );
@@ -271,7 +283,7 @@ export function Conversation({
 
   useLayoutEffect(() => {
     restore();
-  }, [latest, marker, onReadLatest, readingPositions, requestCount, running, sessionId]);
+  }, [earlier, items, onReadLatest, readingPositions, requestCount, running, sessionId]);
 
   useEffect(() => {
     const node = viewport.current;

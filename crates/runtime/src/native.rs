@@ -292,16 +292,18 @@ impl Runtime {
         }
         let workspace = self.history_workspace(record);
         if let Some(current) = state.sessions.get(id) {
-            if anchor.is_none() || current.retains_projection() {
+            let Some(anchor) = anchor.as_ref().filter(|_| !current.retains_projection()) else {
                 return (workspace.is_some() && self.can_read_cached(current))
                     .then_some(())
                     .ok_or_else(|| reason(ErrorReason::SessionMissing));
-            }
-            if !anchor
-                .as_ref()
-                .is_some_and(|anchor| current.matches_history_request(anchor, history_request))
-            {
+            };
+            if !current.matches_history_anchor(anchor) {
                 return Err(reason(ErrorReason::SessionBusy));
+            }
+            if history_request <= current.history_observed_at {
+                return (workspace == current.workspace && self.can_read_cached(current))
+                    .then_some(())
+                    .ok_or_else(|| reason(ErrorReason::SessionBusy));
             }
         } else if anchor.is_some() {
             return Err(reason(ErrorReason::SessionBusy));
