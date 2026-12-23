@@ -237,7 +237,18 @@ test(
         source
           .replace('__OMUVO_WORKSPACE__', () => JSON.stringify(temp))
           .replace('__OMUVO_TEST_JOURNAL__', () => JSON.stringify(journal))
-          .replace('__OMUVO_HISTORY__', '[]'),
+          .replace(
+            '__OMUVO_HISTORY__',
+            JSON.stringify(
+              Array.from({ length: 20 }, (_, index) => ({
+                id: `history-turn-${index}`,
+                status: 'completed',
+                items: [
+                  { id: `history-item-${index}`, type: 'agentMessage', text: `past ${index}` },
+                ],
+              })),
+            ),
+          ),
         { mode: 0o700 },
       );
       const { ready, stop } = await launchRuntime(
@@ -302,15 +313,18 @@ test(
       ]);
       assert.ok(!('activity' in limitedHello));
       assert.ok(!('activity' in legacyHello));
+      const readMethods = ['Session.list', 'Session.subscribe', 'Session.unsubscribe'];
       for (const [peer, negotiated] of [
         [control, [...capabilities, 'Session.unsubscribe']],
-        [observer, ['Session.list', 'Session.subscribe', 'Session.unsubscribe']],
+        [observer, readMethods],
       ] as const) {
+        const profileCapabilities =
+          peer === observer ? [...negotiated, 'Session.history'] : negotiated;
         const expectedStatus = [
           {
             ...nativeProfile,
             available: true,
-            capabilities: negotiated,
+            capabilities: profileCapabilities,
             historyUnavailable: false,
           },
           unavailableProfile,
@@ -318,10 +332,11 @@ test(
         const hello = await helloResult(peer, [
           ...capabilities,
           'Session.unsubscribe',
+          ...(peer === observer ? ['Session.history'] : []),
           AGENT_PROFILE_STATUS_CAPABILITY,
           SESSION_ACTIVITY_CAPABILITY,
         ]);
-        assert.deepEqual(hello.capabilities, negotiated);
+        assert.deepEqual(hello.capabilities, profileCapabilities);
         assert.ok(!('profiles' in hello));
         assert.deepEqual(hello.profileStatus, expectedStatus);
         assert.deepEqual(hello.activity, []);
@@ -352,6 +367,29 @@ test(
           'view' in subscribed.result &&
           subscribed.result.view.kind === 'snapshot',
       );
+      const beforeItemId = subscribed.result.view.snapshot.timeline.items[0].itemId;
+      const readPage = (peer: Peer) =>
+        peer.call({
+          kind: 'request',
+          requestId: 'history-page',
+          method: 'Session.history',
+          params: { sessionId, beforeItemId },
+        });
+      const legacyPage = await readPage(legacy);
+      assert.ok('error' in legacyPage);
+      assert.equal(legacyPage.error.code, 'unsupported_method');
+      const observedPage = await readPage(observer);
+      assert.ok('result' in observedPage && 'timeline' in observedPage.result);
+      assert.equal(observedPage.result.beforeItemId, beforeItemId);
+      assert.equal(observedPage.result.sessionId, sessionId);
+      assert.equal(observedPage.result.timeline.items.length, 4);
+      assert.deepEqual(
+        observedPage.result.timeline.items.map((item) =>
+          item.kind === 'assistant' ? item.text : undefined,
+        ),
+        ['past 0', 'past 1', 'past 2', 'past 3'],
+      );
+      assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/(start|resume)$/mu);
       const unsubscribed = await control.call({
         kind: 'request',
         requestId: 'leave-preview',

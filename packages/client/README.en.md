@@ -14,6 +14,8 @@ During rapid session switches, pending subscriptions and unsubscriptions count t
 
 The SDK requests `Session.activity` in the handshake. Supporting Runtimes supply an activity snapshot and push subsequent changes. The SDK publishes activity through `watchState`, clears old activity on disconnect, and adopts the new snapshot on reconnect. Older Runtimes continue to provide session subscriptions and details.
 
+Use `history(sessionId, beforeItemId)` when `Session.history` is negotiated and the selected Profile supports it. The SDK verifies the returned session and anchor match the request. It returns the page separately from the live subscription, so callers can discard it on a view change and search only loaded content. See the [history contract](../contracts/v1/sessions.en.md#older-history).
+
 Session creation, turn start and stop, and interaction responses return an operation receipt once the Runtime accepts the action. Explicit rejections such as resource_exhausted are returned directly. On an uncertain outcome, including unavailable and internal_error, the SDK queries the original operation ID without repeating the write. An inconclusive lookup reports outcome_unknown with the original operation ID. Keep the draft until the start receipt confirms success. The SDK stores subscriptions, history projections, and pending request state in memory.
 
 Run pnpm --filter @omuvo/client test for deterministic transport fault tests and pnpm --filter @omuvo/client typecheck for the browser SDK's TypeScript checks.

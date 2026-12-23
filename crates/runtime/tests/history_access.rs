@@ -8,9 +8,10 @@ use std::{
 };
 
 use omuvo_protocol::{
-    Change, ErrorReason, Event, HelloResult, Id, Message, ResetReason, Response, ResponseResult,
-    SESSION_ACTIVITY_CAPABILITY, SessionActivity, SessionListResult, SessionSnapshot,
-    SessionSubscribeResult, SubscriptionView, TimelineItem, TurnStatus, decode_message,
+    Capability, Change, Earlier, ErrorReason, Event, HelloResult, Id, MAX_HISTORY_PAGE_ITEMS,
+    Message, ResetReason, Response, ResponseResult, SESSION_ACTIVITY_CAPABILITY, SessionActivity,
+    SessionListResult, SessionSnapshot, SessionSubscribeResult, SubscriptionView, TimelineItem,
+    TurnStatus, decode_message,
 };
 use omuvo_runtime::{Access, Connection, Runtime};
 use serde_json::{Value, json};
@@ -133,6 +134,7 @@ impl Peer {
         let mut methods = vec![
             "Session.list",
             "Session.subscribe",
+            "Session.history",
             "Operation.get",
             "Turn.start",
         ];
@@ -184,7 +186,11 @@ impl Peer {
                         Response::Error(reply) => &reply.request_id,
                     };
                     if id.as_str() == request_id {
-                        return response;
+                        let wire = serde_json::to_vec(&Message::Response(response)).unwrap();
+                        let Message::Response(decoded) = decode_message(&wire).unwrap() else {
+                            panic!("expected response");
+                        };
+                        return decoded;
                     }
                 }
             }
@@ -397,6 +403,122 @@ async fn history_uses_one_workspace_scope_for_lists_and_known_ids() {
     };
     assert_eq!(
         error.error.details.unwrap().reason,
+        ErrorReason::SessionMissing
+    );
+}
+
+#[tokio::test]
+async fn history_pages_precede_the_anchor_without_mutating_the_session() {
+    let fixture = Fixture::new();
+    fixture.edit_turns(|turns| {
+        turns.extend((1..56).map(|index| {
+            json!({
+                "id": format!("older-turn-{index}"),
+                "status": "completed",
+                "items": [{
+                    "id": format!("older-item-{index}"),
+                    "type": "agentMessage",
+                    "text": format!("item {index}"),
+                }],
+            })
+        }));
+    });
+    let runtime = fixture.runtime(&fixture.inside, "state").await;
+    let (mut observer, hello) = Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+    assert!(hello.capabilities.contains(&Capability::SessionHistory));
+    let session = observer.list(8).await.sessions.remove(0).session_id;
+    let before = snapshot(observer.subscribe(json!({ "sessionId": session })).await);
+    assert_eq!(before.timeline.items.len(), 16);
+    let TimelineItem::Assistant {
+        item_id: anchor, ..
+    } = &before.timeline.items[0]
+    else {
+        panic!("expected assistant anchor");
+    };
+    let ResponseResult::History(page) = observer
+        .call(
+            "Session.history",
+            json!({ "sessionId": session, "beforeItemId": anchor }),
+            false,
+        )
+        .await
+    else {
+        panic!("expected history page");
+    };
+    assert_eq!(&page.before_item_id, anchor);
+    assert_eq!(page.session_id, session);
+    assert_eq!(page.timeline.earlier, Earlier::Omitted);
+    assert_eq!(page.timeline.items.len(), MAX_HISTORY_PAGE_ITEMS);
+    let TimelineItem::Assistant { item_id, text, .. } = &page.timeline.items[0] else {
+        panic!("expected first assistant item");
+    };
+    assert_eq!(text, "item 8");
+    assert!(matches!(
+        page.timeline.items.last(),
+        Some(TimelineItem::Assistant { text, .. }) if text == "item 39"
+    ));
+    let ResponseResult::History(oldest) = observer
+        .call(
+            "Session.history",
+            json!({ "sessionId": session, "beforeItemId": item_id }),
+            false,
+        )
+        .await
+    else {
+        panic!("expected a second page of history");
+    };
+    assert_eq!(oldest.timeline.items.len(), 8);
+    assert_eq!(oldest.timeline.earlier, Earlier::Unknown);
+    let TimelineItem::Assistant { item_id, text, .. } = &oldest.timeline.items[0] else {
+        panic!("expected first assistant item");
+    };
+    assert_eq!(text, "initial content");
+    let ResponseResult::History(empty) = observer
+        .call(
+            "Session.history",
+            json!({ "sessionId": session, "beforeItemId": item_id }),
+            false,
+        )
+        .await
+    else {
+        panic!("expected end of visible history");
+    };
+    assert!(empty.timeline.items.is_empty());
+    assert_eq!(empty.timeline.earlier, Earlier::Unknown);
+    let Response::Error(stale) = observer
+        .request(
+            "Session.history",
+            json!({ "sessionId": session, "beforeItemId": "not-an-item" }),
+            false,
+        )
+        .await
+    else {
+        panic!("anchor must belong to the session");
+    };
+    assert_eq!(
+        stale.error.details.unwrap().reason,
+        ErrorReason::StaleRevision
+    );
+    let after = snapshot(observer.subscribe(json!({ "sessionId": session })).await);
+    assert_eq!(before, after);
+    assert!(
+        !fixture.journal.exists(),
+        "history must not resume, send, or release"
+    );
+
+    fixture.move_session(&fixture.root.join("outside"));
+    let Response::Error(hidden) = observer
+        .request(
+            "Session.history",
+            json!({ "sessionId": session, "beforeItemId": anchor }),
+            false,
+        )
+        .await
+    else {
+        panic!("out-of-scope history must stay private");
+    };
+    assert_eq!(
+        hidden.error.details.unwrap().reason,
         ErrorReason::SessionMissing
     );
 }

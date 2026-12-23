@@ -162,6 +162,13 @@ impl Backend {
         })
     }
 
+    pub async fn read_for_paging(&self, id: &str) -> Result<NativeHistory, Error> {
+        match self {
+            Self::Codex(adapter) => adapter.read_for_paging(id).await.map_err(Into::into),
+            _ => self.read(id).await,
+        }
+    }
+
     pub async fn create(&self, path: &Path) -> Result<Option<NativeSession>, Error> {
         Ok(match self {
             Self::Codex(adapter) => adapter.create(path).await?,

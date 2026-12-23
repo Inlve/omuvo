@@ -4,6 +4,50 @@ import test from 'node:test';
 import { bootstrap, open, ready } from './fixture.ts';
 
 test(
+  'workbench loads older records without losing the anchor and quotes a located message',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'reading');
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Existing history').click();
+    const query = page.getByText('Reading query 9', { exact: true });
+    await query.waitFor();
+    assert.equal(await page.getByText('Unique archived answer', { exact: true }).count(), 0);
+    const earlier = button('加载更早记录');
+    await earlier.scrollIntoViewIfNeeded();
+    const viewport = page.locator('.conversation');
+    const top = () => viewport.evaluate((element) => element.getBoundingClientRect().top);
+    const before = (await query.boundingBox())!.y - (await top());
+    await earlier.click();
+    const old = page.getByRole('article', { name: 'Codex' }).filter({
+      has: page.getByText('Unique archived answer', { exact: true }),
+    });
+    await old.waitFor();
+    const after = (await query.boundingBox())!.y - (await top());
+    assert.ok(Math.abs(after - before) < 5, `history load moved the anchor: ${before} -> ${after}`);
+    await old.getByRole('button', { name: '展开消息' }).waitFor();
+    assert.equal(await page.getByText('Archived answer tail', { exact: true }).count(), 0);
+
+    await button('查找消息').click();
+    const search = page.getByRole('searchbox', { name: '查找消息' });
+    await search.fill('archived answer tail');
+    await search.press('Enter');
+    await page.getByText('Archived answer tail', { exact: true }).waitFor();
+    assert.equal(await page.locator('[data-located]').count(), 1);
+    await old.locator('math').waitFor();
+    assert.equal(await old.locator('img').count(), 0);
+
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    await draft.fill('My unsent comment');
+    await old.getByRole('button', { name: '引用到草稿' }).click();
+    assert.match(await draft.inputValue(), /^My unsent comment\n\n> Unique archived answer/u);
+    assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/resume$|^turn\/start$/mu);
+  },
+);
+
+test(
   'workbench restores reading position and handles new output in an earlier item',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {

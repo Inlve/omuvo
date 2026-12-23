@@ -40,6 +40,7 @@ impl Fixture {
             state: std::sync::Mutex::new(state),
             agents: Vec::new(),
             workspace,
+            history_reads: tokio::sync::Semaphore::new(2),
         }));
         Self { runtime, directory }
     }

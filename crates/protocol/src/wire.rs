@@ -8,6 +8,8 @@ use serde_json::{Map, Number, Value};
 
 pub const MAX_CONTROL_MESSAGE_BYTES: usize = 65_536;
 pub const MAX_CONTROL_DEPTH: usize = 32;
+pub const MAX_HISTORY_PAGE_ITEMS: usize = 32;
+pub const MAX_HISTORY_PAGE_BYTES: usize = 28 * 1024;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 macro_rules! string_type {
@@ -268,6 +270,10 @@ object!(OperationGetParams { operation_id: Id });
 object!(SessionListParams {} optional { cursor: Id, archived: bool, limit: PositiveSafeInteger, });
 object!(SessionCreateParams {} optional { profile_id: Id, workspace_id: Id, });
 object!(SessionSubscribeParams { session_id: Id, } optional { cursor: Id, });
+object!(SessionHistoryParams {
+    session_id: Id,
+    before_item_id: Id,
+});
 object!(SessionUnsubscribeParams {
     subscription_id: Id,
 });
@@ -314,6 +320,7 @@ requests! {
     SessionList = "Session.list": SessionListParams;
     SessionCreate = "Session.create": SessionCreateParams, operation_id;
     SessionSubscribe = "Session.subscribe": SessionSubscribeParams;
+    SessionHistory = "Session.history": SessionHistoryParams;
     SessionUnsubscribe = "Session.unsubscribe": SessionUnsubscribeParams;
     TurnStart = "Turn.start": TurnStartParams, operation_id;
     TurnStop = "Turn.stop": TurnStopParams, operation_id;
@@ -330,6 +337,8 @@ pub enum Capability {
     SessionCreate,
     #[serde(rename = "Session.subscribe")]
     SessionSubscribe,
+    #[serde(rename = "Session.history")]
+    SessionHistory,
     #[serde(rename = "Session.unsubscribe")]
     SessionUnsubscribe,
     #[serde(rename = "Turn.start")]
@@ -454,6 +463,11 @@ object!(SessionSnapshot {
 } optional { turn: Turn, });
 object!(Turn { turn_id: Id, status: TurnStatus, } optional { failure_code: ErrorCode, });
 object!(Timeline { items: Vec<TimelineItem>, earlier: Earlier, });
+object!(SessionHistoryResult {
+    session_id: Id,
+    before_item_id: Id,
+    timeline: Timeline,
+});
 object!(ChoiceOption { value: Id, label: String, } optional { description: String, });
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -520,6 +534,14 @@ macro_rules! timeline_items {
                 )*)?
             },)+
         }
+
+        impl TimelineItem {
+            pub fn item_id(&self) -> &Id {
+                match self {
+                    $(Self::$variant { item_id, .. } => item_id,)+
+                }
+            }
+        }
     };
 }
 
@@ -568,6 +590,7 @@ pub enum ResponseResult {
     Hello(HelloResult),
     SessionList(SessionListResult),
     Subscribe(SessionSubscribeResult),
+    History(SessionHistoryResult),
     Unsubscribe(SessionUnsubscribeResult),
     Receipt(OperationReceipt),
 }
@@ -680,6 +703,7 @@ impl Request {
             | Self::SessionList { request_id, .. }
             | Self::SessionCreate { request_id, .. }
             | Self::SessionSubscribe { request_id, .. }
+            | Self::SessionHistory { request_id, .. }
             | Self::SessionUnsubscribe { request_id, .. }
             | Self::TurnStart { request_id, .. }
             | Self::TurnStop { request_id, .. }
@@ -695,6 +719,7 @@ impl Request {
             Self::SessionList { .. } => Some(Method::SessionList),
             Self::SessionCreate { .. } => Some(Method::SessionCreate),
             Self::SessionSubscribe { .. } => Some(Method::SessionSubscribe),
+            Self::SessionHistory { .. } => Some(Method::SessionHistory),
             Self::SessionUnsubscribe { .. } => Some(Method::SessionUnsubscribe),
             Self::TurnStart { .. } => Some(Method::TurnStart),
             Self::TurnStop { .. } => Some(Method::TurnStop),
@@ -801,6 +826,7 @@ impl Message {
                     .profile_status
                     .as_deref()
                     .is_none_or(valid_profile_status),
+                ResponseResult::History(history) => history.valid_shape(),
                 ResponseResult::Receipt(receipt) => {
                     (receipt.status == OperationStatus::Failed) == receipt.error.is_some()
                         && receipt.error.as_ref().is_none_or(WireError::valid_shape)
@@ -814,6 +840,18 @@ impl Message {
             Self::Activity(event) => event.data.valid_shape(),
             _ => true,
         }
+    }
+}
+
+impl SessionHistoryResult {
+    fn valid_shape(&self) -> bool {
+        let items = &self.timeline.items;
+        items.len() <= MAX_HISTORY_PAGE_ITEMS
+            && unique(items.iter().map(TimelineItem::item_id))
+            && items
+                .iter()
+                .all(|item| item.item_id() != &self.before_item_id)
+            && serde_json::to_vec(items).is_ok_and(|bytes| bytes.len() <= MAX_HISTORY_PAGE_BYTES)
     }
 }
 

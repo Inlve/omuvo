@@ -1,6 +1,6 @@
-use omuvo_protocol::decode_message;
+use omuvo_protocol::{MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, decode_message};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const EXAMPLES: &str = include_str!("../../../packages/contracts/v1/fixtures/examples.json");
 const BOUNDARIES: &str = include_str!("../../../packages/contracts/v1/fixtures/boundaries.json");
@@ -60,5 +60,39 @@ fn shared_wire_fixtures_round_trip_or_reject() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn history_pages_enforce_item_and_utf8_budgets() {
+    let mut item = json!({
+        "kind": "assistant", "itemId": "item", "turnId": "turn",
+        "status": "completed", "truncated": false, "text": ""
+    });
+    let mut response = json!({
+        "kind": "response", "requestId": "page", "result": {
+            "sessionId": "s", "beforeItemId": "anchor",
+            "timeline": { "earlier": "none", "items": [] }
+        }
+    });
+    for count in [MAX_HISTORY_PAGE_ITEMS, MAX_HISTORY_PAGE_ITEMS + 1] {
+        let items = (0..count).map(|index| {
+            item["itemId"] = json!(format!("item-{index}"));
+            item.clone()
+        });
+        response["result"]["timeline"]["items"] = Value::Array(items.collect());
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert_eq!(
+            decode_message(&bytes).is_ok(),
+            count <= MAX_HISTORY_PAGE_ITEMS
+        );
+    }
+    let room = MAX_HISTORY_PAGE_BYTES - serde_json::to_vec(&[&item]).unwrap().len();
+    let at_limit = "终".repeat(room / 3) + &"x".repeat(room % 3);
+    for (text, valid) in [(at_limit.clone(), true), (at_limit + "x", false)] {
+        item["text"] = json!(text);
+        response["result"]["timeline"]["items"] = json!([item]);
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert_eq!(decode_message(&bytes).is_ok(), valid);
     }
 }

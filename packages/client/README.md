@@ -10,6 +10,8 @@ Web 界面和 Electron 渲染进程共用此 SDK 连接 Rust Runtime。SDK 通�
 
 SDK 通过握手请求 `Session.activity`。支持此能力的运行层在握手返回活动快照，随后推送变化。SDK 通过 `watchState` 发布活动摘要，断线时清除旧的活动数据，重连后采用新快照。旧运行层可继续提供会话订阅与会话详情。
 
+协商到 `Session.history` 且所选 Profile 支持时，可调用 `history(sessionId, beforeItemId)`。SDK 检查返回的会话和锚点与请求一致，并独立于实时订阅交付历史页。调用方可在视图切换时丢弃旧结果，搜索范围限于已加载的内容。详见[历史契约](../contracts/v1/sessions.md#较早历史)。
+
 SDK 在握手中请求 `Agent.profiles` 元数据。服务端支持时，就绪连接状态提供 `profiles` 列表，重连后以新握手为准。创建会话时可传 `profileId`，已有会话的后续操作始终使用会话 ID。
 
 SDK 也会请求 `Agent.profileStatus`。支持此能力的运行层返回各 Profile 的可用状态、当前连接获准的能力和历史读取状态。握手和会话列表返回后，SDK 通过 `watchState` 发布变化。历史读取失败在分页过程中累积，重新读取首页成功后重算。旧版运行层继续使用原有元数据和连接级能力。Profile 状态用于展示可用操作，运行层仍在执行时授权每个请求。

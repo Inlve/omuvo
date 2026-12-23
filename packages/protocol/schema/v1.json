@@ -86,6 +86,7 @@
         "Session.list",
         "Session.create",
         "Session.subscribe",
+        "Session.history",
         "Session.unsubscribe",
         "Turn.start",
         "Turn.stop",
@@ -991,6 +992,31 @@
               "$ref": "#/$defs/RequestKind"
             },
             "method": {
+              "const": "Session.history",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/SessionHistoryParams"
+            },
+            "requestId": {
+              "$ref": "#/$defs/Id"
+            }
+          },
+          "required": [
+            "method",
+            "kind",
+            "requestId",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RequestKind"
+            },
+            "method": {
               "const": "Session.unsubscribe",
               "type": "string"
             },
@@ -1140,6 +1166,9 @@
           "$ref": "#/$defs/SessionSubscribeResult"
         },
         {
+          "$ref": "#/$defs/SessionHistoryResult"
+        },
+        {
           "$ref": "#/$defs/SessionUnsubscribeResult"
         },
         {
@@ -1188,6 +1217,42 @@
           "$ref": "#/$defs/Id"
         }
       },
+      "type": "object"
+    },
+    "SessionHistoryParams": {
+      "additionalProperties": false,
+      "properties": {
+        "beforeItemId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "beforeItemId"
+      ],
+      "type": "object"
+    },
+    "SessionHistoryResult": {
+      "additionalProperties": false,
+      "properties": {
+        "beforeItemId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "timeline": {
+          "$ref": "#/$defs/Timeline"
+        }
+      },
+      "required": [
+        "sessionId",
+        "beforeItemId",
+        "timeline"
+      ],
       "type": "object"
     },
     "SessionListParams": {

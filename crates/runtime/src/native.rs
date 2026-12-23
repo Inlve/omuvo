@@ -397,7 +397,7 @@ impl Runtime {
         Ok(())
     }
 
-    fn can_read_cached(&self, session: &Session) -> bool {
+    pub(crate) fn can_read_cached(&self, session: &Session) -> bool {
         !session.history_out_of_scope
             && session
                 .workspace
@@ -405,7 +405,7 @@ impl Runtime {
                 .is_some_and(|workspace| self.0.workspace.contains(workspace))
     }
 
-    fn history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
+    pub(crate) fn history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
         self.bind_workspace(record.directory.as_deref()?)
     }
 
@@ -1131,24 +1131,13 @@ fn populate_history(
 ) -> Result<()> {
     session.snapshot.timeline.earlier = history.earlier;
     for turn in history.turns {
-        let identity = turn.identity;
-        let native = &identity.native_id;
-        let public = store
-            .turn_id(session_id, native)
-            .map_err(storage_error)?
-            .or_else(|| {
-                identity
-                    .public_hint
-                    .filter(|hint| Some(hint.as_str()) == active_public_turn)
-            })
-            .unwrap_or_else(|| derived_id(session_id, "turn", native));
-        let observed = if is_terminal(turn.status) {
-            None
-        } else {
-            store
-                .observed_turn_status(session_id, native)
-                .map_err(storage_error)?
-        };
+        let (public, observed) = history_turn(
+            store,
+            session_id,
+            &turn.identity,
+            turn.status,
+            active_public_turn,
+        )?;
         let status = observed.unwrap_or(turn.status);
         session.snapshot.turn = Some(Turn {
             turn_id: public.clone(),
@@ -1156,16 +1145,53 @@ fn populate_history(
             failure_code: failure_code(status),
         });
         for item in turn.items {
-            let mut item = project_item(session_id, &public, item);
-            if let (Some(observed), TimelineItem::Assistant { status, .. }) = (observed, &mut item)
-            {
-                *status = assistant_status(observed);
-            }
-            session.upsert(item);
+            session.upsert(project_history_item(session_id, &public, item, observed));
         }
         session.trim();
     }
     Ok(())
+}
+
+pub(crate) fn history_turn(
+    store: &crate::store::Store,
+    session_id: &Id,
+    identity: &TurnIdentity,
+    status: TurnStatus,
+    active_public_turn: Option<&str>,
+) -> Result<(Id, Option<TurnStatus>)> {
+    let native = &identity.native_id;
+    let public = store
+        .turn_id(session_id, native)
+        .map_err(storage_error)?
+        .or_else(|| {
+            identity
+                .public_hint
+                .as_ref()
+                .filter(|hint| Some(hint.as_str()) == active_public_turn)
+                .cloned()
+        })
+        .unwrap_or_else(|| derived_id(session_id, "turn", native));
+    let observed = if is_terminal(status) {
+        None
+    } else {
+        store
+            .observed_turn_status(session_id, native)
+            .map_err(storage_error)?
+    };
+    Ok((public, observed))
+}
+
+pub(crate) fn project_history_item(
+    session: &Id,
+    turn: &Id,
+    item: NativeItem,
+    observed: Option<TurnStatus>,
+) -> TimelineItem {
+    let mut item = project_item(session, turn, item);
+    if let (Some(observed), TimelineItem::Assistant { status, .. }) = (observed, &mut item) {
+        *status = assistant_status(observed);
+    }
+    item
 }
 
 pub(crate) fn project_item(session: &Id, turn: &Id, native: NativeItem) -> TimelineItem {
@@ -1271,7 +1297,7 @@ fn trim_text(text: &mut String, bytes: usize, truncated: &mut bool) {
     }
 }
 
-fn derived_id(session: &Id, domain: &str, native: &str) -> Id {
+pub(crate) fn derived_id(session: &Id, domain: &str, native: &str) -> Id {
     let mut digest = Sha256::new();
     digest.update(session.as_str().as_bytes());
     digest.update(domain.as_bytes());

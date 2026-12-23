@@ -8,22 +8,28 @@ use crate::{field, native_id, native_session, projection::project_item_with_stat
 
 const DELTA_BYTES: usize = 4096 + 4;
 
-pub(crate) fn history(thread: &Value, requested: &str) -> Option<NativeHistory> {
+pub(crate) fn history(thread: &Value, requested: &str, paging: bool) -> Option<NativeHistory> {
     let session = native_session(thread).filter(|session| session.id == requested)?;
     let mut result = NativeHistory {
         session,
         turns: Vec::new(),
-        earlier: Earlier::None,
+        earlier: if paging {
+            Earlier::Unknown
+        } else {
+            Earlier::None
+        },
     };
     let Some(turns) = thread["turns"].as_array().filter(|turns| !turns.is_empty()) else {
         return Some(result);
     };
-    result.earlier = if turns.len() > 16 {
+    let turn_limit = if paging { 128 } else { 16 };
+    let item_limit = if paging { 256 } else { 64 };
+    result.earlier = if turns.len() > turn_limit {
         Earlier::Omitted
     } else {
         Earlier::Unknown
     };
-    for native in &turns[turns.len().saturating_sub(16)..] {
+    for native in &turns[turns.len().saturating_sub(turn_limit)..] {
         let Some(native_id) = native_id(native, "id") else {
             continue;
         };
@@ -33,10 +39,13 @@ pub(crate) fn history(thread: &Value, requested: &str) -> Option<NativeHistory> 
             items: Vec::new(),
         };
         if let Some(items) = native["items"].as_array() {
-            if items.len() > 64 {
+            if items.len() > item_limit {
                 result.earlier = Earlier::Omitted;
+                if paging {
+                    result.turns.clear();
+                }
             }
-            turn.items = items[items.len().saturating_sub(64)..]
+            turn.items = items[items.len().saturating_sub(item_limit)..]
                 .iter()
                 .filter_map(|item| timeline_item(item, TextStatus::Completed))
                 .collect();

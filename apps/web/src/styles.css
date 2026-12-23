@@ -797,7 +797,33 @@ svg {
   min-height: 0;
   flex: 1;
   display: flex;
+  flex-direction: column;
   position: relative;
+}
+.conversation-tools {
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+  padding: 5px 12px;
+}
+.conversation-find {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.conversation-find input,
+.conversation-find button {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.conversation-find output {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 .jump-to-latest {
   position: absolute;
@@ -819,6 +845,48 @@ svg {
   margin: 0 auto;
   max-width: var(--content-width);
   padding: 23px 24px 16px;
+}
+.earlier-history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+[data-timeline-item][data-located] {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 5px;
+}
+.message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.message-actions button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 5px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: 12px;
+}
+.message-actions button:hover {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+.markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.tool-kind {
+  margin: 2px 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 [data-timeline-item]:has(> .user-message) {
   display: flex;
