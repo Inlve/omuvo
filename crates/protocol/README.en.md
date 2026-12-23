@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · English
 
+`Workbench.read` and `Workbench.save` exchange bounded workbench preferences and explicitly saved drafts. Both decoders check the same layout ranges, record counts, identifiers and organization references. The Runtime owns authorization and conditional writes. See the [continuity contract](../../packages/contracts/v1/sessions.en.md#workbench-continuity).
+
 `Agent.inspect` returns a bounded Profile capability and model catalog. The decoders reject duplicate or invalid options and effort overrides without a model. The Runtime authorizes catalog access and model selection. See the [native inspection contract](../../packages/contracts/v1/sessions.en.md#native-capability-inspection).
 
 `Turn.startImage` is a negotiated write. Both decoders enforce the UTF-8 prompt budget and accept only canonical, bounded base64. The Runtime verifies the PNG header and size before dispatch. See the [image contract](../../packages/contracts/v1/sessions.en.md#image-turns).

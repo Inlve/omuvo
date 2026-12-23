@@ -139,7 +139,10 @@ pub(crate) fn profile_supports_method(profile: &Profile, method: Method) -> bool
         Method::TurnStartImage => Action::StartImage,
         Method::TurnStop => Action::StopTurn,
         Method::InteractionRespond => Action::Respond,
-        Method::OperationGet | Method::SessionUnsubscribe => return true,
+        Method::OperationGet
+        | Method::SessionUnsubscribe
+        | Method::WorkbenchRead
+        | Method::WorkbenchSave => return true,
     };
     profile.supports(action)
 }

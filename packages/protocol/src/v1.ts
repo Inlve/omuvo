@@ -12,8 +12,23 @@ import {
   MAX_HISTORY_PAGE_ITEMS,
   MAX_IMAGE_BYTES,
   MAX_PROMPT_BYTES,
+  MAX_SAVED_ASSIGNMENTS,
+  MAX_SAVED_DRAFTS,
+  MAX_SAVED_LABEL_BYTES,
+  MAX_SAVED_OFFSET,
+  MAX_SAVED_POSITIONS,
+  MAX_SAVED_PROJECTS,
+  MAX_SAVED_WORKSPACES,
+  MAX_WORKBENCH_STATE_BYTES,
 } from './v1.generated.ts';
-import type { Capability, Message, ProfileStatus, SessionActivity } from './v1.generated.ts';
+import type {
+  Capability,
+  Message,
+  ProfileStatus,
+  SavedLayout,
+  SessionActivity,
+  WorkbenchState,
+} from './v1.generated.ts';
 
 export {
   AGENT_PROFILE_STATUS_CAPABILITY,
@@ -28,6 +43,14 @@ export {
   MAX_IMAGE_BYTES,
   MAX_IMAGE_DIMENSION,
   MAX_PROMPT_BYTES,
+  MAX_SAVED_ASSIGNMENTS,
+  MAX_SAVED_DRAFTS,
+  MAX_SAVED_LABEL_BYTES,
+  MAX_SAVED_OFFSET,
+  MAX_SAVED_POSITIONS,
+  MAX_SAVED_PROJECTS,
+  MAX_SAVED_WORKSPACES,
+  MAX_WORKBENCH_STATE_BYTES,
   SESSION_ACTIVITY_CAPABILITY,
 } from './v1.generated.ts';
 export type * from './v1.generated.ts';
@@ -265,6 +288,68 @@ function validTurnOptions(model?: string, effort?: string): boolean {
   );
 }
 
+function validSavedLabel(value: string): boolean {
+  return (
+    encoder.encode(value).byteLength <= MAX_SAVED_LABEL_BYTES &&
+    /\P{White_Space}/u.test(value) &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
+function validSavedLayout(layout: SavedLayout): boolean {
+  return (
+    layout.sidebarWidth >= 210 &&
+    layout.sidebarWidth <= 400 &&
+    layout.readingWidth >= 540 &&
+    layout.readingWidth <= 960 &&
+    ['left', 'right'].includes(layout.sidebarPosition) &&
+    ['recent', 'title'].includes(layout.order) &&
+    ['enter', 'modifier-enter'].includes(layout.sendShortcut)
+  );
+}
+
+function validWorkbenchState(state: WorkbenchState): boolean {
+  const { assignments, drafts = [], lastSessionId, layout, positions, workspaces } = state;
+  const projects = workspaces.flatMap((workspace) => workspace.projects);
+  const byId = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  return (
+    validSavedLayout(layout) &&
+    workspaces.length <= MAX_SAVED_WORKSPACES &&
+    projects.length <= MAX_SAVED_PROJECTS &&
+    byId.size === workspaces.length &&
+    distinct(projects.map(({ id }) => id)) &&
+    [...workspaces, ...projects].every(
+      ({ id, name }) => validSavedLabel(id) && validSavedLabel(name),
+    ) &&
+    assignments.length <= MAX_SAVED_ASSIGNMENTS &&
+    distinct(assignments.map(({ sessionId }) => sessionId)) &&
+    assignments.every(({ sessionId, workspaceId, projectId }) => {
+      const workspace = byId.get(workspaceId);
+      return (
+        workspace !== undefined &&
+        validSavedLabel(sessionId) &&
+        (projectId === undefined || workspace.projects.some(({ id }) => id === projectId))
+      );
+    }) &&
+    positions.length <= MAX_SAVED_POSITIONS &&
+    distinct(positions.map(({ sessionId }) => sessionId)) &&
+    positions.every(
+      ({ sessionId, itemId, offset }) =>
+        validSavedLabel(sessionId) &&
+        validSavedLabel(itemId) &&
+        Math.abs(offset) <= MAX_SAVED_OFFSET,
+    ) &&
+    (lastSessionId === undefined || validSavedLabel(lastSessionId)) &&
+    drafts.length <= MAX_SAVED_DRAFTS &&
+    distinct(drafts.map(({ sessionId }) => sessionId)) &&
+    drafts.every(
+      ({ sessionId, text }) =>
+        validSavedLabel(sessionId) && encoder.encode(text).byteLength <= MAX_PROMPT_BYTES,
+    ) &&
+    encoder.encode(JSON.stringify(state)).byteLength <= MAX_WORKBENCH_STATE_BYTES
+  );
+}
+
 function validMessage(message: Message): boolean {
   if (!validScalarConstraints(message)) {
     return false;
@@ -295,6 +380,9 @@ function validMessage(message: Message): boolean {
   if (message.kind === 'request' && message.method === 'Turn.start') {
     const { model, effort } = message.params;
     return validTurnOptions(model, effort);
+  }
+  if (message.kind === 'request' && message.method === 'Workbench.save') {
+    return message.params.state === undefined || validWorkbenchState(message.params.state);
   }
   if (message.kind === 'event') {
     return message.event === 'Session.activity'
@@ -364,6 +452,9 @@ function validMessage(message: Message): boolean {
             efforts.every(validAgentOption),
         )
       );
+    }
+    if ('revision' in message.result) {
+      return message.result.state === undefined || validWorkbenchState(message.result.state);
     }
   }
   return true;

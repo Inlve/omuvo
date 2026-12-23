@@ -18,6 +18,8 @@ pub enum Method {
     TurnStartImage,
     TurnStop,
     InteractionRespond,
+    WorkbenchRead,
+    WorkbenchSave,
 }
 
 impl Method {
@@ -34,6 +36,8 @@ impl Method {
             Self::TurnStartImage => "Turn.startImage",
             Self::TurnStop => "Turn.stop",
             Self::InteractionRespond => "Interaction.respond",
+            Self::WorkbenchRead => "Workbench.read",
+            Self::WorkbenchSave => "Workbench.save",
         }
     }
 

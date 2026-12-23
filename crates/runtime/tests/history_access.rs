@@ -11,7 +11,7 @@ use omuvo_protocol::{
     Capability, Change, Earlier, ErrorReason, Event, HelloResult, Id, MAX_HISTORY_PAGE_ITEMS,
     Message, ResetReason, Response, ResponseResult, SESSION_ACTIVITY_CAPABILITY, SessionActivity,
     SessionListResult, SessionSnapshot, SessionSubscribeResult, SubscriptionView, TimelineItem,
-    TurnStatus, decode_message,
+    TurnStatus, WorkbenchResult, decode_message,
 };
 use omuvo_runtime::{Access, Connection, Runtime};
 use serde_json::{Value, json};
@@ -137,6 +137,8 @@ impl Peer {
             "Session.history",
             "Operation.get",
             "Turn.start",
+            "Workbench.read",
+            "Workbench.save",
         ];
         if activity {
             methods.push(SESSION_ACTIVITY_CAPABILITY);
@@ -214,6 +216,14 @@ impl Peer {
             panic!("session list");
         };
         result
+    }
+
+    async fn workbench(&mut self) -> WorkbenchResult {
+        let ResponseResult::Workbench(result) = self.call("Workbench.read", json!({}), false).await
+        else {
+            panic!("expected workbench state");
+        };
+        *result
     }
 
     async fn subscribe(&mut self, params: Value) -> SessionSubscribeResult {
@@ -372,6 +382,132 @@ async fn concurrent_unchanged_history_reads_both_subscribe_when_the_earlier_read
     assert_ne!(earlier.subscription_id, later.subscription_id);
     assert_eq!(snapshot(earlier), initial);
     assert_eq!(snapshot(later), initial);
+}
+
+#[tokio::test]
+async fn workbench_withdrawal_advances_revision_and_preserves_unrelated_state() {
+    let fixture = Fixture::new();
+    let mut records: Value = serde_json::from_slice(&fs::read(&fixture.data).unwrap()).unwrap();
+    records[0]["cwd"] = json!(fixture.inside);
+    fs::write(&fixture.data, records.to_string()).unwrap();
+    let runtime = fixture.runtime(&fixture.inside, "state").await;
+    let mut first = Peer::connect(&runtime, Access::Control).await;
+    let mut second = Peer::connect(&runtime, Access::Control).await;
+    let sessions = first.list(8).await.sessions;
+    let session = &sessions
+        .iter()
+        .find(|entry| entry.title == "Inside")
+        .unwrap()
+        .session_id;
+    let other = &sessions
+        .iter()
+        .find(|entry| entry.title == "Outside")
+        .unwrap()
+        .session_id;
+    let initial = first.workbench().await;
+    let state = json!({
+        "workspaces": [{"id":"personal","name":"Personal","projects":[]}],
+        "assignments": [{"sessionId":session,"workspaceId":"personal"}],
+        "layout": {
+            "sidebarWidth":270,"readingWidth":800,"sidebarPosition":"left",
+            "showReviews":false,"showLibrary":false,"showQuota":true,
+            "order":"recent","showUnassigned":true,"showDates":true,"sendShortcut":"enter"
+        },
+        "positions": [{"sessionId":session,"itemId":"anchor","offset":10}],
+        "lastSessionId": session,
+        "drafts": [
+            {"sessionId":session,"text":"withdrawn draft"},
+            {"sessionId":other,"text":"unrelated draft"}
+        ]
+    });
+    let ResponseResult::Workbench(saved) = first
+        .call(
+            "Workbench.save",
+            json!({"expectedRevision":initial.revision,"state":state}),
+            false,
+        )
+        .await
+    else {
+        panic!("expected saved workbench state");
+    };
+
+    fixture.move_session(&fixture.root.join("unavailable"));
+    assert_eq!(first.list(8).await.sessions.len(), 1);
+    assert_eq!(first.workbench().await, *saved);
+
+    fixture.point_session(&fixture.inside, Some("thread/list"));
+    let (_, withdrawn) = tokio::join!(second.list(8), async {
+        fixture.wait_for_captured_history().await;
+        fixture.move_session(&fixture.root.join("outside"));
+        let Response::Error(error) = first
+            .request("Session.subscribe", json!({"sessionId":session}), false)
+            .await
+        else {
+            panic!("expected session scope withdrawal");
+        };
+        assert_eq!(
+            error.error.details.unwrap().reason,
+            ErrorReason::SessionMissing
+        );
+        let withdrawn = first.workbench().await;
+        fixture.release_captured_history();
+        withdrawn
+    });
+    assert_ne!(withdrawn.revision, saved.revision);
+    assert_eq!(second.workbench().await, withdrawn);
+    let retained = withdrawn.state.as_ref().unwrap();
+    assert!(retained.assignments.is_empty());
+    assert!(retained.positions.is_empty());
+    assert!(retained.last_session_id.is_none());
+    let drafts = retained.drafts.as_ref().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(&drafts[0].session_id, other);
+    assert_eq!(drafts[0].text.as_str(), "unrelated draft");
+
+    let Response::Error(error) = second
+        .request(
+            "Workbench.save",
+            json!({"expectedRevision":saved.revision,"state":state}),
+            false,
+        )
+        .await
+    else {
+        panic!("stale replacement cannot restore withdrawn data");
+    };
+    assert_eq!(
+        error.error.details.unwrap().reason,
+        ErrorReason::StaleRevision
+    );
+    drop((first, second, runtime));
+    let runtime = fixture.runtime(&fixture.inside, "state").await;
+    let mut reopened = Peer::connect(&runtime, Access::Control).await;
+    assert_eq!(reopened.workbench().await, withdrawn);
+    assert_eq!(reopened.list(8).await.sessions.len(), 1);
+    let Response::Error(error) = reopened
+        .request(
+            "Workbench.save",
+            json!({"expectedRevision":withdrawn.revision,"state":state}),
+            false,
+        )
+        .await
+    else {
+        panic!("current replacement cannot restore out-of-scope references");
+    };
+    assert_eq!(
+        error.error.details.unwrap().reason,
+        ErrorReason::SessionMissing
+    );
+    let ResponseResult::Workbench(cleared) = reopened
+        .call(
+            "Workbench.save",
+            json!({"expectedRevision":withdrawn.revision}),
+            false,
+        )
+        .await
+    else {
+        panic!("expected clear confirmation");
+    };
+    assert!(cleared.state.is_none());
 }
 
 #[tokio::test]

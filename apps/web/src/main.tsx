@@ -16,6 +16,8 @@ import type {
   InteractionResponse,
   OperationReceipt,
   TimelineItem,
+  SavedPosition,
+  WorkbenchState,
 } from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
@@ -35,13 +37,27 @@ import {
 } from './composerDraft';
 import { normalizeImage } from './composerImage';
 import { CodeActionProvider } from './CodeBlockActions';
-import { Conversation, type ReadingPositions } from './Conversation';
+import { Conversation } from './Conversation';
 import { quoteMessage } from './conversationReading';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
 import { Sidebar } from './Sidebar';
 import { Workbench, useNarrowWorkbench } from './Workbench';
+import { ContinuitySettings } from './ContinuitySettings';
+import { useWorkbenchContinuity } from './useWorkbenchContinuity';
+import {
+  defaultLayout,
+  defaultSidebar,
+  adoptReadingPositions,
+  rememberPosition,
+  removesProtectedOwners,
+  restoreLayout,
+  restoreShortcut,
+  restoreSidebar,
+  type Preferences,
+  type ReadingPositions,
+} from './workbenchPreferences';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { useOrganization } from './organization';
@@ -62,6 +78,8 @@ const suggestions = [
   [ClipboardList, 'welcome.plan.label', 'welcome.plan.prompt'],
   [ScanSearch, 'welcome.debug.label', 'welcome.debug.prompt'],
 ] as const;
+
+const noPositions: SavedPosition[] = [];
 
 function Welcome({
   onSuggest,
@@ -148,6 +166,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   const [queued, setQueued] = useState(new Map<string, Draft>());
   const [sendShortcut, setSendShortcut] = useState<SendShortcut>('enter');
+  const [layout, setLayout] = useState(defaultLayout);
+  const [sidebarPreferences, setSidebarPreferences] = useState(defaultSidebar);
+  const [positions, setPositions] = useState(noPositions);
+  const [lastSessionId, setLastSessionId] = useState<string>();
   const [agentControlsKey, setAgentControlsKey] = useState<string>();
   const [draftProfiles, setDraftProfiles] = useState(new Map<string, Readonly<AgentProfile>>());
   const [notices, setNotices] = useState(new Map<string, Notice>());
@@ -161,6 +183,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const connection = useRuntime(client);
   const { badges, markRead } = useSessionActivity(client);
   const [readingPositions] = useState<ReadingPositions>(() => new Map());
+  const [initialReadingPosition, setInitialReadingPosition] =
+    useState<ReturnType<typeof adoptReadingPositions>>();
   const connected = connection.status === 'ready';
   const canList = hasRuntimeCapability(connection, 'Session.list');
   const list = useSessions(client, canList);
@@ -289,17 +313,102 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       ? describeAgent(draftProfile, true)
       : (draftProfile?.label ?? labels.agent);
   const title = currentSession?.title || translate('session.new');
+  const authorizedSessionId =
+    view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
+  const preferences: Preferences = {
+    ...organization.saved,
+    layout: { ...layout, ...sidebarPreferences, sendShortcut },
+    positions,
+    ...(lastSessionId ? { lastSessionId } : {}),
+  };
+  function hasGroupDraft(ownerId: string) {
+    const groupKey = 'draft:' + ownerId;
+    const groupDraft = drafts.get(groupKey);
+    return Boolean(
+      (groupDraft &&
+        (hasDraft(groupDraft) || groupDraft.importing || groupDraft.attachmentError)) ||
+      queued.has(groupKey) ||
+      pending.has(groupKey) ||
+      inflight.current.has(groupKey) ||
+      notices.get(groupKey)?.recovery ||
+      (organization.attachment &&
+        (organization.location?.workspaceId === ownerId ||
+          organization.location?.projectId === ownerId)),
+    );
+  }
+
+  function applyBlock(state: WorkbenchState) {
+    if (organization.hasPendingAssignments) return 'assignment';
+    if (organization.attachment) return 'attachment';
+    if (removesProtectedOwners(organization.saved.workspaces, state.workspaces, hasGroupDraft))
+      return 'draft';
+  }
+
+  function applyPreferences(state: WorkbenchState, initial: boolean) {
+    organization.restore(state);
+    setLayout(restoreLayout(state.layout));
+    setSidebarPreferences(restoreSidebar(state.layout));
+    setSendShortcut(restoreShortcut(state.layout));
+    setPositions(state.positions);
+    setLastSessionId(initial && authorizedSessionId ? authorizedSessionId : state.lastSessionId);
+    const initialPosition = adoptReadingPositions(
+      readingPositions,
+      positions,
+      state.positions,
+      selected.current,
+      initial,
+    );
+    if (initialPosition) setInitialReadingPosition(initialPosition);
+    if (
+      initial &&
+      state.lastSessionId &&
+      !selected.current &&
+      selectionVersion.current === 0 &&
+      !hasDraft(draft) &&
+      !draft.importing &&
+      !deferred &&
+      !pending.has(key)
+    ) {
+      selected.current = state.lastSessionId;
+      setCurrentId(state.lastSessionId);
+    }
+  }
+
+  const continuity = useWorkbenchContinuity(
+    client,
+    connection,
+    preferences,
+    applyPreferences,
+    (state) => !applyBlock(state),
+  );
+
+  function rememberReadingPosition(sessionId: string, itemId?: string, offset = 0) {
+    if (authorizedSessionId !== sessionId) return;
+    setPositions((current) => rememberPosition(current, sessionId, itemId, offset));
+  }
 
   useEffect(() => {
     const onPopState = () => {
       selectionVersion.current++;
       selected.current = sessionIdFromUrl();
       setCurrentId(selected.current);
+      if (!selected.current) setLastSessionId(undefined);
       setFocusVersion(0);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (!authorizedSessionId) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active && selected.current === authorizedSessionId) setLastSessionId(authorizedSessionId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authorizedSessionId]);
 
   useEffect(() => {
     if (!currentId || !turn) return;
@@ -330,6 +439,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
 
   function choose(id: string | null) {
     selectionVersion.current++;
+    if (!id) setLastSessionId(undefined);
     if (selected.current !== id) {
       const url = new URL(location.href);
       if (id) url.searchParams.set('session', id);
@@ -577,6 +687,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setNotice(key, { text: labels.promptSize });
       return;
     }
+    const releaseAssignment = currentId ? undefined : organization.reserveDraftAssignment();
+    if (releaseAssignment === false) {
+      setNotice(key, { text: labels.organizationLimits.assignments });
+      return;
+    }
     const profileId = draftProfile?.profileId;
     if (!currentId && draftProfile && !pinnedProfile) {
       setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
@@ -596,9 +711,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           (receipt) => {
             const target = receipt.details?.sessionId;
             if (!target) throw new Error('运行层未返回新会话 ID，草稿已保留。');
-            createdId = target;
             const stillSelected = selectionVersion.current === version;
-            organization.created(target, stillSelected);
+            if (!organization.created(target, stillSelected))
+              throw new Error(labels.organizationLimits.assignments);
+            createdId = target;
             setDrafts((previous) => {
               const moved = new Map(previous);
               if (!moved.has(target)) moved.set(target, draft);
@@ -676,7 +792,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           });
         },
       );
-    });
+    }).finally(releaseAssignment);
   }
 
   function relay(action: () => Promise<OperationReceipt>) {
@@ -724,6 +840,32 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       onMemory={organization.openMemory}
       sendShortcut={sendShortcut}
       setSendShortcut={setSendShortcut}
+      layout={layout}
+      setLayout={setLayout}
+      continuitySettings={
+        <ContinuitySettings
+          continuity={continuity}
+          preferences={preferences}
+          sessionId={authorizedSessionId}
+          text={draft.text}
+          applyBlock={continuity.conflict?.state && applyBlock(continuity.conflict.state)}
+          canRestore={
+            !hasDraft(draft) &&
+            !draft.importing &&
+            !draft.attachmentError &&
+            !organization.attachment &&
+            !pending.has(key)
+          }
+          onRestore={(text) => {
+            if (!authorizedSessionId || organization.attachment || pending.has(key)) return;
+            updateDraft(authorizedSessionId, (current) =>
+              hasDraft(current) || current.importing || current.attachmentError
+                ? current
+                : { ...current, text, textRevision: (current.textRevision ?? 0) + 1 },
+            );
+          }}
+        />
+      }
       label={label}
       statusClass={statusClass}
       runtimeState={runtimeState}
@@ -755,6 +897,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           cursor={list.cursor}
           onMore={list.loadPage}
           organization={organization}
+          hasGroupDraft={hasGroupDraft}
+          preferences={sidebarPreferences}
+          updatePreferences={(value) =>
+            setSidebarPreferences((current) => ({ ...current, ...value }))
+          }
         />
       }
     >
@@ -816,6 +963,12 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 key={currentId}
                 sessionId={currentId}
                 readingPositions={readingPositions}
+                initialReadingPosition={
+                  initialReadingPosition?.sessionId === currentId
+                    ? initialReadingPosition.position
+                    : undefined
+                }
+                onReadingPosition={rememberReadingPosition}
                 onReadLatest={markLatestRead}
                 agentName={agentName}
                 items={historyView.items}

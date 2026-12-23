@@ -17,7 +17,9 @@ import type { ActivityBadge } from './activity';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { OrganizationActionDialog, type OrganizationAction } from './OrganizationDialog';
+import { organizationNameIssue } from './organizationName';
 import type { Destination, Organization } from './organization';
+import type { SidebarPreferences } from './workbenchPreferences';
 import { workbenchLabels as labels } from './workbenchLabels';
 import './sidebar.css';
 
@@ -37,6 +39,9 @@ interface SidebarProps {
   cursor: string | null;
   onMore: (cursor: string | null) => Promise<void>;
   organization: Organization;
+  hasGroupDraft: (ownerId: string) => boolean;
+  preferences: SidebarPreferences;
+  updatePreferences: (value: Partial<SidebarPreferences>) => void;
 }
 
 function activityDate({ updatedAt, createdAt }: SessionSummary) {
@@ -61,13 +66,13 @@ export function Sidebar({
   cursor,
   onMore,
   organization,
+  hasGroupDraft,
+  preferences: { order, showDates, showUnassigned },
+  updatePreferences,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [action, setAction] = useState<OrganizationAction | null>(null);
   const [menu, setMenu] = useState('');
-  const [order, setOrder] = useState('recent');
-  const [showUnassigned, setShowUnassigned] = useState(true);
-  const [showDates, setShowDates] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const search = query.trim().toLocaleLowerCase();
   const visible = sessions.filter((session) => {
@@ -302,7 +307,14 @@ export function Sidebar({
               <div className="organization-menu organization-settings">
                 <label>
                   排序
-                  <select value={order} onChange={(event) => setOrder(event.target.value)}>
+                  <select
+                    value={order}
+                    onChange={(event) =>
+                      updatePreferences({
+                        order: event.target.value === 'title' ? 'title' : 'recent',
+                      })
+                    }
+                  >
                     <option value="recent">最近活动</option>
                     <option value="title">标题</option>
                   </select>
@@ -311,7 +323,9 @@ export function Sidebar({
                   <input
                     type="checkbox"
                     checked={showUnassigned}
-                    onChange={(event) => setShowUnassigned(event.target.checked)}
+                    onChange={(event) =>
+                      updatePreferences({ showUnassigned: event.target.checked })
+                    }
                   />
                   显示未归类会话
                 </label>
@@ -319,7 +333,7 @@ export function Sidebar({
                   <input
                     type="checkbox"
                     checked={showDates}
-                    onChange={(event) => setShowDates(event.target.checked)}
+                    onChange={(event) => updatePreferences({ showDates: event.target.checked })}
                   />
                   显示会话日期
                 </label>
@@ -353,6 +367,32 @@ export function Sidebar({
                       <button type="button" onClick={() => show({ kind: 'promote', workspace })}>
                         转为项目
                       </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          show({
+                            kind: 'remove',
+                            destination: { workspaceId },
+                            name: workspace.name,
+                          })
+                        }
+                      >
+                        {labels.removeWorkspaceGroup}
+                      </button>
+                      {organizationNameIssue(workspace.name) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            show({
+                              kind: 'rename',
+                              destination: { workspaceId },
+                              name: workspace.name,
+                            })
+                          }
+                        >
+                          {labels.renameWorkspace}
+                        </button>
+                      )}
                     </>,
                   )}
                   {(!collapsed.has(workspaceId) || search) && (
@@ -390,6 +430,32 @@ export function Sidebar({
                                 >
                                   查看绑定目录
                                 </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    show({
+                                      kind: 'remove',
+                                      destination: { workspaceId, projectId },
+                                      name: project.name,
+                                    })
+                                  }
+                                >
+                                  {labels.removeProjectGroup}
+                                </button>
+                                {organizationNameIssue(project.name) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      show({
+                                        kind: 'rename',
+                                        destination: { workspaceId, projectId },
+                                        name: project.name,
+                                      })
+                                    }
+                                  >
+                                    {labels.renameProject}
+                                  </button>
+                                )}
                               </>,
                             )}
                             {(!collapsed.has(projectId) || search) && (
@@ -443,6 +509,11 @@ export function Sidebar({
             </button>
           )}
         </nav>
+        {organization.removedArchives.length > 0 && (
+          <button className="load-more" type="button" onClick={() => show({ kind: 'archive' })}>
+            {labels.removedGroupArchives}
+          </button>
+        )}
         {organization.workspaces.length > 0 && (
           <p className="organization-session-notice">归类与工作区记忆仅保留在此窗口。</p>
         )}
@@ -451,6 +522,7 @@ export function Sidebar({
         <OrganizationActionDialog
           action={action}
           organization={organization}
+          hasGroupDraft={hasGroupDraft}
           onClose={() => setAction(null)}
         />
       )}

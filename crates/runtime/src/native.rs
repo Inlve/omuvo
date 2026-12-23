@@ -155,7 +155,10 @@ impl Runtime {
                 };
                 fetched = true;
                 for native in page.sessions.iter().take(wanted) {
-                    let in_scope = self.history_workspace(native).is_some();
+                    let observed = self.observed_history_workspace(native);
+                    let authorized = observed
+                        .as_ref()
+                        .filter(|workspace| self.0.workspace.contains(workspace));
                     if let Some((id, anchor)) = cached.get(&native.id)
                         && let Some(session) = state.sessions.get_mut(id).filter(|session| {
                             !session.retains_projection()
@@ -164,20 +167,40 @@ impl Runtime {
                         })
                     {
                         session.history_scope_seen_at = history_request;
-                        if !in_scope {
+                        if authorized.is_none() {
                             session.history_observed_at = history_request;
                             if !std::mem::replace(&mut session.history_out_of_scope, true) {
                                 state.publish_activity(id);
                             }
                         }
                     }
-                    if !in_scope {
+                    let Some(workspace) = authorized else {
+                        if let Some(id) = state
+                            .store
+                            .known_session(&profile, &native.id)
+                            .map_err(storage_error)?
+                        {
+                            self.observe_history_scope(
+                                &mut state,
+                                &id,
+                                history_request,
+                                observed.as_ref(),
+                                None,
+                            )?;
+                        }
                         continue;
-                    }
+                    };
                     let id = state
                         .store
                         .session(&profile, &native.id, None)
                         .map_err(storage_error)?;
+                    self.observe_history_scope(
+                        &mut state,
+                        &id,
+                        history_request,
+                        Some(workspace),
+                        Some(workspace),
+                    )?;
                     if !sessions
                         .iter()
                         .any(|summary: &SessionSummary| summary.session_id == id)
@@ -290,7 +313,17 @@ impl Runtime {
         if !agent.is_current(binding.generation) {
             return Err(reason(ErrorReason::AgentUnavailable));
         }
-        let workspace = self.history_workspace(record);
+        let observed = self.observed_history_workspace(record);
+        let workspace = observed
+            .as_ref()
+            .filter(|workspace| self.0.workspace.contains(workspace));
+        self.observe_history_scope(
+            &mut state,
+            id,
+            history_request,
+            observed.as_ref(),
+            workspace,
+        )?;
         if let Some(current) = state.sessions.get(id) {
             let Some(anchor) = anchor.as_ref().filter(|_| !current.retains_projection()) else {
                 return (workspace.is_some() && self.can_read_cached(current))
@@ -301,7 +334,7 @@ impl Runtime {
                 return Err(reason(ErrorReason::SessionBusy));
             }
             if history_request <= current.history_observed_at {
-                return (workspace == current.workspace && self.can_read_cached(current))
+                return (workspace == current.workspace.as_ref() && self.can_read_cached(current))
                     .then_some(())
                     .ok_or_else(|| reason(ErrorReason::SessionBusy));
             }
@@ -405,8 +438,8 @@ impl Runtime {
                 .is_some_and(|workspace| self.0.workspace.contains(workspace))
     }
 
-    pub(crate) fn history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
-        self.bind_workspace(record.directory.as_deref()?)
+    pub(crate) fn observed_history_workspace(&self, record: &NativeSession) -> Option<Workspace> {
+        Workspace::pin(record.directory.as_deref()?)
     }
 
     pub(crate) fn bind_workspace(&self, path: &Path) -> Option<Workspace> {

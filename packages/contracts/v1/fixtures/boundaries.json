@@ -1,5 +1,53 @@
 [
   {
+    "name": "workbench-save-requires-no-operation-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\"},\"operationId\":\"write\"}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-save-requires-revision",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-save-rejects-null-state",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":null}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-assignments-require-project-in-workspace",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"Personal\",\"projects\":[]},{\"id\":\"work\",\"name\":\"Work\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-response-rejects-duplicate-drafts",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"workbench\",\"result\":{\"revision\":\"rev-2\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"},{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-rejects-invalid-order",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"unsupported\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-rejects-out-of-range-sidebar",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":401,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}]}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "workbench-save-rejects-undeclared-content",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"workbench\",\"method\":\"Workbench.save\",\"params\":{\"expectedRevision\":\"rev-1\",\"state\":{\"workspaces\":[{\"id\":\"personal\",\"name\":\"个人\",\"projects\":[{\"id\":\"notes\",\"name\":\"Notes\"}]}],\"assignments\":[{\"sessionId\":\"s\",\"workspaceId\":\"personal\",\"projectId\":\"notes\"}],\"layout\":{\"sidebarWidth\":292,\"readingWidth\":776,\"sidebarPosition\":\"left\",\"showReviews\":true,\"showLibrary\":true,\"showQuota\":true,\"order\":\"recent\",\"showUnassigned\":true,\"showDates\":false,\"sendShortcut\":\"enter\"},\"positions\":[{\"sessionId\":\"s\",\"itemId\":\"item\",\"offset\":-12}],\"lastSessionId\":\"s\",\"drafts\":[{\"sessionId\":\"s\",\"text\":\"Draft\"}],\"memories\":[]}}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "agent-inspection-must-not-carry-operation-id",
     "valid": false,
     "wire": "{\"kind\":\"request\",\"requestId\":\"inspect\",\"operationId\":\"write\",\"method\":\"Agent.inspect\",\"params\":{\"profileId\":\"profile\"}}",

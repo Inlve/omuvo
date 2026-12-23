@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
 import {
   FolderOpen,
   GitPullRequest,
@@ -11,23 +19,15 @@ import {
 import { workbenchLabels as labels } from './workbenchLabels';
 import type { SendShortcut } from './composerDraft';
 
-const defaultLayout = {
-  sidebarWidth: 292,
-  readingWidth: 776,
-  sidebarPosition: 'left' as 'left' | 'right',
-  showReviews: true,
-  showLibrary: true,
-  showQuota: true,
-};
-
-const widthRange = { min: 210, max: 400 };
-const readingRange = { min: 540, max: 960 };
+import {
+  defaultLayout,
+  layoutWidthBounds,
+  normalizeLayoutWidth,
+  type Layout,
+  type LayoutWidth,
+} from './workbenchPreferences';
 
 type Activity = 'conversation' | 'reviews';
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(value, max));
-}
 
 export function useNarrowWorkbench(setOpen: (open: boolean) => void) {
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 680px)').matches);
@@ -57,6 +57,9 @@ export function Workbench({
   onRetry,
   sendShortcut,
   setSendShortcut,
+  layout,
+  setLayout,
+  continuitySettings,
 }: {
   agentName: string;
   open: boolean;
@@ -71,9 +74,12 @@ export function Workbench({
   onRetry?: () => void;
   sendShortcut: SendShortcut;
   setSendShortcut: (shortcut: SendShortcut) => void;
+  layout: Layout;
+  setLayout: Dispatch<SetStateAction<Layout>>;
+  continuitySettings: ReactNode;
 }) {
-  const [layout, setLayout] = useState(defaultLayout);
-  const [activity, setActivity] = useState<Activity>('conversation');
+  const [selectedActivity, setActivity] = useState<Activity>('conversation');
+  const activity = layout.showReviews ? selectedActivity : 'conversation';
   const settings = useRef<HTMLDialogElement>(null);
   const quota = useRef<HTMLDialogElement>(null);
   const drag = useRef<{ origin: number; width: number } | null>(null);
@@ -84,10 +90,10 @@ export function Workbench({
   const showSidebar = open && activity === 'conversation';
   const right = layout.sidebarPosition === 'right';
 
-  function resizeSidebar(width: number) {
+  function resizeWidth(key: LayoutWidth, width: number) {
     setLayout((previous) => ({
       ...previous,
-      sidebarWidth: clamp(width, widthRange.min, widthRange.max),
+      [key]: normalizeLayoutWidth(key, width),
     }));
   }
 
@@ -153,11 +159,11 @@ export function Workbench({
             className="sidebar-resizer"
             type="range"
             aria-label={labels.width}
-            min={widthRange.min}
-            max={widthRange.max}
+            min={layoutWidthBounds.sidebarWidth.min}
+            max={layoutWidthBounds.sidebarWidth.max}
             step={1}
             value={layout.sidebarWidth}
-            onChange={(event) => resizeSidebar(event.target.valueAsNumber)}
+            onChange={(event) => resizeWidth('sidebarWidth', event.target.valueAsNumber)}
             onPointerDown={(event) => {
               event.preventDefault();
               event.currentTarget.focus();
@@ -167,7 +173,7 @@ export function Workbench({
             onPointerMove={(event) => {
               if (drag.current) {
                 const delta = (event.clientX - drag.current.origin) * (right ? -1 : 1);
-                resizeSidebar(drag.current.width + delta);
+                resizeWidth('sidebarWidth', drag.current.width + delta);
               }
             }}
             onLostPointerCapture={() => {
@@ -261,25 +267,22 @@ export function Workbench({
             {labels.width}
             <input
               type="range"
-              min={widthRange.min}
-              max={widthRange.max}
+              min={layoutWidthBounds.sidebarWidth.min}
+              max={layoutWidthBounds.sidebarWidth.max}
               step={1}
               value={layout.sidebarWidth}
-              onChange={(event) => resizeSidebar(event.target.valueAsNumber)}
+              onChange={(event) => resizeWidth('sidebarWidth', event.target.valueAsNumber)}
             />
           </label>
           <label>
             {labels.readingWidth}
             <input
               type="range"
-              min={readingRange.min}
-              max={readingRange.max}
+              min={layoutWidthBounds.readingWidth.min}
+              max={layoutWidthBounds.readingWidth.max}
               step={20}
               value={layout.readingWidth}
-              onChange={(event) => {
-                const readingWidth = event.target.valueAsNumber;
-                setLayout((previous) => ({ ...previous, readingWidth }));
-              }}
+              onChange={(event) => resizeWidth('readingWidth', event.target.valueAsNumber)}
             />
           </label>
           <label>
@@ -321,6 +324,7 @@ export function Workbench({
             {labels.reset}
           </button>
         </div>
+        {continuitySettings}
       </dialog>
       <dialog
         ref={quota}

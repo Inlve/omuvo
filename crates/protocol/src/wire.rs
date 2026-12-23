@@ -17,6 +17,14 @@ pub const MAX_AGENT_MODELS: usize = 32;
 pub const MAX_AGENT_EFFORTS: usize = 8;
 pub const MAX_AGENT_COMMANDS: usize = 32;
 pub const MAX_AGENT_OPTION_BYTES: usize = 128;
+pub const MAX_WORKBENCH_STATE_BYTES: usize = 32 * 1024;
+pub const MAX_SAVED_WORKSPACES: usize = 32;
+pub const MAX_SAVED_PROJECTS: usize = 128;
+pub const MAX_SAVED_ASSIGNMENTS: usize = 256;
+pub const MAX_SAVED_POSITIONS: usize = 64;
+pub const MAX_SAVED_DRAFTS: usize = 16;
+pub const MAX_SAVED_OFFSET: i64 = 1_000_000;
+pub const MAX_SAVED_LABEL_BYTES: usize = 128;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 macro_rules! string_type {
@@ -285,6 +293,8 @@ object!(SessionHistoryParams {
 object!(SessionUnsubscribeParams {
     subscription_id: Id,
 });
+object!(WorkbenchReadParams {});
+object!(WorkbenchSaveParams { expected_revision: Id, } optional { state: WorkbenchState, });
 object!(TurnStartParams {
     session_id: Id,
     expected_revision: Id,
@@ -341,6 +351,8 @@ requests! {
     TurnStartImage = "Turn.startImage": TurnStartImageParams, operation_id;
     TurnStop = "Turn.stop": TurnStopParams, operation_id;
     InteractionRespond = "Interaction.respond": InteractionRespondParams, operation_id;
+    WorkbenchRead = "Workbench.read": WorkbenchReadParams;
+    WorkbenchSave = "Workbench.save": WorkbenchSaveParams;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
@@ -367,6 +379,10 @@ pub enum Capability {
     TurnStop,
     #[serde(rename = "Interaction.respond")]
     InteractionRespond,
+    #[serde(rename = "Workbench.read")]
+    WorkbenchRead,
+    #[serde(rename = "Workbench.save")]
+    WorkbenchSave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -513,6 +529,40 @@ object!(SessionHistoryResult {
     before_item_id: Id,
     timeline: Timeline,
 });
+object!(WorkbenchResult { revision: Id, } optional { state: WorkbenchState, });
+object!(WorkbenchState {
+    workspaces: Vec<SavedWorkspace>,
+    assignments: Vec<SavedAssignment>,
+    layout: SavedLayout,
+    positions: Vec<SavedPosition>,
+} optional { last_session_id: Id, drafts: Vec<SavedDraft>, });
+object!(SavedWorkspace { id: Id, name: String, projects: Vec<SavedProject>, });
+object!(SavedProject {
+    id: Id,
+    name: String,
+});
+object!(SavedAssignment { session_id: Id, workspace_id: Id, } optional { project_id: Id, });
+object!(SavedLayout {
+    sidebar_width: PositiveSafeInteger,
+    reading_width: PositiveSafeInteger,
+    sidebar_position: String,
+    show_reviews: bool,
+    show_library: bool,
+    show_quota: bool,
+    order: String,
+    show_unassigned: bool,
+    show_dates: bool,
+    send_shortcut: String,
+});
+object!(SavedPosition {
+    session_id: Id,
+    item_id: Id,
+    offset: SafeInteger,
+});
+object!(SavedDraft {
+    session_id: Id,
+    text: Prompt,
+});
 object!(ChoiceOption { value: Id, label: String, } optional { description: String, });
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -639,6 +689,7 @@ pub enum ResponseResult {
     History(SessionHistoryResult),
     Unsubscribe(SessionUnsubscribeResult),
     Receipt(OperationReceipt),
+    Workbench(Box<WorkbenchResult>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -755,7 +806,9 @@ impl Request {
             | Self::TurnStart { request_id, .. }
             | Self::TurnStartImage { request_id, .. }
             | Self::TurnStop { request_id, .. }
-            | Self::InteractionRespond { request_id, .. } => request_id,
+            | Self::InteractionRespond { request_id, .. }
+            | Self::WorkbenchRead { request_id, .. }
+            | Self::WorkbenchSave { request_id, .. } => request_id,
         }
     }
 
@@ -774,6 +827,8 @@ impl Request {
             Self::TurnStartImage { .. } => Some(Method::TurnStartImage),
             Self::TurnStop { .. } => Some(Method::TurnStop),
             Self::InteractionRespond { .. } => Some(Method::InteractionRespond),
+            Self::WorkbenchRead { .. } => Some(Method::WorkbenchRead),
+            Self::WorkbenchSave { .. } => Some(Method::WorkbenchSave),
         }
     }
 }
@@ -828,6 +883,10 @@ pub fn decode_message_with_limit(bytes: &[u8], max_bytes: usize) -> Result<Messa
 impl Message {
     fn valid_shape(&self) -> bool {
         match self {
+            Self::Request(Request::WorkbenchSave { params, .. }) => params
+                .state
+                .as_ref()
+                .is_none_or(WorkbenchState::valid_shape),
             Self::Request(Request::Hello { params, .. }) => {
                 !params.supported_versions.is_empty()
                     && unique(params.supported_versions.iter())
@@ -886,6 +945,10 @@ impl Message {
                     .is_none_or(valid_profile_status),
                 ResponseResult::History(history) => history.valid_shape(),
                 ResponseResult::AgentInspect(inspection) => inspection.valid_shape(),
+                ResponseResult::Workbench(workbench) => workbench
+                    .state
+                    .as_ref()
+                    .is_none_or(WorkbenchState::valid_shape),
                 ResponseResult::Receipt(receipt) => {
                     (receipt.status == OperationStatus::Failed) == receipt.error.is_some()
                         && receipt.error.as_ref().is_none_or(WireError::valid_shape)
@@ -933,6 +996,96 @@ impl AgentInspectResult {
                     && option.efforts.iter().all(valid_agent_option_id)
             })
     }
+}
+
+impl WorkbenchState {
+    pub fn valid_shape(&self) -> bool {
+        self.layout.valid_shape()
+            && self.workspaces.len() <= MAX_SAVED_WORKSPACES
+            && self
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.projects.len())
+                .sum::<usize>()
+                <= MAX_SAVED_PROJECTS
+            && unique(self.workspaces.iter().map(|workspace| &workspace.id))
+            && unique(
+                self.workspaces
+                    .iter()
+                    .flat_map(|workspace| &workspace.projects)
+                    .map(|project| &project.id),
+            )
+            && self.workspaces.iter().all(SavedWorkspace::valid_shape)
+            && self.assignments.len() <= MAX_SAVED_ASSIGNMENTS
+            && unique(
+                self.assignments
+                    .iter()
+                    .map(|assignment| &assignment.session_id),
+            )
+            && self
+                .assignments
+                .iter()
+                .all(|assignment| self.valid_assignment(assignment))
+            && self.positions.len() <= MAX_SAVED_POSITIONS
+            && unique(self.positions.iter().map(|position| &position.session_id))
+            && self.positions.iter().all(|position| {
+                valid_saved_id(&position.session_id)
+                    && valid_saved_id(&position.item_id)
+                    && (-MAX_SAVED_OFFSET..=MAX_SAVED_OFFSET).contains(&position.offset.get())
+            })
+            && self.last_session_id.as_ref().is_none_or(valid_saved_id)
+            && self.drafts.as_ref().is_none_or(|drafts| {
+                drafts.len() <= MAX_SAVED_DRAFTS
+                    && unique(drafts.iter().map(|draft| &draft.session_id))
+                    && drafts.iter().all(|draft| {
+                        valid_saved_id(&draft.session_id)
+                            && draft.text.as_str().len() <= MAX_PROMPT_BYTES
+                    })
+            })
+            && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= MAX_WORKBENCH_STATE_BYTES)
+    }
+
+    fn valid_assignment(&self, assignment: &SavedAssignment) -> bool {
+        valid_saved_id(&assignment.session_id)
+            && self.workspaces.iter().any(|workspace| {
+                workspace.id == assignment.workspace_id
+                    && assignment
+                        .project_id
+                        .as_ref()
+                        .is_none_or(|id| workspace.projects.iter().any(|project| &project.id == id))
+            })
+    }
+}
+
+impl SavedWorkspace {
+    fn valid_shape(&self) -> bool {
+        valid_saved_id(&self.id)
+            && valid_saved_label(&self.name)
+            && self
+                .projects
+                .iter()
+                .all(|project| valid_saved_id(&project.id) && valid_saved_label(&project.name))
+    }
+}
+
+impl SavedLayout {
+    fn valid_shape(&self) -> bool {
+        (210..=400).contains(&self.sidebar_width.get())
+            && (540..=960).contains(&self.reading_width.get())
+            && matches!(self.sidebar_position.as_str(), "left" | "right")
+            && matches!(self.order.as_str(), "recent" | "title")
+            && matches!(self.send_shortcut.as_str(), "enter" | "modifier-enter")
+    }
+}
+
+fn valid_saved_id(id: &Id) -> bool {
+    valid_saved_label(id.as_str())
+}
+
+fn valid_saved_label(value: &str) -> bool {
+    value.len() <= MAX_SAVED_LABEL_BYTES
+        && !value.trim().is_empty()
+        && !value.chars().any(char::is_control)
 }
 
 fn valid_agent_option(value: &str) -> bool {

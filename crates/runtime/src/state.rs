@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use hmac::{Hmac, Mac};
 use omuvo_protocol::{
@@ -19,6 +19,7 @@ const MAX_REPLAY: usize = 64;
 const MAX_TIMELINE_BYTES: usize = 28_000;
 const MAX_TIMELINE_ITEMS: usize = 64;
 const MAX_CACHED_SESSIONS: usize = 96;
+const MAX_SESSION_SCOPE_OBSERVATIONS: usize = 1024;
 pub(crate) const QUEUE_CAPACITY: usize = 96;
 
 pub(crate) type Result<T> = std::result::Result<T, WireError>;
@@ -37,6 +38,9 @@ pub(crate) struct Peer {
 pub(crate) struct State {
     pub store: Store,
     pub sessions: HashMap<Id, Session>,
+    pub session_scopes: HashMap<Id, (u64, Option<Workspace>)>,
+    pub workbench_withdrawn_sessions: HashSet<Id>,
+    pub pending_workbench_withdrawals: HashSet<Id>,
     pub peers: HashMap<ConnectionID, Peer>,
     pub unavailable_profiles: Vec<omuvo_agent_core::Profile>,
     pub pages: VecDeque<Page>,
@@ -140,10 +144,15 @@ impl Peer {
 impl State {
     pub fn new(store: Store, workspace: Workspace) -> rusqlite::Result<Self> {
         let cursor_key = store.cursor_key()?;
+        let workbench_withdrawn_sessions =
+            store.workbench_withdrawn_sessions(&workspace.identity())?;
         Ok(Self {
             cursor_key,
             store,
             sessions: HashMap::new(),
+            session_scopes: HashMap::new(),
+            workbench_withdrawn_sessions,
+            pending_workbench_withdrawals: HashSet::new(),
             peers: HashMap::new(),
             unavailable_profiles: Vec::new(),
             pages: VecDeque::new(),
@@ -151,6 +160,42 @@ impl State {
             workspace,
             history_request: 0,
         })
+    }
+
+    pub fn observe_scope(
+        &mut self,
+        session: &Id,
+        observed_at: u64,
+        workspace: Option<Workspace>,
+    ) -> bool {
+        if self
+            .sessions
+            .get(session)
+            .is_some_and(|cached| cached.history_scope_seen_at > observed_at)
+        {
+            return false;
+        }
+        if let Some((current, scope)) = self.session_scopes.get_mut(session) {
+            if *current > observed_at {
+                return false;
+            }
+            *current = observed_at;
+            *scope = workspace;
+            return true;
+        }
+        if self.session_scopes.len() >= MAX_SESSION_SCOPE_OBSERVATIONS
+            && let Some((oldest, (age, _))) =
+                self.session_scopes.iter().min_by_key(|(_, (age, _))| *age)
+        {
+            if *age > observed_at {
+                return false;
+            }
+            let oldest = oldest.clone();
+            self.session_scopes.remove(&oldest);
+        }
+        self.session_scopes
+            .insert(session.clone(), (observed_at, workspace));
+        true
     }
 
     pub fn connect(

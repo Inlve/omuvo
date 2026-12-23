@@ -4,7 +4,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 use omuvo_protocol::{
     Change, ErrorCode, ErrorReason, Interaction, Message, OperationStatus, ResetReason, Response,
-    ResponseResult, SubscriptionView, TurnStatus, decode_message,
+    ResponseResult, SubscriptionView, TurnStatus, WorkbenchResult, decode_message,
 };
 use omuvo_runtime::{Access, Connection, Runtime};
 use serde_json::{Value, json};
@@ -20,6 +20,10 @@ impl Sandbox {
     }
 
     async fn runtime(&self) -> Runtime {
+        self.runtime_in(&self.0).await
+    }
+
+    async fn runtime_in(&self, workspace: &std::path::Path) -> Runtime {
         let executable = self.0.join("codex-fixture");
         let fixture = include_str!("fixtures/core-native.mjs")
             .replace(
@@ -35,7 +39,7 @@ impl Sandbox {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                match Runtime::open(&executable, &self.0, &self.0.join("state")).await {
+                match Runtime::open(&executable, workspace, &self.0.join("state")).await {
                     Ok(runtime) => return runtime,
                     Err(omuvo_runtime::StartupError::StateInUse) => {
                         tokio::time::sleep(Duration::from_millis(10)).await
@@ -252,6 +256,197 @@ fn ok(reply: Response) -> ResponseResult {
         Response::Success(response) => response.result,
         Response::Error(error) => panic!("unexpected error {:?}", error.error),
     }
+}
+
+async fn workbench_peer(
+    runtime: &Runtime,
+    principal: &str,
+    access: Access,
+) -> (Connection, Receiver<Message>) {
+    let (mut client, mut events) = runtime.connect(principal, access).unwrap();
+    ok(call(
+        &mut client,
+        &mut events,
+        "hello",
+        "Protocol.hello",
+        json!({
+            "supportedVersions": ["1"],
+            "requestedCapabilities": ["Workbench.read", "Workbench.save", "Session.list"],
+        }),
+        None,
+    )
+    .await);
+    (client, events)
+}
+
+async fn read_workbench(
+    client: &mut Connection,
+    events: &mut Receiver<Message>,
+) -> WorkbenchResult {
+    let ResponseResult::Workbench(result) =
+        ok(call(client, events, "read", "Workbench.read", json!({}), None).await)
+    else {
+        panic!("expected workbench state");
+    };
+    *result
+}
+
+fn settings(session_id: &str) -> Value {
+    json!({
+        "workspaces": [{"id":"personal","name":"Personal","projects":[]}],
+        "assignments":[{"sessionId":session_id,"workspaceId":"personal"}],
+        "layout":{
+            "sidebarWidth":270,"readingWidth":800,"sidebarPosition":"left",
+            "showReviews":false,"showLibrary":false,"showQuota":true,
+            "order":"recent","showUnassigned":true,"showDates":true,"sendShortcut":"enter"
+        },
+        "positions":[{"sessionId":session_id,"itemId":"anchor","offset":10}],
+        "lastSessionId":session_id,
+        "drafts":[{"sessionId":session_id,"text":"fixture draft"}]
+    })
+}
+
+#[tokio::test]
+async fn workbench_persistence_checks_access_scope_and_cas_across_restarts() {
+    let sandbox = Sandbox::new();
+    let runtime = sandbox.runtime().await;
+    let (mut first, mut first_events) = workbench_peer(&runtime, "primary", Access::Control).await;
+    let (mut second, mut second_events) =
+        workbench_peer(&runtime, "primary", Access::Control).await;
+    let (mut observer, mut observer_events) =
+        workbench_peer(&runtime, "primary", Access::Observe).await;
+    let (mut unrelated, mut unrelated_events) =
+        workbench_peer(&runtime, "other", Access::Control).await;
+    let initial = read_workbench(&mut first, &mut first_events).await;
+    assert!(initial.state.is_none());
+    assert_eq!(
+        read_workbench(&mut second, &mut second_events)
+            .await
+            .revision,
+        initial.revision
+    );
+    assert!(
+        matches!(call(&mut observer, &mut observer_events, "blocked-read", "Workbench.read", json!({}), None).await,
+        Response::Error(error) if error.error.code == ErrorCode::UnsupportedMethod)
+    );
+    assert!(
+        matches!(call(&mut observer, &mut observer_events, "blocked-save", "Workbench.save", json!({"expectedRevision":initial.revision}), None).await,
+        Response::Error(error) if error.error.code == ErrorCode::UnsupportedMethod)
+    );
+    assert!(
+        matches!(call(&mut first, &mut first_events, "unknown", "Workbench.save",
+        json!({"expectedRevision":initial.revision,"state":settings("outside")}), None).await,
+        Response::Error(error) if error.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::SessionMissing))
+    );
+    let ResponseResult::SessionList(list) = ok(call(
+        &mut first,
+        &mut first_events,
+        "list",
+        "Session.list",
+        json!({}),
+        None,
+    )
+    .await) else {
+        panic!("expected listed session")
+    };
+    let session = list.sessions[0].session_id.clone();
+    let saved = settings(session.as_str());
+    let ResponseResult::Workbench(saved_result) = ok(call(
+        &mut first,
+        &mut first_events,
+        "save",
+        "Workbench.save",
+        json!({"expectedRevision":initial.revision,"state":saved}),
+        None,
+    )
+    .await) else {
+        panic!("expected saved workbench")
+    };
+    assert_ne!(saved_result.revision, initial.revision);
+    assert_eq!(serde_json::to_value(&saved_result.state).unwrap(), saved);
+    assert_eq!(
+        read_workbench(&mut second, &mut second_events).await,
+        *saved_result
+    );
+    assert!(
+        read_workbench(&mut unrelated, &mut unrelated_events)
+            .await
+            .state
+            .is_none()
+    );
+    assert!(
+        matches!(call(&mut second, &mut second_events, "stale", "Workbench.save",
+        json!({"expectedRevision":initial.revision}), None).await,
+        Response::Error(error) if error.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::StaleRevision))
+    );
+    assert_eq!(sandbox.count("thread/read"), 0);
+    assert_eq!(sandbox.count("thread/resume"), 0);
+
+    drop((first, second, observer, unrelated, runtime));
+    let other_root = sandbox.0.join("other-workspace");
+    fs::create_dir(&other_root).unwrap();
+    let runtime = sandbox.runtime_in(&other_root).await;
+    let (mut isolated, mut isolated_events) =
+        workbench_peer(&runtime, "primary", Access::Control).await;
+    assert!(
+        read_workbench(&mut isolated, &mut isolated_events)
+            .await
+            .state
+            .is_none()
+    );
+    assert!(
+        matches!(call(&mut isolated, &mut isolated_events, "foreign", "Workbench.save",
+        json!({"expectedRevision":initial.revision,"state":saved}), None).await,
+        Response::Error(error) if error.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::SessionMissing))
+    );
+
+    drop((isolated, runtime));
+    let runtime = sandbox.runtime().await;
+    let (mut reopened, mut reopened_events) =
+        workbench_peer(&runtime, "primary", Access::Control).await;
+    assert_eq!(
+        read_workbench(&mut reopened, &mut reopened_events).await,
+        *saved_result
+    );
+    let mut updated = saved;
+    updated["layout"]["sidebarWidth"] = json!(300);
+    let ResponseResult::Workbench(updated) = ok(call(
+        &mut reopened,
+        &mut reopened_events,
+        "save-layout",
+        "Workbench.save",
+        json!({"expectedRevision":saved_result.revision,"state":updated}),
+        None,
+    )
+    .await) else {
+        panic!("expected workbench update")
+    };
+    let ResponseResult::Workbench(cleared) = ok(call(
+        &mut reopened,
+        &mut reopened_events,
+        "clear",
+        "Workbench.save",
+        json!({"expectedRevision":updated.revision}),
+        None,
+    )
+    .await) else {
+        panic!("expected clear confirmation")
+    };
+    assert_ne!(cleared.revision, updated.revision);
+    assert!(cleared.state.is_none());
+    assert!(
+        matches!(call(&mut reopened, &mut reopened_events, "aba", "Workbench.save",
+        json!({"expectedRevision":initial.revision}), None).await,
+        Response::Error(error) if error.error.details.as_ref().is_some_and(|details| details.reason == ErrorReason::StaleRevision))
+    );
+    drop((reopened, runtime));
+    let runtime = sandbox.runtime().await;
+    let (mut reopened, mut reopened_events) =
+        workbench_peer(&runtime, "primary", Access::Control).await;
+    assert_eq!(
+        read_workbench(&mut reopened, &mut reopened_events).await,
+        *cleared
+    );
 }
 
 #[tokio::test]

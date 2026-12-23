@@ -4,6 +4,7 @@ mod native;
 mod prompt;
 mod state;
 mod store;
+mod workbench;
 mod writes;
 
 use std::{
@@ -36,6 +37,8 @@ const READ_METHODS: &[Method] = &[
     Method::SessionUnsubscribe,
 ];
 const CONTROL_METHODS: &[Method] = &[
+    Method::WorkbenchRead,
+    Method::WorkbenchSave,
     Method::AgentInspect,
     Method::SessionList,
     Method::SessionHistory,
@@ -527,6 +530,12 @@ impl Runtime {
             (client.principal.clone(), client.reports_profile_status)
         };
         match request {
+            Request::WorkbenchRead { .. } => self
+                .read_workbench(&principal)
+                .map(|result| Some(ResponseResult::Workbench(Box::new(result)))),
+            Request::WorkbenchSave { params, .. } => self
+                .save_workbench(&principal, params)
+                .map(|result| Some(ResponseResult::Workbench(Box::new(result)))),
             Request::AgentInspect { params, .. } => {
                 let (result, generation) = self.inspect_agent(params.profile_id).await?;
                 let mut state = self.state();
@@ -683,6 +692,8 @@ impl Workspace {
 
 fn capability(method: Method) -> Capability {
     match method {
+        Method::WorkbenchRead => Capability::WorkbenchRead,
+        Method::WorkbenchSave => Capability::WorkbenchSave,
         Method::AgentInspect => Capability::AgentInspect,
         Method::OperationGet => Capability::OperationGet,
         Method::SessionList => Capability::SessionList,
