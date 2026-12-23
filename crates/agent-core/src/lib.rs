@@ -4,8 +4,10 @@ use omuvo_protocol::{
     Earlier, Id, Interaction, ModelOption, TimelineItem, TurnStatus, UtcTimestamp,
 };
 
+mod capabilities;
 mod supervision;
 mod tool_history;
+pub use capabilities::AdapterCapabilities;
 pub use supervision::{
     SESSION_IDLE_TIMEOUT, SESSION_MAX_ACTIVE, SESSION_MAX_PROCESSES, SESSION_MAX_RESERVED,
     SESSION_MAX_TURNS_PER_PROCESS, TURN_DISPATCH_TIMEOUT, TurnTimeouts, TurnWatchdog,

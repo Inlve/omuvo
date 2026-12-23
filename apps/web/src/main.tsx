@@ -27,6 +27,7 @@ import {
   emptyAttachments,
   preparePrompt,
   readAttachments,
+  restoreFailedInput,
   validPrompt,
   type DraftInput,
   type ImageAttachment,
@@ -312,13 +313,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       if (turn.status === 'failed') {
         setDrafts((current) => {
           const editing = current.get(currentId);
-          return editing &&
-            (hasDraft(editing) ||
-              editing.importing ||
-              editing.attachmentError ||
-              editing.modelSelection !== previous.draft.modelSelection)
-            ? current
-            : new Map(current).set(currentId, previous.draft);
+          const recovered = restoreFailedInput(previous.draft, editing);
+          return recovered === editing ? current : new Map(current).set(currentId, recovered);
         });
       }
       setSent((current) => {

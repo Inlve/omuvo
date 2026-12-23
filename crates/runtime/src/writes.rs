@@ -526,7 +526,7 @@ impl Runtime {
         };
         let options = binding
             .backend
-            .validate_options(&input)
+            .validate_turn_options(&input)
             .await
             .map_err(AgentError::wire);
         let preparation = match options {

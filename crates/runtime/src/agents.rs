@@ -1,15 +1,13 @@
 use std::{path::Path, sync::Mutex};
 
 use omuvo_agent_core::{
-    Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
+    Action, AdapterCapabilities, Event, InteractionHandle, InteractionResponse, NativeError,
+    NativeHistory, NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
 };
 use omuvo_claude_adapter::ClaudeAdapter;
 use omuvo_codex_adapter::CodexAdapter;
 use omuvo_pi_adapter::PiAdapter;
-use omuvo_protocol::{
-    AgentInspectResult, CatalogStatus, ErrorCode, ErrorReason, Id, Method, ToolPolicy, WireError,
-};
+use omuvo_protocol::{AgentInspectResult, ErrorCode, ErrorReason, Id, Method, WireError};
 use tokio::sync::mpsc;
 
 use crate::{public_error, reason};
@@ -79,10 +77,13 @@ impl Agent {
     pub fn supports(&self, action: Action) -> bool {
         self.profile.supports(action)
             && (action != Action::StartImage
-                || matches!(
-                    self.slot.lock().expect("profile slot mutex is not poisoned").backend.as_ref(),
-                    Some(Backend::Codex(adapter)) if adapter.supports_images()
-                ))
+                || self
+                    .slot
+                    .lock()
+                    .expect("profile slot mutex is not poisoned")
+                    .backend
+                    .as_ref()
+                    .is_some_and(Backend::supports_images))
     }
 
     pub fn supports_method(&self, method: Method) -> bool {
@@ -172,21 +173,29 @@ impl From<NativeError> for Error {
 }
 
 impl Backend {
-    pub async fn validate_options(&self, input: &TurnInput) -> Result<(), Error> {
-        if input.model.is_none() {
-            return Ok(());
+    fn supports_images(&self) -> bool {
+        match self {
+            Self::Codex(adapter) => adapter.supports_images(),
+            Self::Claude(adapter) => adapter.supports_images(),
+            Self::Pi(adapter) => adapter.supports_images(),
         }
-        let Self::Codex(adapter) = self else {
-            return Err(NativeError::Unsupported.into());
-        };
-        let (status, models) = adapter.models().await;
-        if status == CatalogStatus::Unavailable {
-            return Err(NativeError::Unavailable.into());
+    }
+
+    pub async fn inspect(&self, profile_id: Id) -> AgentInspectResult {
+        match self {
+            Self::Codex(adapter) => adapter.inspect(profile_id).await,
+            Self::Claude(adapter) => adapter.inspect(profile_id).await,
+            Self::Pi(adapter) => adapter.inspect(profile_id).await,
         }
-        if !models.iter().any(|option| input.matches_model(option)) {
-            return Err(NativeError::Unsupported.into());
+    }
+
+    pub async fn validate_turn_options(&self, input: &TurnInput) -> Result<(), Error> {
+        match self {
+            Self::Codex(adapter) => adapter.validate_turn_options(input).await,
+            Self::Claude(adapter) => adapter.validate_turn_options(input).await,
+            Self::Pi(adapter) => adapter.validate_turn_options(input).await,
         }
-        Ok(())
+        .map_err(Into::into)
     }
 
     pub async fn list(
@@ -240,9 +249,11 @@ impl Backend {
         input: &TurnInput,
         expected_cwd: &Path,
     ) -> Result<StartOutcome, Error> {
+        if input.png_base64.is_some() && !self.supports_images() {
+            return Err(NativeError::Unsupported.into());
+        }
         Ok(match self {
             Self::Codex(adapter) => adapter.start_turn(id, turn, input).await?,
-            _ if input.png_base64.is_some() => return Err(NativeError::Unsupported.into()),
             Self::Claude(adapter) => {
                 adapter
                     .start_turn(id, turn, &input.text, expected_cwd)
@@ -301,31 +312,10 @@ impl crate::Runtime {
     ) -> crate::state::Result<(AgentInspectResult, u64)> {
         let agent = self.require_action(Some(&profile_id), Action::StartTurn)?;
         let binding = agent.binding()?;
-        let (policy, model_status, models) = match &binding.backend {
-            Backend::Codex(adapter) => {
-                let (status, models) = adapter.models().await;
-                (ToolPolicy::ReadOnly, status, models)
-            }
-            Backend::Claude(_) if agent.profile.supports(Action::Respond) => {
-                (ToolPolicy::AskRead, CatalogStatus::Unsupported, Vec::new())
-            }
-            _ => (ToolPolicy::Disabled, CatalogStatus::Unsupported, Vec::new()),
-        };
+        let inspection = binding.backend.inspect(profile_id).await;
         if !agent.is_current(binding.generation) {
             return Err(reason(ErrorReason::AgentUnavailable));
         }
-        Ok((
-            AgentInspectResult {
-                profile_id,
-                tools: policy != ToolPolicy::Disabled,
-                policy,
-                mcp: false,
-                skills: false,
-                commands: Vec::new(),
-                models,
-                model_status,
-            },
-            binding.generation,
-        ))
+        Ok((inspection, binding.generation))
     }
 }

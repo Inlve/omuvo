@@ -1,12 +1,23 @@
 use std::collections::HashMap;
 
-use omuvo_protocol::{CatalogStatus, Id, MAX_AGENT_MODELS, MAX_AGENT_OPTION_BYTES, ModelOption};
+use omuvo_agent_core::AdapterCapabilities;
+use omuvo_protocol::{
+    CatalogStatus, Id, MAX_AGENT_MODELS, MAX_AGENT_OPTION_BYTES, ModelOption, ToolPolicy,
+};
 use serde_json::{Value, json};
 
 use crate::CodexAdapter;
 
-impl CodexAdapter {
-    pub async fn models(&self) -> (CatalogStatus, Vec<ModelOption>) {
+impl AdapterCapabilities for CodexAdapter {
+    fn supports_images(&self) -> bool {
+        self.features.inline_images
+    }
+
+    fn tool_policy(&self) -> ToolPolicy {
+        ToolPolicy::ReadOnly
+    }
+
+    async fn model_catalog(&self) -> (CatalogStatus, Vec<ModelOption>) {
         if !self.features.model_overrides {
             return (CatalogStatus::Unsupported, Vec::new());
         }

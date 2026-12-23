@@ -7,8 +7,8 @@ use std::{path::Path, time::Duration};
 
 use chrono::{DateTime, SecondsFormat};
 use omuvo_agent_core::{
-    Action, Event, InteractionHandle, InteractionResponse, NativeError, NativeHistory,
-    NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
+    Action, AdapterCapabilities, Event, InteractionHandle, InteractionResponse, NativeError,
+    NativeHistory, NativeSession, NativeSessionPage, Profile, StartOutcome, TurnInput,
 };
 use omuvo_protocol::{Id, TurnStatus, UtcTimestamp};
 use serde_json::{Value, json};
@@ -94,10 +94,6 @@ impl CodexAdapter {
             .send(json!({ "method": "initialized" }))
             .await?;
         Ok((adapter, events))
-    }
-
-    pub fn supports_images(&self) -> bool {
-        self.features.inline_images
     }
 
     pub async fn list(

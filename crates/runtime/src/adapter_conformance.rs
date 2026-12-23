@@ -6,8 +6,9 @@ use std::{
 };
 
 use omuvo_protocol::{
-    ErrorReason, Message, OperationReceipt, OperationStatus, Response, ResponseResult,
-    SessionSubscribeResult, SubscriptionView, TimelineItem, TurnStatus, decode_message,
+    CatalogStatus, ErrorReason, Message, OperationReceipt, OperationStatus, Response,
+    ResponseResult, SessionSubscribeResult, SubscriptionView, TimelineItem, ToolPolicy, TurnStatus,
+    decode_message,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -58,7 +59,7 @@ impl Peer {
             "Protocol.hello",
             json!({
                 "supportedVersions": ["1"],
-                "requestedCapabilities": ["Agent.profiles", "Session.list", "Session.create", "Session.subscribe", "Session.history", "Turn.start", "Turn.stop", "Operation.get"]
+                "requestedCapabilities": ["Agent.profiles", "Agent.inspect", "Session.list", "Session.create", "Session.subscribe", "Session.history", "Turn.start", "Turn.stop", "Operation.get"]
             }),
             None,
         )
@@ -172,6 +173,7 @@ async fn start(runtime: &Runtime, peer: &mut Peer, session: &Id, text: &str) -> 
 
 struct AgentFixture<'a> {
     profile: &'a str,
+    tool_policy: ToolPolicy,
     journal: PathBuf,
     gate: PathBuf,
     exits: Option<PathBuf>,
@@ -188,6 +190,19 @@ impl AgentFixture<'_> {
 
     async fn check(&self, runtime: &Runtime) {
         let mut first = Peer::connect(runtime).await;
+        let ResponseResult::AgentInspect(capabilities) = first
+            .call("Agent.inspect", json!({ "profileId": self.profile }), None)
+            .await
+        else {
+            panic!("expected profile inspection");
+        };
+        assert_eq!(capabilities.profile_id.as_str(), self.profile);
+        assert_eq!(capabilities.policy, self.tool_policy);
+        assert_eq!(capabilities.tools, self.tool_policy != ToolPolicy::Disabled);
+        assert_eq!(capabilities.model_status, CatalogStatus::Unsupported);
+        assert!(capabilities.models.is_empty());
+        assert!(capabilities.commands.is_empty());
+        assert!(!capabilities.mcp && !capabilities.skills);
         let create = new_id();
         first
             .call(
@@ -198,6 +213,21 @@ impl AgentFixture<'_> {
             .await;
         let session = first.succeeded(&create).await.details.unwrap().session_id;
         let initial = first.subscribe(json!({ "sessionId": session })).await;
+        let revision = runtime.state().sessions[&session].snapshot.revision.clone();
+        let denied = first
+            .request(
+                "Turn.start",
+                json!({
+                    "sessionId": session, "expectedRevision": revision,
+                    "text": "must not dispatch", "model": "not-in-catalog",
+                }),
+                Some(&new_id()),
+            )
+            .await;
+        assert!(
+            matches!(denied, Response::Error(error) if error.error.details.as_ref()
+            .is_some_and(|details| details.reason == ErrorReason::AgentCapabilityUnavailable))
+        );
         if self.exits.is_some() {
             assert!(
                 !self.journal.exists(),
@@ -517,18 +547,21 @@ async fn run_isolated() {
     let cases = [
         AgentFixture {
             profile: "codex",
+            tool_policy: ToolPolicy::ReadOnly,
             journal: directory.join("codex-pids"),
             gate: directory.join("codex-continue"),
             exits: None,
         },
         AgentFixture {
             profile: "claude",
+            tool_policy: ToolPolicy::Disabled,
             journal: directory.join("claude-config/fixture-pids"),
             gate: directory.join("claude-config/conformance-continue"),
             exits: Some(directory.join("claude-config/fixture-exits")),
         },
         AgentFixture {
             profile: "pi",
+            tool_policy: ToolPolicy::Disabled,
             journal: directory.join("pi-config/fixture-pids"),
             gate: directory.join("pi-config/conformance-continue"),
             exits: Some(directory.join("pi-config/fixture-exits")),
