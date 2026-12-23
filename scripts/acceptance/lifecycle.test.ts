@@ -199,7 +199,7 @@ test(
           firstStopResult.resolve(message);
           return;
         }
-        if (message.kind === 'event') {
+        if (message.kind === 'event' && message.event === 'Session.changed') {
           for (const change of message.data.changes) {
             if (change.kind === 'turn_set') turns.push(change.turn);
           }

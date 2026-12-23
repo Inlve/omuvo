@@ -65,7 +65,7 @@ async function observeApprovals(page: Page, origin: string) {
             approvals.set(interaction.interactionId, interaction);
         }
       }
-      if (message.kind === 'event') {
+      if (message.kind === 'event' && message.event === 'Session.changed') {
         for (const change of message.data.changes) {
           if (change.kind === 'interaction_opened' && change.interaction.kind === 'approval') {
             approvals.set(change.interaction.interactionId, change.interaction);

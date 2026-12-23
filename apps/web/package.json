@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test tests/activity.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "build": "vite build"
   },

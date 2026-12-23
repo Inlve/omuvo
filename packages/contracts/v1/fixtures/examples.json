@@ -1,5 +1,40 @@
 [
   {
+    "name": "activity-hello-marker",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"activity\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Session.list\",\"Session.subscribe\",\"Session.activity\"]}}"
+  },
+  {
+    "name": "activity-hello-empty",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":[]}}"
+  },
+  {
+    "name": "activity-hello-mixed-states",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":[{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"approval\"},{\"sessionId\":\"other-session\",\"turnId\":\"turn-b\",\"status\":\"failed\"}]}}"
+  },
+  {
+    "name": "activity-event-approval",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"approval\"}}"
+  },
+  {
+    "name": "activity-event-input",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\",\"turnId\":\"turn-a\",\"status\":\"running\",\"attention\":\"input\"}}"
+  },
+  {
+    "name": "activity-event-unknown",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"other-session\",\"turnId\":\"turn-b\",\"status\":\"unknown\"}}"
+  },
+  {
+    "name": "activity-event-clear",
+    "valid": true,
+    "wire": "{\"kind\":\"event\",\"event\":\"Session.activity\",\"data\":{\"sessionId\":\"active-session\"}}"
+  },
+  {
     "name": "hello-request-profile-status",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"status\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Session.list\",\"Agent.profiles\",\"Agent.profileStatus\"]}}"

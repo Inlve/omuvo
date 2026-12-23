@@ -51,6 +51,21 @@ impl Drop for Fixture {
     }
 }
 
+async fn handshake(
+    peer: &mut Connection,
+    messages: &mut mpsc::Receiver<Message>,
+    request: Request,
+) -> HelloResult {
+    assert!(peer.request(request).await);
+    let Message::Response(Response::Success(response)) = messages.try_recv().unwrap() else {
+        panic!("expected successful hello response");
+    };
+    let ResponseResult::Hello(hello) = response.result else {
+        panic!("expected hello result");
+    };
+    hello
+}
+
 #[tokio::test]
 async fn negotiated_status_keeps_failed_profiles_and_respects_the_peer_grants() {
     let fixture = Fixture::new();
@@ -69,16 +84,13 @@ async fn negotiated_status_keeps_failed_profiles_and_respects_the_peer_grants() 
         if enhanced {
             capabilities.push(AGENT_PROFILE_STATUS_CAPABILITY);
         }
-        let (peer, _messages) = runtime.connect("fixture", access).unwrap();
+        let (mut peer, mut messages) = runtime.connect("fixture", access).unwrap();
         let request = serde_json::from_value(json!({
             "kind": "request", "method": "Protocol.hello", "requestId": "hello",
             "params": {"supportedVersions": ["1"], "requestedCapabilities": capabilities},
         }))
         .unwrap();
-        let Some(ResponseResult::Hello(hello)) = runtime.route(&peer.id, request).await.unwrap()
-        else {
-            panic!("expected hello response");
-        };
+        let hello = handshake(&mut peer, &mut messages, request).await;
         let profiles = hello.profiles.unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].profile_id.as_str(), "codex");
@@ -135,15 +147,13 @@ async fn successful_path_discovery_does_not_report_missing_automatic_candidates(
     )
     .await
     .unwrap();
-    let (peer, _messages) = runtime.connect("fixture", Access::Observe).unwrap();
+    let (mut peer, mut messages) = runtime.connect("fixture", Access::Observe).unwrap();
     let request = serde_json::from_value(json!({
         "kind": "request", "method": "Protocol.hello", "requestId": "hello",
         "params": {"supportedVersions": ["1"], "requestedCapabilities": [AGENT_PROFILE_STATUS_CAPABILITY, "Session.list"]},
     }))
     .unwrap();
-    let Some(ResponseResult::Hello(hello)) = runtime.route(&peer.id, request).await.unwrap() else {
-        panic!("expected hello response");
-    };
+    let hello = handshake(&mut peer, &mut messages, request).await;
     let status = hello.profile_status.unwrap();
     assert_eq!(status.len(), 1);
     assert_eq!(status[0].profile_id.as_str(), "codex");
@@ -176,13 +186,13 @@ async fn total_history_failure_is_visible_only_to_clients_that_negotiated_status
         if enhanced {
             capabilities.push(AGENT_PROFILE_STATUS_CAPABILITY);
         }
-        let (peer, _messages) = runtime.connect("fixture", Access::Observe).unwrap();
+        let (mut peer, mut messages) = runtime.connect("fixture", Access::Observe).unwrap();
         let request = serde_json::from_value(json!({
             "kind": "request", "method": "Protocol.hello", "requestId": "hello",
             "params": {"supportedVersions": ["1"], "requestedCapabilities": capabilities},
         }))
         .unwrap();
-        assert!(runtime.route(&peer.id, request).await.is_ok());
+        handshake(&mut peer, &mut messages, request).await;
         let request = serde_json::from_value(json!({
             "kind": "request", "method": "Session.list", "requestId": "list", "params": {},
         }))

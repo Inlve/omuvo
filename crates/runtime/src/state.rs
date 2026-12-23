@@ -2,15 +2,16 @@ use std::collections::{HashMap, VecDeque};
 
 use hmac::{Hmac, Mac};
 use omuvo_protocol::{
-    Change, ChangeData, Earlier, ErrorCode, ErrorReason, Event, EventKind, EventName, Id,
-    Interaction, Message, Method, OperationReceipt, ResetReason, Response, ResponseKind,
-    ResponseResult, Sequence, SessionSnapshot, SessionSubscribeResult, SessionSummary,
-    SubscriptionView, SuccessResponse, Timeline, TimelineItem, Turn, WireError,
+    ActivityAttention, ActivityEvent, ActivityEventName, Change, ChangeData, Earlier, ErrorCode,
+    ErrorReason, Event, EventKind, EventName, Id, Interaction, Message, Method, OperationReceipt,
+    ResetReason, Response, ResponseKind, ResponseResult, Sequence, SessionActivity,
+    SessionSnapshot, SessionSubscribeResult, SessionSummary, SubscriptionView, SuccessResponse,
+    Timeline, TimelineItem, Turn, TurnStatus, WireError,
 };
 use sha2::Sha256;
 use tokio::sync::mpsc;
 
-use crate::{Access, ConnectionID, new_id, public_error, reason, store::Store};
+use crate::{Access, ConnectionID, Workspace, new_id, public_error, reason, store::Store};
 
 const MAX_CONNECTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 8;
@@ -27,6 +28,7 @@ pub(crate) struct Peer {
     pub access: Access,
     pub methods: Option<Vec<Method>>,
     pub reports_profile_status: bool,
+    pub activity: Option<HashMap<Id, SessionActivity>>,
     pub tx: mpsc::Sender<Message>,
     subscriptions: HashMap<Id, Id>,
 }
@@ -38,6 +40,8 @@ pub(crate) struct State {
     pub unavailable_profiles: Vec<omuvo_agent_core::Profile>,
     pub pages: VecDeque<Page>,
     pub creating: usize,
+    workspace: Workspace,
+    history_request: u64,
     cursor_key: String,
 }
 
@@ -63,6 +67,9 @@ pub(crate) struct Session {
     pub preparing: bool,
     pub fresh: bool,
     pub workspace_changed: bool,
+    pub history_out_of_scope: bool,
+    pub history_observed_at: u64,
+    pub history_scope_seen_at: u64,
     pub last_access: std::time::Instant,
     pub last_write: Option<std::time::Instant>,
     pub lease_releasing: bool,
@@ -130,7 +137,7 @@ impl Peer {
 }
 
 impl State {
-    pub fn new(store: Store) -> rusqlite::Result<Self> {
+    pub fn new(store: Store, workspace: Workspace) -> rusqlite::Result<Self> {
         let cursor_key = store.cursor_key()?;
         Ok(Self {
             cursor_key,
@@ -140,6 +147,8 @@ impl State {
             unavailable_profiles: Vec::new(),
             pages: VecDeque::new(),
             creating: 0,
+            workspace,
+            history_request: 0,
         })
     }
 
@@ -163,6 +172,7 @@ impl State {
                 access,
                 methods: None,
                 reports_profile_status: false,
+                activity: None,
                 tx,
                 subscriptions: HashMap::new(),
             },
@@ -199,8 +209,83 @@ impl State {
             .min_by_key(|(_, session)| session.last_access)
             .map(|(id, _)| id.clone());
         let victim = victim.ok_or_else(|| public_error(ErrorCode::ResourceExhausted))?;
-        self.sessions.remove(&victim);
+        self.remove_session(&victim);
         Ok(())
+    }
+
+    pub fn insert_session(&mut self, id: Id, session: Session) {
+        self.sessions.insert(id.clone(), session);
+        self.publish_activity(&id);
+    }
+
+    pub fn remove_session(&mut self, id: &Id) {
+        if self.sessions.remove(id).is_some() {
+            self.publish_activity(id);
+        }
+    }
+
+    pub fn activity_snapshot(&self) -> Vec<SessionActivity> {
+        let mut entries: Vec<_> = self
+            .sessions
+            .values()
+            .filter_map(|session| self.visible_activity(session))
+            .collect();
+        entries.sort_unstable_by(|left, right| {
+            left.session_id.as_str().cmp(right.session_id.as_str())
+        });
+        entries
+    }
+
+    pub fn next_history_request(&mut self) -> u64 {
+        self.history_request += 1;
+        self.history_request
+    }
+
+    fn visible_activity(&self, session: &Session) -> Option<SessionActivity> {
+        if session.history_out_of_scope {
+            return None;
+        }
+        let activity = session.activity()?;
+        self.workspace
+            .contains(session.workspace.as_ref()?)
+            .then_some(activity)
+    }
+
+    pub fn publish_activity(&mut self, id: &Id) {
+        if !self.peers.values().any(|peer| peer.activity.is_some()) {
+            return;
+        }
+        let activity = self
+            .sessions
+            .get(id)
+            .and_then(|session| self.visible_activity(session));
+        self.peers.retain(|_, peer| {
+            let Some(entries) = &mut peer.activity else {
+                return true;
+            };
+            if entries.get(id) == activity.as_ref() {
+                return true;
+            }
+            let data = if let Some(entry) = &activity {
+                entries.insert(id.clone(), entry.clone());
+                entry.clone()
+            } else {
+                entries.remove(id);
+                SessionActivity {
+                    session_id: id.clone(),
+                    turn_id: None,
+                    status: None,
+                    attention: None,
+                }
+            };
+            peer.tx
+                .try_send(Message::Activity(ActivityEvent {
+                    kind: EventKind::Event,
+                    event: ActivityEventName::SessionActivity,
+                    data,
+                }))
+                .is_ok()
+        });
     }
 
     pub(super) fn has_subscriber(&self, session: &Id) -> bool {
@@ -235,6 +320,7 @@ impl State {
         let session = self
             .sessions
             .get(session_id)
+            .filter(|session| !session.history_out_of_scope)
             .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
         if session.fresh && session.lease_releasing {
             return Err(reason(ErrorReason::SessionBusy));
@@ -326,6 +412,15 @@ impl State {
         if let Some(trim) = session.trim() {
             changes.push(trim);
         }
+        let activity_changed = changes.iter().any(|change| {
+            matches!(
+                change,
+                Change::SessionUpdated { .. }
+                    | Change::TurnSet { .. }
+                    | Change::InteractionOpened { .. }
+                    | Change::InteractionClosed { .. }
+            )
+        });
         session.seq += 1;
         let epoch = session.epoch.clone();
         let commit = Commit {
@@ -360,6 +455,9 @@ impl State {
             } else {
                 self.peers.remove(&peer);
             }
+        }
+        if activity_changed {
+            self.publish_activity(session_id);
         }
     }
 
@@ -438,6 +536,46 @@ impl State {
 }
 
 impl Session {
+    pub fn history_anchor(&self) -> (Id, u64) {
+        (self.epoch.clone(), self.generation)
+    }
+
+    pub fn matches_history_request(&self, anchor: &(Id, u64), request: u64) -> bool {
+        self.epoch == anchor.0 && self.generation == anchor.1 && request > self.history_observed_at
+    }
+
+    fn activity(&self) -> Option<SessionActivity> {
+        let turn = self.snapshot.turn.as_ref()?;
+        let mut attention = None;
+        if matches!(
+            turn.status,
+            TurnStatus::Starting | TurnStatus::Running | TurnStatus::Stopping
+        ) && self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == turn.turn_id)
+        {
+            for interaction in &self.snapshot.interactions {
+                match interaction {
+                    Interaction::Approval { turn_id, .. } if *turn_id == turn.turn_id => {
+                        attention = Some(ActivityAttention::Approval);
+                        break;
+                    }
+                    Interaction::Input { turn_id, .. } if *turn_id == turn.turn_id => {
+                        attention = Some(ActivityAttention::Input);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(SessionActivity {
+            session_id: self.snapshot.session.session_id.clone(),
+            turn_id: Some(turn.turn_id.clone()),
+            status: Some(turn.status),
+            attention,
+        })
+    }
+
     pub fn new(
         native: String,
         summary: SessionSummary,
@@ -465,6 +603,9 @@ impl Session {
             preparing: false,
             fresh: false,
             workspace_changed: false,
+            history_out_of_scope: false,
+            history_observed_at: 0,
+            history_scope_seen_at: 0,
             last_access: std::time::Instant::now(),
             last_write: None,
             lease_releasing: false,
@@ -591,9 +732,81 @@ mod tests {
     }
 
     #[test]
+    fn activity_respects_workspace_scope_removes_entries_and_disconnects_on_overflow() {
+        let path = std::env::temp_dir().join(format!("omuvo-activity-{}", new_id().as_str()));
+        let store = Store::open(&path).unwrap();
+        let workspace_path = path.join("workspace");
+        std::fs::create_dir(&workspace_path).unwrap();
+        let workspace = Workspace::pin(&workspace_path).unwrap();
+        let mut state = State::new(store, workspace.clone()).unwrap();
+        let (observer, mut messages) = state.connect("observer", Access::Observe).unwrap();
+        state.peers.get_mut(&observer).unwrap().activity = Some(HashMap::new());
+        let (legacy, mut legacy_messages) = state.connect("legacy", Access::Observe).unwrap();
+        let make_session = |workspace| {
+            let id = new_id();
+            let mut session = Session::new("native".into(), fixture_summary(id.clone()), workspace);
+            session.set_turn(Turn {
+                turn_id: new_id(),
+                status: TurnStatus::Completed,
+                failure_code: None,
+            });
+            (id, session)
+        };
+        let (outside, session) = make_session(Workspace::pin(&path));
+        state.insert_session(outside.clone(), session);
+        assert!(messages.try_recv().is_err());
+        assert!(state.activity_snapshot().is_empty());
+
+        let (id, session) = make_session(Some(workspace.clone()));
+        state.insert_session(id.clone(), session);
+        let Message::Activity(event) = messages.try_recv().unwrap() else {
+            panic!("expected visible session activity");
+        };
+        assert_eq!(event.data.session_id, id);
+        assert_eq!(state.activity_snapshot(), vec![event.data]);
+        state.commit(
+            &id,
+            vec![Change::ItemTextAppended {
+                item_id: new_id(),
+                text: "private".into(),
+                truncated: false,
+            }],
+            None,
+        );
+        assert!(messages.try_recv().is_err());
+        state.remove_session(&id);
+        let Message::Activity(event) = messages.try_recv().unwrap() else {
+            panic!("expected activity removal");
+        };
+        assert_eq!(event.data.session_id, id);
+        assert_eq!(event.data.status, None);
+        assert_eq!(event.data.turn_id, None);
+        assert!(state.activity_snapshot().is_empty());
+
+        let (id, session) = make_session(Some(workspace));
+        state.insert_session(id.clone(), session);
+        for _ in 0..QUEUE_CAPACITY {
+            let change = state.sessions.get_mut(&id).unwrap().set_turn(Turn {
+                turn_id: new_id(),
+                status: TurnStatus::Running,
+                failure_code: None,
+            });
+            state.commit(&id, vec![change], None);
+        }
+        assert!(!state.peers.contains_key(&observer));
+        assert!(state.peers.contains_key(&legacy));
+        assert_eq!(messages.len(), QUEUE_CAPACITY);
+        assert!(messages.is_closed());
+        assert!(legacy_messages.try_recv().is_err());
+        drop(state);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn changed_operation_visibility_resets_a_valid_cursor() {
         let path = std::env::temp_dir().join(format!("omuvo-projection-{}", new_id().as_str()));
-        let mut state = State::new(Store::open(&path).unwrap()).unwrap();
+        let store = Store::open(&path).unwrap();
+        let mut state = State::new(store, Workspace::pin(&path).unwrap()).unwrap();
         let session = new_id();
         let summary = fixture_summary(session.clone());
         state.sessions.insert(
@@ -642,7 +855,8 @@ mod tests {
     #[test]
     fn stalled_observer_is_released_and_old_cursor_gets_snapshot() {
         let path = std::env::temp_dir().join(format!("omuvo-projection-{}", new_id().as_str()));
-        let mut state = State::new(Store::open(&path).unwrap()).unwrap();
+        let store = Store::open(&path).unwrap();
+        let mut state = State::new(store, Workspace::pin(&path).unwrap()).unwrap();
         let session = new_id();
         let summary = fixture_summary(session.clone());
         state.sessions.insert(

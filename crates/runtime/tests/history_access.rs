@@ -8,9 +8,9 @@ use std::{
 };
 
 use omuvo_protocol::{
-    Change, ErrorReason, Event, Id, Message, ResetReason, Response, ResponseResult,
-    SessionListResult, SessionSnapshot, SessionSubscribeResult, SubscriptionView, TimelineItem,
-    TurnStatus, decode_message,
+    Change, ErrorReason, Event, HelloResult, Id, Message, ResetReason, Response, ResponseResult,
+    SESSION_ACTIVITY_CAPABILITY, SessionActivity, SessionListResult, SessionSnapshot,
+    SessionSubscribeResult, SubscriptionView, TimelineItem, TurnStatus, decode_message,
 };
 use omuvo_runtime::{Access, Connection, Runtime};
 use serde_json::{Value, json};
@@ -76,6 +76,35 @@ impl Fixture {
         edit(data[1]["turns"].as_array_mut().unwrap());
         fs::write(&self.data, data.to_string()).unwrap();
     }
+
+    fn move_session(&self, path: &Path) {
+        self.point_session(path, None);
+    }
+
+    fn point_session(&self, path: &Path, hold: Option<&str>) {
+        let mut data: Value = serde_json::from_slice(&fs::read(&self.data).unwrap()).unwrap();
+        data[1]["cwd"] = json!(path);
+        if let Some(method) = hold {
+            data[1]["fixtureHold"] = json!(method);
+        } else {
+            data[1].as_object_mut().unwrap().remove("fixtureHold");
+        }
+        fs::write(&self.data, data.to_string()).unwrap();
+    }
+
+    async fn wait_for_captured_history(&self) {
+        timeout(Duration::from_secs(3), async {
+            while !self.root.join("data.json.captured").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    fn release_captured_history(&self) {
+        fs::write(self.root.join("data.json.release"), "").unwrap();
+    }
 }
 
 impl Drop for Fixture {
@@ -91,17 +120,47 @@ struct Peer {
 
 impl Peer {
     async fn connect(runtime: &Runtime, access: Access) -> Self {
+        Self::connect_with_activity(runtime, access, false).await.0
+    }
+
+    async fn connect_with_activity(
+        runtime: &Runtime,
+        access: Access,
+        activity: bool,
+    ) -> (Self, HelloResult) {
         let (connection, events) = runtime.connect("history", access).unwrap();
         let mut peer = Self { connection, events };
-        peer.call(
-            "Protocol.hello",
-            json!({ "supportedVersions": ["1"], "requestedCapabilities": [
-                "Session.list", "Session.subscribe", "Operation.get", "Turn.start"
-            ] }),
-            false,
-        )
-        .await;
-        peer
+        let mut methods = vec![
+            "Session.list",
+            "Session.subscribe",
+            "Operation.get",
+            "Turn.start",
+        ];
+        if activity {
+            methods.push(SESSION_ACTIVITY_CAPABILITY);
+        }
+        let ResponseResult::Hello(hello) = peer
+            .call(
+                "Protocol.hello",
+                json!({ "supportedVersions": ["1"], "requestedCapabilities": methods }),
+                false,
+            )
+            .await
+        else {
+            panic!("expected hello result");
+        };
+        (peer, hello)
+    }
+
+    async fn activity(&mut self) -> SessionActivity {
+        timeout(Duration::from_secs(5), async {
+            let Message::Activity(event) = self.events.recv().await.unwrap() else {
+                panic!("expected background activity");
+            };
+            event.data
+        })
+        .await
+        .unwrap()
     }
 
     async fn request(&mut self, method: &str, params: Value, writes: bool) -> Response {
@@ -192,6 +251,98 @@ async fn send(peer: &mut Peer, session: &Id, revision: &Id) -> Response {
         true,
     )
     .await
+}
+
+#[tokio::test]
+async fn a_confirmed_workspace_move_withdraws_cached_activity_until_authorized_refresh() {
+    for discover_move_in_list in [false, true] {
+        let fixture = Fixture::new();
+        let runtime = fixture.runtime(&fixture.inside, "state").await;
+        let mut reader = Peer::connect(&runtime, Access::Observe).await;
+        let session = reader.list(8).await.sessions.remove(0).session_id;
+        reader.subscribe(json!({ "sessionId": session })).await;
+        let (mut activity_peer, hello) =
+            Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+        let initial = hello.activity.unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].session_id, session);
+        assert_eq!(initial[0].status, Some(TurnStatus::Completed));
+
+        fixture.move_session(&fixture.root.join("outside"));
+        assert!(fixture.inside.is_dir());
+        if discover_move_in_list {
+            assert!(reader.list(8).await.sessions.is_empty());
+        } else {
+            let Response::Error(error) = reader
+                .request("Session.subscribe", json!({ "sessionId": session }), false)
+                .await
+            else {
+                panic!("moved session must be outside the read scope");
+            };
+            assert_eq!(
+                error.error.details.unwrap().reason,
+                ErrorReason::SessionMissing
+            );
+        }
+        assert_eq!(
+            activity_peer.activity().await,
+            SessionActivity {
+                session_id: session.clone(),
+                turn_id: None,
+                status: None,
+                attention: None
+            },
+        );
+        let (_, hello) = Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+        assert!(hello.activity.unwrap().is_empty());
+
+        fixture.move_session(&fixture.inside);
+        assert_eq!(reader.list(8).await.sessions[0].session_id, session);
+        let (_, hello) = Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+        assert!(hello.activity.unwrap().is_empty());
+        reader.subscribe(json!({ "sessionId": session })).await;
+        assert_eq!(activity_peer.activity().await, initial[0]);
+    }
+}
+
+#[tokio::test]
+async fn late_history_observations_cannot_undo_fresher_activity_visibility() {
+    for stale_listing in [false, true] {
+        let fixture = Fixture::new();
+        let runtime = fixture.runtime(&fixture.inside, "state").await;
+        let mut reader = Peer::connect(&runtime, Access::Observe).await;
+        let mut late_reader = Peer::connect(&runtime, Access::Observe).await;
+        let session = reader.list(8).await.sessions.remove(0).session_id;
+        reader.subscribe(json!({ "sessionId": session })).await;
+        let (_, hello) = Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+        let initial = hello.activity.unwrap();
+        let outside = fixture.root.join("outside");
+        let (method, params) = if stale_listing {
+            fixture.point_session(&outside, Some("thread/list"));
+            ("Session.list", json!({ "limit": 8 }))
+        } else {
+            fixture.point_session(&fixture.inside, Some("thread/read"));
+            ("Session.subscribe", json!({ "sessionId": session }))
+        };
+        let (late, ()) = tokio::join!(late_reader.request(method, params, false), async {
+            fixture.wait_for_captured_history().await;
+            if stale_listing {
+                fixture.move_session(&fixture.inside);
+                reader.subscribe(json!({ "sessionId": session })).await;
+            } else {
+                fixture.move_session(&outside);
+                assert!(reader.list(8).await.sessions.is_empty());
+            }
+            fixture.release_captured_history();
+        });
+        let (_, hello) = Peer::connect_with_activity(&runtime, Access::Observe, true).await;
+        if stale_listing {
+            assert_eq!(hello.activity.unwrap(), initial);
+        } else {
+            assert!(matches!(late, Response::Error(_)));
+            assert!(hello.activity.unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test]

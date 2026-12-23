@@ -7,6 +7,7 @@ import type {
   ProfileStatus,
   Request,
   ResponseResult,
+  SessionActivity,
   SessionSnapshot,
   TimelineItem,
 } from '@omuvo/protocol/v1';
@@ -76,20 +77,80 @@ async function handshake(
   capabilities: Capability[],
   profiles?: AgentProfile[],
   profileStatus?: ProfileStatus[],
+  activity?: SessionActivity[],
 ) {
   socket.open();
   const hello = await waitFor(() => socket.writes.shift());
   if (hello.method !== 'Protocol.hello') assert.fail('expected Protocol.hello');
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profiles'));
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profileStatus'));
+  assert.ok(hello.params.requestedCapabilities.includes('Session.activity'));
   socket.result(hello, {
     version: '1',
     capabilities,
     limits: { maxControlMessageBytes: 65_536 },
     profiles,
     profileStatus,
+    activity,
   });
 }
+
+test('activity changes update the initial snapshot and reconnect replaces it', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  const running: SessionActivity = { sessionId: 'live', turnId: 'turn', status: 'running' };
+  const methods: Capability[] = ['Session.list', 'Session.subscribe'];
+  client.connect();
+  await handshake(sockets[0], methods, undefined, undefined, [running]);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  assert.deepEqual(client.state.activity, [running]);
+  sockets[0].emit({
+    kind: 'event',
+    event: 'Session.activity',
+    data: { ...running, attention: 'approval' },
+  });
+  assert.equal(client.state.activity?.[0]?.attention, 'approval');
+  sockets[0].close();
+  assert.equal(client.state.activity, undefined);
+  const replacement = await waitFor(() => sockets[1]);
+  await handshake(replacement, methods, undefined, undefined, [
+    { ...running, status: 'completed' },
+  ]);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  assert.equal(client.state.activity?.[0]?.status, 'completed');
+  replacement.emit({ kind: 'event', event: 'Session.activity', data: { sessionId: 'live' } });
+  assert.deepEqual(client.state.activity, []);
+});
+
+test('rapid switches hold wire slots through late rejection and release', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Session.subscribe', 'Session.unsubscribe']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  for (let index = 0; index < 12; index++) client.subscribe(`obsolete-${index}`, () => {})();
+  client.subscribe('session', () => {});
+  assert.equal(socket.writes.length, 8);
+  const requests = socket.writes.splice(0);
+  context.mock.timers.tick(501);
+  socket.emit({ kind: 'response', requestId: requests[0].requestId, error: { code: 'not_found' } });
+  const subscribe = await waitFor(() => socket.writes.shift());
+  if (subscribe.method !== 'Session.subscribe') assert.fail('expected subscription');
+  assert.equal(subscribe.params.sessionId, 'session');
+  assert.equal(sockets.length, 1);
+  socket.result(requests[1], {
+    subscriptionId: 'obsolete',
+    epoch: 'epoch',
+    seq: '0',
+    cursor: 'cursor',
+    view: { kind: 'snapshot', snapshot },
+  });
+  const unsubscribe = await waitFor(() => socket.writes.shift());
+  assert.equal(unsubscribe.method, 'Session.unsubscribe');
+  socket.result(unsubscribe, { subscriptionId: 'obsolete', closed: true });
+});
 
 test('refreshes negotiated profile status and preserves partial history warnings across pages', async (context) => {
   const { client, sockets } = makeClient();

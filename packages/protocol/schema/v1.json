@@ -1,5 +1,38 @@
 {
   "$defs": {
+    "ActivityAttention": {
+      "enum": [
+        "approval",
+        "input"
+      ],
+      "type": "string"
+    },
+    "ActivityEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/SessionActivity"
+        },
+        "event": {
+          "$ref": "#/$defs/ActivityEventName"
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind"
+        }
+      },
+      "required": [
+        "kind",
+        "event",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ActivityEventName": {
+      "enum": [
+        "Session.activity"
+      ],
+      "type": "string"
+    },
     "AgentProfile": {
       "additionalProperties": false,
       "properties": {
@@ -413,6 +446,12 @@
     "HelloResult": {
       "additionalProperties": false,
       "properties": {
+        "activity": {
+          "items": {
+            "$ref": "#/$defs/SessionActivity"
+          },
+          "type": "array"
+        },
         "capabilities": {
           "items": {
             "$ref": "#/$defs/Capability"
@@ -1118,6 +1157,27 @@
       "pattern": "^(0|[1-9][0-9]{0,19})$",
       "type": "string"
     },
+    "SessionActivity": {
+      "additionalProperties": false,
+      "properties": {
+        "attention": {
+          "$ref": "#/$defs/ActivityAttention"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "status": {
+          "$ref": "#/$defs/TurnStatus"
+        },
+        "turnId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
     "SessionCreateParams": {
       "additionalProperties": false,
       "properties": {
@@ -1800,6 +1860,9 @@
     },
     {
       "$ref": "#/$defs/Event"
+    },
+    {
+      "$ref": "#/$defs/ActivityEvent"
     }
   ],
   "title": "Message"

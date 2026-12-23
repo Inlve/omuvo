@@ -10,8 +10,9 @@ use omuvo_agent_core::{
     TurnIdentity,
 };
 use omuvo_protocol::{
-    ApprovalDecision, Change, ClosureOutcome, ErrorReason, Interaction, Message, Method,
-    OperationDetails, OperationStatus, SessionSummary, TextStatus, TimelineItem, Turn, TurnStatus,
+    ActivityAttention, ApprovalDecision, Change, ClosureOutcome, ErrorReason, Interaction, Message,
+    Method, OperationDetails, OperationStatus, Question, SessionSummary, TextStatus, TimelineItem,
+    Turn, TurnStatus,
 };
 use serde_json::json;
 
@@ -34,7 +35,7 @@ impl Fixture {
             .create(&directory)
             .unwrap();
         let workspace = Workspace::pin(&directory).unwrap();
-        let state = State::new(Store::open(&directory).unwrap()).unwrap();
+        let state = State::new(Store::open(&directory).unwrap(), workspace.clone()).unwrap();
         let runtime = Runtime(std::sync::Arc::new(Core {
             state: std::sync::Mutex::new(state),
             agents: Vec::new(),
@@ -181,6 +182,98 @@ fn finished(turn: TurnIdentity, status: TurnStatus) -> Event {
         turn,
         status,
     }
+}
+
+#[tokio::test]
+async fn session_activity_reports_attention_precedence_and_failure_without_a_subscription() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let session = fixture.session(&profile);
+    let (turn, _, _) = fixture.reserve(&session, true, false);
+    let identity = identity("native-activity", Some(turn.clone()));
+    let (peer, mut events) = fixture
+        .runtime
+        .connect("observer", Access::Observe)
+        .unwrap();
+    fixture
+        .runtime
+        .state()
+        .peers
+        .get_mut(&peer.id)
+        .unwrap()
+        .activity = Some(Default::default());
+
+    let mut verify = |status, attention| {
+        let Message::Activity(event) = events.try_recv().unwrap() else {
+            panic!("expected only activity, even without a full subscription");
+        };
+        assert_eq!(event.data.session_id, session);
+        assert_eq!(event.data.turn_id.as_ref(), Some(&turn));
+        assert_eq!(event.data.status, Some(status));
+        assert_eq!(event.data.attention, attention);
+    };
+
+    fixture.send(&profile, started(identity.clone())).await;
+    verify(TurnStatus::Running, None);
+    let approval_handle = InteractionHandle::new("fixture-approval".into());
+    for (handle, interaction, attention) in [
+        (
+            InteractionHandle::new("fixture-input".into()),
+            Interaction::Input {
+                interaction_id: new_id(),
+                turn_id: turn.clone(),
+                title: "private input".into(),
+                reason: None,
+                expires_at: None,
+                questions: vec![Question::FreeText {
+                    question_id: new_id(),
+                    prompt: "private prompt".into(),
+                }],
+            },
+            ActivityAttention::Input,
+        ),
+        (
+            approval_handle.clone(),
+            Interaction::Approval {
+                interaction_id: new_id(),
+                turn_id: turn.clone(),
+                title: "private approval".into(),
+                reason: None,
+                expires_at: None,
+                allowed_decisions: vec![ApprovalDecision::AcceptOnce],
+            },
+            ActivityAttention::Approval,
+        ),
+    ] {
+        fixture
+            .send(
+                &profile,
+                Event::InteractionRequested {
+                    session_id: "shared-native-session".into(),
+                    turn: identity.clone(),
+                    handle,
+                    projection: interaction,
+                },
+            )
+            .await;
+        verify(TurnStatus::Running, Some(attention));
+    }
+    fixture
+        .send(
+            &profile,
+            Event::InteractionResolved {
+                session_id: "shared-native-session".into(),
+                handle: approval_handle,
+                resolution: InteractionResolution::Responded,
+            },
+        )
+        .await;
+    verify(TurnStatus::Running, Some(ActivityAttention::Input));
+    fixture
+        .send(&profile, finished(identity, TurnStatus::Failed))
+        .await;
+    verify(TurnStatus::Failed, None);
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]

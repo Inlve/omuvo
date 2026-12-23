@@ -2,12 +2,13 @@ import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
 import schema from '../schema/v1.json' with { type: 'json' };
 import { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
-import type { Capability, Message, ProfileStatus } from './v1.generated.ts';
+import type { Capability, Message, ProfileStatus, SessionActivity } from './v1.generated.ts';
 
 export {
   AGENT_PROFILE_STATUS_CAPABILITY,
   MAX_CONTROL_DEPTH,
   MAX_CONTROL_MESSAGE_BYTES,
+  SESSION_ACTIVITY_CAPABILITY,
 } from './v1.generated.ts';
 export type * from './v1.generated.ts';
 
@@ -200,6 +201,16 @@ function validProfileStatus(profiles: readonly ProfileStatus[]): boolean {
   );
 }
 
+function validActivity({ turnId, status, attention }: SessionActivity): boolean {
+  return (
+    (turnId === undefined) === (status === undefined) &&
+    (attention === undefined ||
+      status === 'starting' ||
+      status === 'running' ||
+      status === 'stopping')
+  );
+}
+
 function validMessage(message: Message): boolean {
   if (!validScalarConstraints(message)) {
     return false;
@@ -220,7 +231,9 @@ function validMessage(message: Message): boolean {
     );
   }
   if (message.kind === 'event') {
-    return message.data.changes.length > 0;
+    return message.event === 'Session.activity'
+      ? validActivity(message.data)
+      : message.data.changes.length > 0;
   }
   if (message.kind === 'response') {
     if ('error' in message) {
@@ -234,7 +247,7 @@ function validMessage(message: Message): boolean {
       );
     }
     if ('capabilities' in message.result) {
-      const { capabilities, profiles, profileStatus } = message.result;
+      const { capabilities, profiles, profileStatus, activity } = message.result;
       return (
         validCapabilities(capabilities) &&
         (profiles === undefined ||
@@ -245,7 +258,12 @@ function validMessage(message: Message): boolean {
           (validProfileStatus(profileStatus) &&
             profileStatus.every((profile) =>
               profile.capabilities.every((capability) => capabilities.includes(capability)),
-            )))
+            ))) &&
+        (activity === undefined ||
+          (capabilities.includes('Session.list') &&
+            capabilities.includes('Session.subscribe') &&
+            distinct(activity.map((entry) => entry.sessionId)) &&
+            activity.every((entry) => entry.status !== undefined && validActivity(entry))))
       );
     }
     if ('sessions' in message.result) {

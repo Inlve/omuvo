@@ -27,6 +27,8 @@
 
 独立的 `Agent.profileStatus` 标记用于请求握手和后续[会话列表结果](sessions.md)中的可选字段 `profileStatus: ProfileStatus[]`。服务端只在请求过此标记的连接上返回该字段，旧服务端可以省略。此标记与 `Agent.profiles` 一样，属于发现元数据，不能调用，也不会进入响应的能力列表。
 
+`Session.activity` 标记用于请求可选的 `activity: SessionActivity[]` 快照与后续[后台会话活动事件](sessions.md#后台会话活动)。该标记要求同时启用 `Session.list` 和 `Session.subscribe`。返回空数组表示连接已开启活动事件，当前没有快照条目。省略该字段表示连接没有活动事件流。该标记不进入 `result.capabilities`。
+
 - `params.supportedVersions` 是非空、不重复的协议版本字符串数组，本草案版本为 `"1"`。`params.requestedCapabilities` 是不重复的方法全名数组，可为空。版本和方法全名区分大小写，例如 `Turn.stop` 和 `Operation.get`。`Protocol.hello` 是预协商入口，其他方法均须逐项申请和启用。支持某个版本或同域的另一方法不会自动启用该方法。
 - `result.version` 是服务器选择的公共版本。`result.capabilities` 是已请求且在所选版本启用的方法全名子集，元素不重复。只有客户端同时申请某个写方法和 `Operation.get`，且服务端在所选版本均能启用时，服务端才返回该写方法。缺少 `Operation.get` 时，返回列表排除所有写方法。调用未启用的方法返回 `unsupported_method`，不进入业务处理。已启用的方法仍须通过每次请求的权限检查。
 - `result.limits.maxControlMessageBytes` 给出接收端未压缩控制 JSON 的 UTF-8 字节上限，为正的安全整数。

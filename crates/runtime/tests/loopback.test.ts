@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import {
   AGENT_PROFILE_STATUS_CAPABILITY,
+  SESSION_ACTIVITY_CAPABILITY,
   decodeControlMessage,
 } from '../../../packages/protocol/src/v1.ts';
 import type {
@@ -217,7 +218,7 @@ async function receipt(peer: Peer, operationId: string): Promise<OperationReceip
 }
 
 test(
-  'Rust loopback profile status is opt-in and follows negotiated permissions',
+  'Rust loopback profile status and background activity follow negotiated permissions',
   { timeout: 15_000, skip: process.platform === 'win32' },
   async () => {
     const deadline = AbortSignal.timeout(12_000);
@@ -291,10 +292,19 @@ test(
       assert.equal(legacyList.sessions.length, 1);
 
       const control = await connect(ready.controlUrls[1]);
-      const observer = await connect(ready.observeUrl);
+      const observerCookie = await redeem(ready.observeUrl);
+      const observer = await openPeer(ready.origin, observerCookie, deadline);
+      const limited = await openPeer(ready.origin, observerCookie, deadline);
+      peers.push(observer, limited);
+      const limitedHello = await helloResult(limited, [
+        'Session.list',
+        SESSION_ACTIVITY_CAPABILITY,
+      ]);
+      assert.ok(!('activity' in limitedHello));
+      assert.ok(!('activity' in legacyHello));
       for (const [peer, negotiated] of [
-        [control, capabilities],
-        [observer, ['Session.list', 'Session.subscribe']],
+        [control, [...capabilities, 'Session.unsubscribe']],
+        [observer, ['Session.list', 'Session.subscribe', 'Session.unsubscribe']],
       ] as const) {
         const expectedStatus = [
           {
@@ -305,10 +315,16 @@ test(
           },
           unavailableProfile,
         ];
-        const hello = await helloResult(peer, [...capabilities, AGENT_PROFILE_STATUS_CAPABILITY]);
+        const hello = await helloResult(peer, [
+          ...capabilities,
+          'Session.unsubscribe',
+          AGENT_PROFILE_STATUS_CAPABILITY,
+          SESSION_ACTIVITY_CAPABILITY,
+        ]);
         assert.deepEqual(hello.capabilities, negotiated);
         assert.ok(!('profiles' in hello));
         assert.deepEqual(hello.profileStatus, expectedStatus);
+        assert.deepEqual(hello.activity, []);
         const result = await list(peer);
         assert.deepEqual(result.profileStatus, expectedStatus);
         assert.deepEqual(result.sessions, legacyList.sessions);
@@ -323,6 +339,64 @@ test(
       assert.ok('error' in denied);
       assert.equal(denied.error.code, 'unsupported_method');
       assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/(start|resume)$/mu);
+
+      const { sessionId } = legacyList.sessions[0];
+      const subscribed = await control.call({
+        kind: 'request',
+        requestId: 'preview',
+        method: 'Session.subscribe',
+        params: { sessionId },
+      });
+      assert.ok(
+        'result' in subscribed &&
+          'view' in subscribed.result &&
+          subscribed.result.view.kind === 'snapshot',
+      );
+      const unsubscribed = await control.call({
+        kind: 'request',
+        requestId: 'leave-preview',
+        method: 'Session.unsubscribe',
+        params: { subscriptionId: subscribed.result.subscriptionId },
+      });
+      assert.ok('result' in unsubscribed && 'closed' in unsubscribed.result);
+      const started = await control.call({
+        kind: 'request',
+        requestId: 'background',
+        method: 'Turn.start',
+        operationId: 'background-op',
+        params: {
+          sessionId,
+          expectedRevision: subscribed.result.view.snapshot.revision,
+          text: 'late',
+        },
+      });
+      assert.ok('result' in started && 'operationId' in started.result);
+      const turnId = started.result.details?.turnId;
+      assert.ok(turnId);
+      for (const status of ['starting', 'unknown', 'running', 'completed']) {
+        assert.deepEqual(await observer.next(), {
+          kind: 'event',
+          event: 'Session.activity',
+          data: { sessionId, turnId, status },
+        });
+      }
+      for (const peer of [legacy, limited]) {
+        peer.send({ kind: 'request', requestId: 'barrier', method: 'Session.list', params: {} });
+        const next = await peer.next();
+        assert.ok(next.kind === 'response');
+        assert.equal(next.requestId, 'barrier');
+      }
+      await observer.close();
+      const beforeReconnect = await readFile(journal, 'utf8');
+      const reconnected = await openPeer(ready.origin, observerCookie, deadline);
+      peers.push(reconnected);
+      const restored = await helloResult(reconnected, [
+        'Session.list',
+        'Session.subscribe',
+        SESSION_ACTIVITY_CAPABILITY,
+      ]);
+      assert.deepEqual(restored.activity, [{ sessionId, turnId, status: 'completed' }]);
+      assert.equal(await readFile(journal, 'utf8'), beforeReconnect);
     } finally {
       await Promise.allSettled(peers.map((peer) => peer.close()));
       try {
@@ -488,12 +562,16 @@ test(
       assert.equal(resumed.result.view.kind, 'resume');
       assert.equal(resumed.result.seq, initial.result.seq);
       const replayed = await second.next();
-      assert.ok(replayed.kind === 'event', 'resume response must precede replay');
+      assert.ok(
+        replayed.kind === 'event' && replayed.event === 'Session.changed',
+        'resume response must precede replay',
+      );
       assert.equal(replayed.subscriptionId, resumed.result.subscriptionId);
       assert.equal(BigInt(replayed.seq), BigInt(resumed.result.seq) + 1n);
       await second.wait(
         (message) =>
           message.kind === 'event' &&
+          message.event === 'Session.changed' &&
           message.data.changes.some(
             (change) => change.kind === 'turn_set' && change.turn.status === 'completed',
           ),
@@ -555,6 +633,7 @@ test(
         await observer.wait(
           (message) =>
             message.kind === 'event' &&
+            message.event === 'Session.changed' &&
             message.data.changes.some(
               (change) =>
                 change.kind === 'turn_set' &&

@@ -1,12 +1,25 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const dataPath = __OMUVO_DATA__;
 const journal = __OMUVO_JOURNAL__;
 const emit = (frame) => console.log(JSON.stringify(frame));
 const loaded = new Map();
+const replyAfterCapture = (reply, result, held) => {
+  if (!held) {
+    reply(result);
+    return;
+  }
+  writeFileSync(dataPath + '.captured', '');
+  const deadline = Date.now() + 5000;
+  const poll = setInterval(() => {
+    if (!existsSync(dataPath + '.release') && Date.now() < deadline) return;
+    clearInterval(poll);
+    reply(result);
+  }, 10);
+};
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   const data = JSON.parse(readFileSync(dataPath, 'utf8'));
@@ -21,12 +34,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'thread/list': {
       const start = Number(params.cursor ?? 0);
       const end = Math.min(start + params.limit, data.length);
-      reply({ data: data.slice(start, end), nextCursor: end < data.length ? String(end) : null });
+      replyAfterCapture(
+        reply,
+        { data: data.slice(start, end), nextCursor: end < data.length ? String(end) : null },
+        data.some((item) => item.fixtureHold === method),
+      );
       break;
     }
     case 'thread/read':
       assert.ok(thread);
-      reply({ thread });
+      replyAfterCapture(reply, { thread }, thread.fixtureHold === method);
       break;
     case 'thread/resume':
       assert.ok(thread);

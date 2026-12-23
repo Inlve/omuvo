@@ -793,11 +793,24 @@ svg {
   opacity: 0.65;
 }
 
+.conversation-shell {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  position: relative;
+}
+.jump-to-latest {
+  position: absolute;
+  bottom: 12px;
+  right: 18px;
+  z-index: 1;
+}
 .conversation {
   min-height: 0;
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
 }
 .timeline {
   display: flex;
@@ -806,6 +819,10 @@ svg {
   margin: 0 auto;
   max-width: var(--content-width);
   padding: 23px 24px 16px;
+}
+[data-timeline-item]:has(> .user-message) {
+  display: flex;
+  flex-direction: column;
 }
 .user-message {
   max-width: min(100%, 620px);

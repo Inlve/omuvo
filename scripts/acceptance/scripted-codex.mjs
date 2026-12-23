@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers/promises';
 
 const workspace = __OMUVO_WORKSPACE__;
 const journal = __OMUVO_TEST_JOURNAL__;
@@ -18,6 +19,30 @@ const emit = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const notify = (method, params) => emit({ method, params });
 const record = (action) => appendFileSync(journal, `${action}\n`);
 const input = createInterface({ input: process.stdin });
+
+async function requestApproval(threadId, turn, gated) {
+  if (gated) {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(`${journal}.activity-approval`)) {
+      if (Date.now() >= deadline) throw new Error('activity approval gate was never opened');
+      await setTimeout(10);
+    }
+    if (active?.turn !== turn) return;
+  }
+  const id = 9000 + turnCount;
+  pendingApproval = { id, threadId };
+  emit({
+    id,
+    method: 'item/commandExecution/requestApproval',
+    params: {
+      threadId,
+      turnId: turn.id,
+      itemId: `native-command-${turnCount}`,
+      command: 'printf fixture',
+      availableDecisions: ['accept', 'decline'],
+    },
+  });
+}
 
 input.on('line', (line) => {
   const request = JSON.parse(line);
@@ -107,23 +132,22 @@ input.on('line', (line) => {
         itemId,
         delta:
           `Fixture turn ${turnCount}` +
-          (text === 'approval' ? '\n\n```js\nconst fixtureValue = 42;\n```' : ''),
+          (text === 'approval' ? '\n\n```js\nconst fixtureValue = 42;\n```' : '') +
+          (text === 'Reading position with approval'
+            ? '\n\n' +
+              Array.from(
+                { length: 70 },
+                (_, index) => `Reading position paragraph ${index + 1}`,
+              ).join('\n\n')
+            : ''),
       });
       reply({ turn });
-      if (text === 'approval') {
-        const id = 9000 + turnCount;
-        pendingApproval = { id, threadId };
-        emit({
-          id,
-          method: 'item/commandExecution/requestApproval',
-          params: {
-            threadId,
-            turnId: turn.id,
-            itemId: `native-command-${turnCount}`,
-            command: 'printf fixture',
-            availableDecisions: ['accept', 'decline'],
-          },
-        });
+      if (
+        text === 'approval' ||
+        text === 'activity approval' ||
+        text === 'Reading position with approval'
+      ) {
+        void requestApproval(threadId, turn, text !== 'approval');
       }
       break;
     }
