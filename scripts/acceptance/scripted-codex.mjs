@@ -5,8 +5,32 @@ import { setTimeout } from 'node:timers/promises';
 
 const workspace = __OMUVO_WORKSPACE__;
 const journal = __OMUVO_TEST_JOURNAL__;
+const readingHistory = __OMUVO_READING_HISTORY__;
+const history = readingHistory
+  ? Array.from({ length: 25 }, (_, index) => ({
+      id: `reading-turn-${index}`,
+      status: 'completed',
+      items: [
+        {
+          id: `reading-user-${index}`,
+          type: 'userMessage',
+          content: [{ type: 'text', text: `Reading query ${index}` }],
+        },
+        {
+          id: `reading-agent-${index}`,
+          type: 'agentMessage',
+          text:
+            index === 0
+              ? 'Unique archived answer\n\nMath $x^2$\n\n![](https://fixture.invalid/img)\n\n' +
+                'Reading archive paragraph. '.repeat(139) +
+                '\n\nArchived answer tail'
+              : `Reading reply ${index}`,
+        },
+      ],
+    }))
+  : [];
 const threads = [
-  { id: 'native-existing', cwd: workspace, preview: 'Existing history', turns: [] },
+  { id: 'native-existing', cwd: workspace, preview: 'Existing history', turns: history },
   { id: 'native-other', cwd: workspace, preview: 'Other history', turns: [] },
 ];
 let turnCount = 0;

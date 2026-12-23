@@ -1,6 +1,8 @@
 import {
   isValidElement,
+  lazy,
   memo,
+  Suspense,
   type ReactNode,
   useEffect,
   useEffectEvent,
@@ -9,13 +11,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ChevronRight, ListChecks, type LucideIcon, Sparkles, Terminal } from 'lucide-react';
+import { ChevronRight, ListChecks, type LucideIcon, Quote, Sparkles, Terminal } from 'lucide-react';
 import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import 'highlight.js/styles/github.css';
 import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
-import { CodeBlockActions } from './CodeBlockActions';
+import { CodeBlockActions, MessageCopyAction } from './CodeBlockActions';
+import { ConversationFind } from './ConversationFind';
 import { workbenchLabels as labels } from './workbenchLabels';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
@@ -48,17 +51,34 @@ const components: Components = {
   ),
 };
 
-const RenderMarkdown = memo(function RenderMarkdown({ text }: { text: string }) {
+const MathMarkdown = lazy(() => import('./MathMarkdown'));
+
+const RenderMarkdown = memo(function RenderMarkdown({
+  text,
+  streaming,
+}: {
+  text: string;
+  streaming?: boolean;
+}) {
+  const content = (
+    <Markdown
+      skipHtml
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={streaming ? [] : [rehypeHighlight]}
+      components={components}
+    >
+      {text}
+    </Markdown>
+  );
   return (
     <div className="markdown">
-      <Markdown
-        skipHtml
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
-        components={components}
-      >
-        {text}
-      </Markdown>
+      {!streaming && text.includes('$') ? (
+        <Suspense fallback={content}>
+          <MathMarkdown text={text} components={components} />
+        </Suspense>
+      ) : (
+        content
+      )}
     </div>
   );
 });
@@ -92,31 +112,57 @@ function Truncation({ truncated }: { truncated: boolean }) {
   return truncated ? <small className="timeline-note">输出已截断</small> : null;
 }
 
-function TimelineItem({
+const foldLength = 3500;
+const previewLength = 1200;
+
+const TimelineItem = memo(function TimelineItem({
   agentName,
   item,
   onChangeSelect,
+  onQuote,
+  located,
 }: {
   agentName: string;
   item: TimelineEntry;
   onChangeSelect: (itemId: string) => void;
+  onQuote: (text: string) => void;
+  located: boolean;
 }) {
-  if (item.kind === 'user') {
+  const [expanded, setExpanded] = useState<boolean>();
+  if (item.kind === 'user' || item.kind === 'assistant') {
+    const assistant = item.kind === 'assistant';
+    const mayFold = item.status !== 'streaming' && item.text.length > foldLength;
+    const folded = mayFold && !located && !expanded;
+    const text = folded ? item.text.slice(0, previewLength).toWellFormed() + '…' : item.text;
     return (
-      <article aria-label="你" className="user-message">
-        {item.text}
+      <article
+        aria-label={assistant ? agentName : '你'}
+        className={assistant ? 'assistant-message' : 'user-message'}
+      >
+        {assistant && (
+          <div className="assistant-label">
+            <Sparkles size={15} /> {agentName}
+          </div>
+        )}
+        {assistant ? (
+          <RenderMarkdown text={text} streaming={item.status === 'streaming'} />
+        ) : (
+          <span>{text}</span>
+        )}
         <Truncation truncated={item.truncated} />
-      </article>
-    );
-  }
-  if (item.kind === 'assistant') {
-    return (
-      <article aria-label={agentName} className="assistant-message">
-        <div className="assistant-label">
-          <Sparkles size={15} /> {agentName}
-        </div>
-        <RenderMarkdown text={item.text} />
-        <Truncation truncated={item.truncated} />
+        {item.text && item.status !== 'streaming' && (
+          <div className="message-actions" aria-label={labels.messageActions}>
+            {mayFold && !located && (
+              <button type="button" aria-expanded={!folded} onClick={() => setExpanded(folded)}>
+                {folded ? labels.expandMessage : labels.collapseMessage}
+              </button>
+            )}
+            <MessageCopyAction text={item.text} />
+            <button type="button" onClick={() => onQuote(item.text)}>
+              <Quote size={14} aria-hidden="true" /> {labels.quoteMessage}
+            </button>
+          </div>
+        )}
       </article>
     );
   }
@@ -140,7 +186,7 @@ function TimelineItem({
         ? item.label
         : undefined;
   return (
-    <details className="activity">
+    <details className="activity" open={located || undefined}>
       <summary>
         <ChevronRight size={14} />
         <Icon size={15} />
@@ -160,19 +206,32 @@ function TimelineItem({
         </ol>
       )}
       {item.kind === 'tool' && (
-        <pre>
-          {item.text || '暂无输出'}
-          {item.exitCode !== undefined && '\n退出码 ' + item.exitCode}
-        </pre>
+        <>
+          <p className="tool-kind">{item.toolKind}</p>
+          <pre>
+            {item.text || '暂无输出'}
+            {item.exitCode !== undefined && '\n退出码 ' + item.exitCode}
+          </pre>
+        </>
       )}
       {item.kind === 'attachment' && item.mediaType && <pre>{item.mediaType}</pre>}
       <Truncation truncated={item.truncated} />
     </details>
   );
-}
+});
 
 type ReadingPosition = { follow: boolean; itemId?: string; offset: number; latest?: string };
 export type ReadingPositions = Map<string, ReadingPosition>;
+
+type HistoryStatus = {
+  earlier: Earlier;
+  mayLoad: boolean;
+  loading?: boolean;
+  failed?: boolean;
+  shifted?: boolean;
+  atLimit: boolean;
+  loadEarlier: () => Promise<void>;
+};
 
 function timelineElements(node: HTMLDivElement) {
   return Array.from(node.querySelectorAll<HTMLElement>('[data-timeline-item]'));
@@ -193,10 +252,12 @@ export function Conversation({
   onReadLatest,
   agentName,
   items,
-  earlier,
+  liveItems,
+  history,
   running,
   requestCount,
   onChangeSelect,
+  onQuote,
   children,
 }: {
   sessionId: string;
@@ -204,20 +265,25 @@ export function Conversation({
   onReadLatest: () => void;
   agentName: string;
   items: TimelineEntry[];
-  earlier: Earlier;
+  liveItems: TimelineEntry[];
+  history: HistoryStatus;
   running: boolean;
   requestCount: number;
   onChangeSelect: (itemId: string) => void;
+  onQuote: (text: string) => void;
   children?: ReactNode;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
   const [readingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
+  const [resultId, setResultId] = useState<string>();
+  const locateItem = useRef<string | null>(null);
   const marker = useMemo(
     () =>
       JSON.stringify([
         requestCount,
-        items.map((item) => [
+        liveItems.map((item) => [
           item.itemId,
           item.kind,
           item.status,
@@ -229,7 +295,7 @@ export function Conversation({
             : undefined,
         ]),
       ]),
-    [items, requestCount],
+    [liveItems, requestCount],
   );
   const newOutput = Boolean(
     readingStatus && !readingStatus.follow && readingStatus.latest !== marker,
@@ -258,9 +324,22 @@ export function Conversation({
     }
   }
 
+  function restoreLocatedItem(itemId: string) {
+    const node = viewport.current;
+    if (!node || !whenVisible(node)) return false;
+    const item = timelineElements(node).find(({ dataset }) => dataset.timelineItem === itemId);
+    locateItem.current = null;
+    if (!item) return false;
+    node.scrollTop += item.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    restoredScrollTop.current = node.scrollTop;
+    remember(node, false);
+    return true;
+  }
+
   const restore = useEffectEvent(() => {
     const node = viewport.current;
     if (!node || !whenVisible(node)) return;
+    if (locateItem.current !== null && restoreLocatedItem(locateItem.current)) return;
     const position = readingPositions.get(sessionId);
     const before = node.scrollTop;
     if (!position || position.follow) {
@@ -283,13 +362,24 @@ export function Conversation({
 
   useLayoutEffect(() => {
     restore();
-  }, [earlier, items, onReadLatest, readingPositions, requestCount, running, sessionId]);
+  }, [
+    history.earlier,
+    history.loading,
+    items,
+    onReadLatest,
+    readingPositions,
+    requestCount,
+    resultId,
+    running,
+    sessionId,
+  ]);
 
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
     const resize = new ResizeObserver(restore);
     resize.observe(node);
+    if (timeline.current) resize.observe(timeline.current);
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('focus', restore);
     return () => {
@@ -299,8 +389,21 @@ export function Conversation({
     };
   }, []);
 
+  function locate(itemId?: string) {
+    locateItem.current = itemId ?? null;
+    if (itemId && itemId === resultId) restoreLocatedItem(itemId);
+    else setResultId(itemId);
+  }
+
+  function loadEarlier() {
+    const node = viewport.current;
+    if (node) remember(node, false);
+    void history.loadEarlier();
+  }
+
   return (
     <div className="conversation-shell">
+      <ConversationFind items={items} resultId={resultId} onSelect={locate} />
       <div
         ref={viewport}
         className="conversation"
@@ -315,11 +418,43 @@ export function Conversation({
           if (follow) onReadLatest();
         }}
       >
-        <div className="timeline">
-          {earlier !== 'none' && <p className="timeline-note">当前视图可能省略较早的记录。</p>}
+        <div ref={timeline} className="timeline">
+          {history.earlier !== 'none' && (
+            <div className="earlier-history">
+              {history.mayLoad && (
+                <button
+                  type="button"
+                  className="workbench-button"
+                  onClick={loadEarlier}
+                  disabled={history.loading}
+                >
+                  {history.loading ? labels.loadingEarlier : labels.loadEarlier}
+                </button>
+              )}
+              <p className="timeline-note" role={history.failed ? 'alert' : undefined}>
+                {history.failed
+                  ? labels.earlierError
+                  : history.shifted
+                    ? labels.earlierShifted
+                    : history.atLimit
+                      ? labels.earlierLimit
+                      : labels.earlierCoverage}
+              </p>
+            </div>
+          )}
           {items.map((item) => (
-            <div key={item.itemId} data-timeline-item={item.itemId}>
-              <TimelineItem agentName={agentName} item={item} onChangeSelect={onChangeSelect} />
+            <div
+              key={item.itemId}
+              data-timeline-item={item.itemId}
+              data-located={item.itemId === resultId || undefined}
+            >
+              <TimelineItem
+                agentName={agentName}
+                item={item}
+                onChangeSelect={onChangeSelect}
+                onQuote={onQuote}
+                located={item.itemId === resultId}
+              />
             </div>
           ))}
           {children}

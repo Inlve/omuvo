@@ -1,5 +1,29 @@
 [
   {
+    "name": "history-request-must-not-carry-operation-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"page\",\"operationId\":\"write\",\"method\":\"Session.history\",\"params\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "history-request-requires-anchor",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"page\",\"method\":\"Session.history\",\"params\":{\"sessionId\":\"s\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "history-response-must-exclude-anchor",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"page\",\"result\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\",\"timeline\":{\"items\":[{\"kind\":\"assistant\",\"itemId\":\"anchor\",\"turnId\":\"t\",\"status\":\"completed\",\"truncated\":false,\"text\":\"reply\"}],\"earlier\":\"none\"}}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "history-response-must-exclude-duplicate-items",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"page\",\"result\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\",\"timeline\":{\"items\":[{\"kind\":\"assistant\",\"itemId\":\"previous\",\"turnId\":\"t\",\"status\":\"completed\",\"truncated\":false,\"text\":\"reply\"},{\"kind\":\"assistant\",\"itemId\":\"previous\",\"turnId\":\"t\",\"status\":\"completed\",\"truncated\":false,\"text\":\"reply\"}],\"earlier\":\"none\"}}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "activity-hello-null",
     "valid": false,
     "wire": "{\"kind\":\"response\",\"requestId\":\"activity\",\"result\":{\"version\":\"1\",\"limits\":{\"maxControlMessageBytes\":65536},\"capabilities\":[\"Session.list\",\"Session.subscribe\"],\"activity\":null}}",

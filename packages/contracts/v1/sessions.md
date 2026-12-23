@@ -23,6 +23,7 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 | `Session.create`      | `{profileId?, workspaceId?}` → 操作回执，资源身份 `{sessionId}`                                          | 缺省 Profile 与工作区使用 Runtime 已配置的默认值。只有具备同一配置语义的候选可作为默认。受理时预留运行层会话 ID，原生新建确认并持久化映射后才在列表中显示                               |
 | `Session.subscribe`   | `{sessionId, cursor?}` → `{subscriptionId, epoch, seq, cursor, view}`                                    | `view` 为 `{kind: "snapshot", snapshot: SessionSnapshot, resetReason?}` 或 `{kind: "resume"}`。先鉴权，再以原子边界连接当前投影与后续事件。重复订阅有独立观察资源，受连接与主体预算约束 |
 | `Session.unsubscribe` | `{subscriptionId}` → `{subscriptionId, closed: true}`                                                    | 退订绑定当前授权主体和连接。已释放和无法访问的订阅都不再可达，以相同结果确认且不影响其他订阅                                                                                            |
+| `Session.history`     | `{sessionId, beforeItemId}` → `{sessionId, beforeItemId, timeline: Timeline}`                            | 可选的只读方法。返回紧邻锚点之前的可读历史页。                                                                                                                                          |
 | `Turn.start`          | `{sessionId, expectedRevision, text}` → 操作回执，资源身份 `{sessionId, turnId}`                         | `text` 非空白并受 UTF-8 字节预算约束。原子核对会话写入版本及活动轮次并预留唯一启动槽，再检查原生续接和工作区，最后提交原生启动                                                          |
 | `Turn.stop`           | `{sessionId, turnId}` → 操作回执，资源身份 `{sessionId, turnId}`                                         | 只针对指定活动轮次。请求受理与执行已停止分别报告                                                                                                                                        |
 | `Interaction.respond` | `{sessionId, turnId, interactionId, response}` → 操作回执，资源身份 `{sessionId, turnId, interactionId}` | `response` 为 `{kind: "approval", decision}` 或 `{kind: "input", answers}`。仅首个有效决定消耗当前交互，派发结果未知时不自动重发                                                        |
@@ -98,7 +99,7 @@ Runtime 在同一连接上于握手之后按序推送活动更新。每个事件
 
 交互发布前，适配器把原生操作和当前授权允许的决定绑定到内部记录。公布的 `title` 和 `reason` 可供界面解释该意图，和原生结果、上下文凭证及批准条件分开保存。
 
-时间线项目共有 `{itemId, turnId, kind, status, truncated}`。状态 `status` 为 `"streaming"`、`"completed"`、`"failed"`、`"cancelled"` 或在无法确认原生状态时为 `"unknown"`。`truncated` 表示此项目有内容因字节上限而省略。窗口按有界预算取最近可见条目，省略更早项目时通过 `earlier` 如实标示。独立历史详情分页需扩展方法，当前七个方法仅支持列表分页和可重建的有界会话窗口。
+时间线项目共有 `{itemId, turnId, kind, status, truncated}`。状态 `status` 为 `"streaming"`、`"completed"`、`"failed"`、`"cancelled"` 或在无法确认原生状态时为 `"unknown"`。`truncated` 表示此项目有内容因字节上限而省略。窗口按有界预算取最近可见条目，省略更早项目时通过 `earlier` 如实标示。旧客户端继续使用有界订阅窗口。
 
 | `kind`                                     | 附加字段                                                                                                       |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -110,6 +111,16 @@ Runtime 在同一连接上于握手之后按序推送活动更新。每个事件
 | `unknown`                                  | `{label?}`，由适配器生成，安全展示占位                                                                         |
 
 时间线窗口和实时流共用稳定项目 ID。对同一原生项目，历史和实时映射应一致。窗口、项目正文及输出增量均有 UTF-8 字节预算，只在 Unicode 标量边界截断。构建快照时先为会话、轮次和待处理交互保留预算，再填入时间线。如果最低必要状态仍超预算，返回 `resource_exhausted` 并释放订阅，不把待审批交互静默删掉。Markdown、命令、工具输出、差异和文件引用均是不可信展示数据。
+
+### 较早历史
+
+`Session.history` 需要先协商，并沿用 `Session.subscribe` 的会话可见性检查。使用当前授权的 Profile 和会话绑定。读取不会建立订阅、操作回执或写租约，也不会改变实时投影。请求省略 `operationId`。
+
+把已加载的最早项目 ID 传入 `beforeItemId`。返回值回显会话 ID 和锚点，按时间顺序返回紧邻锚点之前的项目，排除锚点本身。单页的项目 ID 唯一，最多 32 项，项目数组以紧凑 UTF-8 JSON 编码后最多 28 KiB。授权历史中无法找到该锚点时，返回原因为 `stale_revision` 的 `conflict`。调用方可刷新实时快照后选择新的锚点。
+
+`none` 表示已确认到达起点，`omitted` 表示已知还有更早的项目，`unknown` 表示无法确认此页之前的覆盖情况。空页表示当前历史源无法继续交付锚点之前的项目，可能仍有明确省略或覆盖不确定的前文。原生留存和投影上限可能缩短覆盖范围或截断内容。历史源变化时，旧页可能随之变化。客户端将搜索限定在已加载项目，并独立于实时序号与游标管理历史页。
+
+### 实时时间线事件
 
 `Session.changed` 使用 `{kind: "event", event: "Session.changed", subscriptionId, epoch, seq, cursor, data: {sessionId, changes}}`。每个事件表示一次原子提交，`changes` 为由下列已知变体构成的非空数组。提交后游标对应整个数组，数组内变更按顺序应用或整体拒绝。
 

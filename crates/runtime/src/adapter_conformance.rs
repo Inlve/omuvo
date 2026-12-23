@@ -16,6 +16,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use crate::state::item_id;
 use crate::{Access, AgentExecutables, Connection, Id, Runtime, new_id};
 
 const ISOLATED_DIRECTORY: &str = "OMUVO_TEST_CONFORMANCE_DIRECTORY";
@@ -57,7 +58,7 @@ impl Peer {
             "Protocol.hello",
             json!({
                 "supportedVersions": ["1"],
-                "requestedCapabilities": ["Agent.profiles", "Session.list", "Session.create", "Session.subscribe", "Turn.start", "Turn.stop", "Operation.get"]
+                "requestedCapabilities": ["Agent.profiles", "Session.list", "Session.create", "Session.subscribe", "Session.history", "Turn.start", "Turn.stop", "Operation.get"]
             }),
             None,
         )
@@ -311,6 +312,42 @@ impl AgentFixture<'_> {
             "{} original history",
             self.profile
         );
+        let anchor = {
+            let state = runtime.state();
+            let timeline = &state.sessions[&session].snapshot.timeline;
+            timeline
+                .items
+                .iter()
+                .find(|item| matches!(item, TimelineItem::User { turn_id, .. } if *turn_id == third_turn))
+                .map(item_id)
+                .cloned()
+                .expect("current turn has a stable user item")
+        };
+        let ResponseResult::History(page) = second
+            .call(
+                "Session.history",
+                json!({ "sessionId": session, "beforeItemId": anchor }),
+                None,
+            )
+            .await
+        else {
+            panic!("expected history page");
+        };
+        assert_eq!(page.before_item_id, anchor);
+        assert_eq!(
+            page.timeline
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    TimelineItem::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["conformance wait", "conformance second"],
+            "{} older page with live anchor",
+            self.profile
+        );
+        assert_eq!(self.pids(), after, "{} history process reuse", self.profile);
     }
 }
 

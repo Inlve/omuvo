@@ -1,5 +1,20 @@
 [
   {
+    "name": "history-read-only-request",
+    "valid": true,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"page\",\"method\":\"Session.history\",\"params\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\"}}"
+  },
+  {
+    "name": "history-page-with-stable-id",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"page\",\"result\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\",\"timeline\":{\"items\":[{\"kind\":\"assistant\",\"itemId\":\"prior\",\"turnId\":\"t\",\"status\":\"completed\",\"truncated\":false,\"text\":\"较早的回复\"}],\"earlier\":\"omitted\"}}}"
+  },
+  {
+    "name": "history-unavailable-prefix",
+    "valid": true,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"page\",\"result\":{\"sessionId\":\"s\",\"beforeItemId\":\"prior\",\"timeline\":{\"items\":[],\"earlier\":\"omitted\"}}}"
+  },
+  {
     "name": "activity-hello-marker",
     "valid": true,
     "wire": "{\"kind\":\"request\",\"requestId\":\"activity\",\"method\":\"Protocol.hello\",\"params\":{\"supportedVersions\":[\"1\"],\"requestedCapabilities\":[\"Session.list\",\"Session.subscribe\",\"Session.activity\"]}}"

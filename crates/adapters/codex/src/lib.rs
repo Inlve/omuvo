@@ -95,11 +95,25 @@ impl CodexAdapter {
     }
 
     pub async fn read(&self, thread_id: &str) -> Result<NativeHistory, NativeError> {
+        self.read_history(thread_id, false).await
+    }
+
+    pub async fn read_for_paging(&self, thread_id: &str) -> Result<NativeHistory, NativeError> {
+        self.read_history(thread_id, true).await
+    }
+
+    async fn read_history(
+        &self,
+        thread_id: &str,
+        paging: bool,
+    ) -> Result<NativeHistory, NativeError> {
         let result = match self.read_thread(thread_id, true).await {
-            Err(Error::NativeRejected { .. }) => self.read_thread(thread_id, false).await?,
+            Err(Error::NativeRejected { .. }) if !paging => {
+                self.read_thread(thread_id, false).await?
+            }
             result => result?,
         };
-        events::history(&result["thread"], thread_id).ok_or(NativeError::Missing)
+        events::history(&result["thread"], thread_id, paging).ok_or(NativeError::Missing)
     }
 
     async fn read_thread(&self, thread_id: &str, include_turns: bool) -> Result<Value, Error> {

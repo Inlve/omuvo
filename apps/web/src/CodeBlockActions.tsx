@@ -80,3 +80,20 @@ export function CodeBlockActions({ getText }: { getText: () => string }) {
   const actions = useContext(ActionContext);
   return actions && <AvailableActions actions={actions} getText={getText} />;
 }
+
+const noClipboard = () => false;
+const noSubscription = () => () => {};
+
+export function MessageCopyAction({ text }: { text: string }) {
+  const actions = useContext(ActionContext);
+  const available = useSyncExternalStore(
+    actions?.subscribe ?? noSubscription,
+    actions
+      ? () => actions.getSnapshot().some(({ id }) => id === 'clipboard.writeText')
+      : noClipboard,
+  );
+  return (
+    actions &&
+    available && <ActionButton actions={actions} id="clipboard.writeText" getText={() => text} />
+  );
+}

@@ -8,6 +8,7 @@ import type {
   Request,
   ResponseResult,
   SessionActivity,
+  SessionHistoryResult,
   SessionSnapshot,
   TimelineItem,
 } from '@omuvo/protocol/v1';
@@ -85,6 +86,7 @@ async function handshake(
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profiles'));
   assert.ok(hello.params.requestedCapabilities.includes('Agent.profileStatus'));
   assert.ok(hello.params.requestedCapabilities.includes('Session.activity'));
+  assert.ok(hello.params.requestedCapabilities.includes('Session.history'));
   socket.result(hello, {
     version: '1',
     capabilities,
@@ -94,6 +96,46 @@ async function handshake(
     activity,
   });
 }
+
+test('history is a stateless read and verifies the response session and anchor', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Session.history']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  const page = client.history('s', 'current');
+  const request = await waitFor(() => socket.writes.shift());
+  assert.equal(request.method, 'Session.history');
+  assert.deepEqual(request.params, { sessionId: 's', beforeItemId: 'current' });
+  assert.equal('operationId' in request, false);
+  const result: SessionHistoryResult = {
+    sessionId: 's',
+    beforeItemId: 'current',
+    timeline: { items: [], earlier: 'none' },
+  };
+  socket.result(request, result);
+  assert.deepEqual(await page, result);
+
+  for (const wrong of [{ sessionId: 'other' }, { beforeItemId: 'other' }]) {
+    const read = client.history('s', 'current');
+    const pending = await waitFor(() => socket.writes.shift());
+    socket.result(pending, { ...result, ...wrong });
+    await assert.rejects(read, { code: 'invalid_response' });
+  }
+});
+
+test('history does not send a request to a legacy runtime', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Session.subscribe']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  await assert.rejects(client.history('s', 'current'), { code: 'unsupported_method' });
+  assert.equal(socket.writes.length, 0);
+});
 
 test('activity changes update the initial snapshot and reconnect replaces it', async (context) => {
   const { client, sockets } = makeClient();

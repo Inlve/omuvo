@@ -2,6 +2,8 @@
 
 export const MAX_CONTROL_MESSAGE_BYTES = 65536;
 export const MAX_CONTROL_DEPTH = 32;
+export const MAX_HISTORY_PAGE_ITEMS = 32;
+export const MAX_HISTORY_PAGE_BYTES = 28672;
 export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
 export const SESSION_ACTIVITY_CAPABILITY = 'Session.activity';
 
@@ -28,7 +30,7 @@ export type Answer = {
 
 export type ApprovalDecision = "acceptOnce" | "decline" | "cancel";
 
-export type Capability = "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.unsubscribe" | "Turn.start" | "Turn.stop" | "Interaction.respond";
+export type Capability = "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.stop" | "Interaction.respond";
 
 export type Change = {
   kind: "session_updated";
@@ -240,6 +242,11 @@ export type Request = {
   requestId: Id;
 } | {
   kind: RequestKind;
+  method: "Session.history";
+  params: SessionHistoryParams;
+  requestId: Id;
+} | {
+  kind: RequestKind;
   method: "Session.unsubscribe";
   params: SessionUnsubscribeParams;
   requestId: Id;
@@ -271,7 +278,7 @@ export type Response = SuccessResponse | ErrorResponse;
 
 export type ResponseKind = "response";
 
-export type ResponseResult = HelloResult | SessionListResult | SessionSubscribeResult | SessionUnsubscribeResult | OperationReceipt;
+export type ResponseResult = HelloResult | SessionListResult | SessionSubscribeResult | SessionHistoryResult | SessionUnsubscribeResult | OperationReceipt;
 
 export type SafeInteger = number;
 
@@ -287,6 +294,17 @@ export type SessionActivity = {
 export type SessionCreateParams = {
   profileId?: Id;
   workspaceId?: Id;
+};
+
+export type SessionHistoryParams = {
+  beforeItemId: Id;
+  sessionId: Id;
+};
+
+export type SessionHistoryResult = {
+  beforeItemId: Id;
+  sessionId: Id;
+  timeline: Timeline;
 };
 
 export type SessionListParams = {

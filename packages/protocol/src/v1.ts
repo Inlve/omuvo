@@ -1,18 +1,26 @@
 import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
 import schema from '../schema/v1.json' with { type: 'json' };
-import { MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES } from './v1.generated.ts';
+import {
+  MAX_CONTROL_DEPTH,
+  MAX_CONTROL_MESSAGE_BYTES,
+  MAX_HISTORY_PAGE_BYTES,
+  MAX_HISTORY_PAGE_ITEMS,
+} from './v1.generated.ts';
 import type { Capability, Message, ProfileStatus, SessionActivity } from './v1.generated.ts';
 
 export {
   AGENT_PROFILE_STATUS_CAPABILITY,
   MAX_CONTROL_DEPTH,
   MAX_CONTROL_MESSAGE_BYTES,
+  MAX_HISTORY_PAGE_BYTES,
+  MAX_HISTORY_PAGE_ITEMS,
   SESSION_ACTIVITY_CAPABILITY,
 } from './v1.generated.ts';
 export type * from './v1.generated.ts';
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const encoder = new TextEncoder();
 const validator = new Validator(schema as Schema, '2020-12', true);
 const largestSequence = '18446744073709551615';
 
@@ -269,6 +277,16 @@ function validMessage(message: Message): boolean {
     if ('sessions' in message.result) {
       const { profileStatus } = message.result;
       return profileStatus === undefined || validProfileStatus(profileStatus);
+    }
+    if ('timeline' in message.result) {
+      const { beforeItemId, timeline } = message.result;
+      const ids = timeline.items.map(({ itemId }) => itemId);
+      return (
+        ids.length <= MAX_HISTORY_PAGE_ITEMS &&
+        !ids.includes(beforeItemId) &&
+        distinct(ids) &&
+        encoder.encode(JSON.stringify(timeline.items)).byteLength <= MAX_HISTORY_PAGE_BYTES
+      );
     }
   }
   return true;

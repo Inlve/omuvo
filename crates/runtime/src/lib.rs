@@ -1,4 +1,5 @@
 mod agents;
+mod history;
 mod native;
 mod state;
 mod store;
@@ -21,7 +22,7 @@ use omuvo_protocol::{
     ResponseResult, SESSION_ACTIVITY_CAPABILITY, SessionUnsubscribeResult, Version, WireError,
     negotiate_v1,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use agents::{Agent, Backend, LEGACY_PROFILE, Restart};
 use state::{Result, State, success, within_message_budget};
@@ -29,11 +30,13 @@ use store::Store;
 
 const READ_METHODS: &[Method] = &[
     Method::SessionList,
+    Method::SessionHistory,
     Method::SessionSubscribe,
     Method::SessionUnsubscribe,
 ];
 const CONTROL_METHODS: &[Method] = &[
     Method::SessionList,
+    Method::SessionHistory,
     Method::SessionSubscribe,
     Method::SessionUnsubscribe,
     Method::OperationGet,
@@ -47,7 +50,7 @@ type ConnectionID = Id;
 fn profile_supports_method(profile: &Profile, method: Method) -> bool {
     match method {
         Method::SessionList => profile.supports(Action::ListHistory),
-        Method::SessionSubscribe => profile.supports(Action::ReadHistory),
+        Method::SessionSubscribe | Method::SessionHistory => profile.supports(Action::ReadHistory),
         Method::SessionCreate => profile.supports(Action::CreateSession),
         Method::TurnStart => profile.supports(Action::StartTurn),
         Method::TurnStop => profile.supports(Action::StopTurn),
@@ -90,6 +93,7 @@ struct Core {
     state: Mutex<State>,
     agents: Vec<Agent>,
     workspace: Workspace,
+    history_reads: Semaphore,
 }
 
 pub struct Connection {
@@ -215,6 +219,7 @@ impl Runtime {
             state: Mutex::new(state),
             agents,
             workspace,
+            history_reads: Semaphore::new(2),
         }));
         for (profile, mut stream, restart) in event_streams {
             let core = Arc::downgrade(&runtime.0);
@@ -550,6 +555,10 @@ impl Runtime {
                 }
                 Ok(Some(ResponseResult::SessionList(result)))
             }
+            Request::SessionHistory { params, .. } => self
+                .history_page(params)
+                .await
+                .map(|page| Some(ResponseResult::History(page))),
             Request::SessionSubscribe {
                 request_id, params, ..
             } => {
@@ -664,6 +673,7 @@ fn capability(method: Method) -> Capability {
     match method {
         Method::OperationGet => Capability::OperationGet,
         Method::SessionList => Capability::SessionList,
+        Method::SessionHistory => Capability::SessionHistory,
         Method::SessionCreate => Capability::SessionCreate,
         Method::SessionSubscribe => Capability::SessionSubscribe,
         Method::SessionUnsubscribe => Capability::SessionUnsubscribe,

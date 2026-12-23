@@ -16,6 +16,7 @@ import {
   type ResponseResult,
   type SessionActivity,
   type SessionCreateParams,
+  type SessionHistoryResult,
   type SessionListParams,
   type SessionListResult,
   type SessionSnapshot,
@@ -35,6 +36,7 @@ export type {
   ProfileStatus,
   Question,
   SessionActivity,
+  SessionHistoryResult,
   SessionSnapshot,
   SessionSummary,
   TimelineItem,
@@ -46,6 +48,7 @@ const capabilities: Capability[] = [
   'Session.list',
   'Session.create',
   'Session.subscribe',
+  'Session.history',
   'Session.unsubscribe',
   'Turn.start',
   'Turn.stop',
@@ -284,6 +287,21 @@ export class RuntimeClient {
 
   create(params: SessionCreateParams = {}): Promise<OperationReceipt> {
     return this.write({ method: 'Session.create', params, operationId: crypto.randomUUID() });
+  }
+
+  async history(sessionId: string, beforeItemId: string): Promise<SessionHistoryResult> {
+    const result = await this.call({
+      method: 'Session.history',
+      params: { sessionId, beforeItemId },
+    });
+    if (
+      !('timeline' in result) ||
+      result.sessionId !== sessionId ||
+      result.beforeItemId !== beforeItemId
+    ) {
+      throw invalidResponse();
+    }
+    return result;
   }
 
   startTurn(params: TurnStartParams): Promise<OperationReceipt> {

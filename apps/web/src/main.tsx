@@ -21,6 +21,7 @@ import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
 import { CodeActionProvider } from './CodeBlockActions';
 import { Conversation, type ReadingPositions } from './Conversation';
+import { quoteMessage } from './conversationReading';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
 import { RequestCard } from './RequestCard';
@@ -30,6 +31,7 @@ import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
 import { useOrganization } from './organization';
 import { hasAgentCapability, hasRuntimeCapability, sessionActions } from './sessionActions';
+import { useConversationHistory } from './useConversationHistory';
 import {
   useRuntime,
   useSession,
@@ -73,6 +75,8 @@ function Welcome({
 function sessionIdFromUrl() {
   return new URL(location.href).searchParams.get('session');
 }
+
+const noItems: TimelineItem[] = [];
 
 type Confirmed = (receipt: OperationReceipt) => void;
 
@@ -134,8 +138,16 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const key = currentId ?? organization.draftKey;
   const value = drafts.get(key) ?? '';
   const notice = notices.get(key);
-  const items = snapshot?.timeline.items ?? [];
-  const changes = items.filter(
+  const items = snapshot?.timeline.items ?? noItems;
+  const historyView = useConversationHistory(
+    client,
+    currentId,
+    items,
+    snapshot?.timeline.earlier ?? 'unknown',
+    view?.status === 'ready' &&
+      hasAgentCapability(connection, snapshot?.session, 'Session.history'),
+  );
+  const changes = historyView.items.filter(
     (item): item is Extract<TimelineItem, { kind: 'diff' }> => item.kind === 'diff',
   );
   const activeChange = selectedChange?.sessionId === currentId ? selectedChange.itemId : '';
@@ -273,6 +285,21 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
     }
   }
+
+  const quoteIntoDraft = useCallback(
+    (message: string) => {
+      setDrafts((previous) =>
+        new Map(previous).set(key, quoteMessage(previous.get(key) ?? '', message)),
+      );
+      setFocusVersion((number) => number + 1);
+    },
+    [key],
+  );
+
+  const showChange = useCallback(
+    (itemId: string) => selectChange({ sessionId: currentId, itemId }),
+    [currentId],
+  );
 
   function selectAgent(id: string) {
     const profile = availableProfiles.find(({ profileId }) => profileId === id);
@@ -595,11 +622,13 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 readingPositions={readingPositions}
                 onReadLatest={markLatestRead}
                 agentName={agentName}
-                items={items}
-                earlier={snapshot.timeline.earlier}
+                items={historyView.items}
+                liveItems={items}
+                history={historyView.status}
                 running={running && requests.length === 0}
                 requestCount={requests.length}
-                onChangeSelect={(itemId) => selectChange({ sessionId: currentId, itemId })}
+                onChangeSelect={showChange}
+                onQuote={quoteIntoDraft}
               >
                 {requests.map((prompt) => (
                   <RequestCard
