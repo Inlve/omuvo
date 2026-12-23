@@ -5,12 +5,12 @@ use std::{
 
 use omuvo_agent_core::{
     Action, InteractionHandle, InteractionResponse as NativeResponse, NativeItem, StartOutcome,
-    TimelineUpdate, TurnIdentity,
+    TimelineUpdate, TurnIdentity, TurnInput,
 };
 use omuvo_protocol::{
     ApprovalDecision, Change, ClosureOutcome, ErrorCode, ErrorReason, Id, Interaction,
-    InteractionResponse, OperationDetails, OperationReceipt, OperationStatus, Question, Request,
-    Turn, TurnStatus, WireError,
+    InteractionResponse, MAX_PROMPT_BYTES, OperationDetails, OperationReceipt, OperationStatus,
+    Question, Request, Turn, TurnStatus, WireError,
 };
 
 use crate::{
@@ -20,19 +20,20 @@ use crate::{
         failure_code, finish_release, interaction_id, is_terminal, project_item,
         project_timeline_update,
     },
-    new_id, public_error, reason,
+    new_id,
+    prompt::validate_png,
+    public_error, reason,
     state::{ActiveTurn, Operation, Result, Session, State},
     storage_error,
     store::intent,
 };
 
-const MAX_PROMPT_BYTES: usize = 8192;
 const MAX_FRESH_SESSIONS: usize = 16;
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
 enum Dispatch {
     Create(Id, Binding),
-    Start(String),
+    Start(TurnInput),
     Stop,
     Interaction(Binding, InteractionHandle, NativeResponse),
 }
@@ -47,6 +48,7 @@ impl Runtime {
         let operation_id = match &request {
             Request::SessionCreate { operation_id, .. }
             | Request::TurnStart { operation_id, .. }
+            | Request::TurnStartImage { operation_id, .. }
             | Request::TurnStop { operation_id, .. }
             | Request::InteractionRespond { operation_id, .. } => operation_id.clone(),
             _ => return Err(public_error(ErrorCode::UnsupportedMethod)),
@@ -64,8 +66,15 @@ impl Runtime {
                 return Ok(receipt);
             }
         }
-        if let Request::TurnStart { params, .. } = &request {
-            self.load_authoritative(&params.session_id).await?;
+        match &request {
+            Request::TurnStart { params, .. } => {
+                self.load_authoritative(&params.session_id).await?;
+            }
+            Request::TurnStartImage { params, .. } => {
+                validate_png(&params.png_base64)?;
+                self.load_authoritative(&params.session_id).await?;
+            }
+            _ => {}
         }
 
         let mut state = self.state();
@@ -102,57 +111,24 @@ impl Runtime {
                     Dispatch::Create(agent.profile.id.clone(), agent.binding()?),
                 )
             }
-            Request::TurnStart { params, .. } => {
-                if params.text.as_str().len() > MAX_PROMPT_BYTES {
-                    return Err(public_error(ErrorCode::ResourceExhausted));
-                }
-                let session = state
-                    .sessions
-                    .get(&params.session_id)
-                    .filter(|session| !session.history_out_of_scope)
-                    .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
-                let profile_id = Some(&session.snapshot.session.profile_id);
-                self.require_action(profile_id, Action::StartTurn)?;
-                if !session.loaded || session.native_history_stale {
-                    self.require_action(profile_id, Action::ResumeSession)?;
-                }
-                if session.lease_releasing {
-                    state
-                        .sessions
-                        .get_mut(&params.session_id)
-                        .expect("selected session exists")
-                        .retry_release_check();
-                    return Err(reason(ErrorReason::SessionBusy));
-                }
-                if session.active.is_some()
-                    || session.preparing
-                    || session
-                        .snapshot
-                        .turn
-                        .as_ref()
-                        .is_some_and(|turn| !is_terminal(turn.status))
-                {
-                    return Err(reason(ErrorReason::SessionBusy));
-                }
-                if params.expected_revision != session.snapshot.revision {
-                    return Err(reason(ErrorReason::StaleRevision));
-                }
-                if session.history_retracted {
-                    return Err(reason(ErrorReason::SessionBusy));
-                }
-                if session.workspace_changed {
-                    return Err(reason(ErrorReason::WorkspaceChanged));
-                }
-                let workspace = session
-                    .workspace
-                    .as_ref()
-                    .ok_or_else(|| reason(ErrorReason::WorkspaceMissing))?;
-                workspace.verify()?;
-                (
-                    details(params.session_id, Some(new_id()), None),
-                    Dispatch::Start(params.text.as_str().into()),
-                )
-            }
+            Request::TurnStart { params, .. } => self.validate_start(
+                &mut state,
+                params.session_id,
+                &params.expected_revision,
+                TurnInput {
+                    text: params.text.as_str().into(),
+                    png_base64: None,
+                },
+            )?,
+            Request::TurnStartImage { params, .. } => self.validate_start(
+                &mut state,
+                params.session_id,
+                &params.expected_revision,
+                TurnInput {
+                    text: params.text.as_str().into(),
+                    png_base64: Some(params.png_base64),
+                },
+            )?,
             Request::TurnStop { params, .. } => {
                 let session = state
                     .sessions
@@ -237,7 +213,7 @@ impl Runtime {
                         .await;
                 });
             }
-            Dispatch::Start(text) => {
+            Dispatch::Start(input) => {
                 let turn_id = details.turn_id.expect("start reserved a turn ID");
                 if state
                     .store
@@ -274,7 +250,7 @@ impl Runtime {
                 state.commit(&details.session_id, vec![changed], None);
                 tokio::spawn(async move {
                     runtime
-                        .start_native(details.session_id, turn_id, text)
+                        .start_native(details.session_id, turn_id, input)
                         .await;
                 });
             }
@@ -323,6 +299,60 @@ impl Runtime {
             }
         }
         Ok(receipt)
+    }
+
+    fn validate_start(
+        &self,
+        state: &mut State,
+        session_id: Id,
+        revision: &Id,
+        input: TurnInput,
+    ) -> Result<(OperationDetails, Dispatch)> {
+        if input.text.len() > MAX_PROMPT_BYTES {
+            return Err(public_error(ErrorCode::ResourceExhausted));
+        }
+        let session = state
+            .sessions
+            .get_mut(&session_id)
+            .filter(|session| !session.history_out_of_scope)
+            .ok_or_else(|| reason(ErrorReason::SessionMissing))?;
+        let profile_id = Some(&session.snapshot.session.profile_id);
+        self.require_action(profile_id, input.action())?;
+        if !session.loaded || session.native_history_stale {
+            self.require_action(profile_id, Action::ResumeSession)?;
+        }
+        if session.lease_releasing {
+            session.retry_release_check();
+            return Err(reason(ErrorReason::SessionBusy));
+        }
+        if session.active.is_some()
+            || session.preparing
+            || session
+                .snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| !is_terminal(turn.status))
+        {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
+        if revision != &session.snapshot.revision {
+            return Err(reason(ErrorReason::StaleRevision));
+        }
+        if session.history_retracted {
+            return Err(reason(ErrorReason::SessionBusy));
+        }
+        if session.workspace_changed {
+            return Err(reason(ErrorReason::WorkspaceChanged));
+        }
+        let workspace = session
+            .workspace
+            .as_ref()
+            .ok_or_else(|| reason(ErrorReason::WorkspaceMissing))?;
+        workspace.verify()?;
+        Ok((
+            details(session_id, Some(new_id()), None),
+            Dispatch::Start(input),
+        ))
     }
 
     async fn create_native(
@@ -411,7 +441,7 @@ impl Runtime {
         }
     }
 
-    async fn start_native(&self, session_id: Id, turn_id: Id, text: String) {
+    async fn start_native(&self, session_id: Id, turn_id: Id, input: TurnInput) {
         let (native, workspace, loaded, stale, generation, binding) = {
             let mut state = self.state();
             let Some(session) = state.sessions.get_mut(&session_id).filter(|session| {
@@ -427,7 +457,7 @@ impl Runtime {
             };
             let profile = &session.snapshot.session.profile_id;
             let binding = match self
-                .require_action(Some(profile), Action::StartTurn)
+                .require_action(Some(profile), input.action())
                 .and_then(|agent| agent.binding())
             {
                 Ok(binding) => binding,
@@ -494,7 +524,7 @@ impl Runtime {
 
         let result = binding
             .backend
-            .start_turn(&native, &turn_id, &text, &workspace.path)
+            .start_turn(&native, &turn_id, &input, &workspace.path)
             .await;
         match result {
             Ok(StartOutcome::Reported) => {}

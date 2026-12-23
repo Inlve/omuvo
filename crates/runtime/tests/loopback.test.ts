@@ -447,6 +447,152 @@ test(
 );
 
 test(
+  'Rust loopback image dispatch checks negotiated profile, validates PNG and exposes no image body',
+  { timeout: 15_000, skip: process.platform === 'win32' },
+  async () => {
+    const deadline = AbortSignal.timeout(12_000);
+    const temp = await mkdtemp(join(tmpdir(), 'omuvo-image-loopback-'));
+    const executable = join(temp, 'codex-fixture.mjs');
+    const journal = join(temp, 'codex-rpc');
+    const webRoot = join(temp, 'web');
+    const pngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j17kAAAAASUVORK5CYII=';
+    const peers: Peer[] = [];
+    let stopRuntime: (() => Promise<void>) | undefined;
+    try {
+      await mkdir(webRoot);
+      await writeFile(join(webRoot, 'index.html'), '<!doctype html><title>omuvo fixture</title>');
+      const source = await readFile(new URL('./fixtures/core-native.mjs', import.meta.url), 'utf8');
+      await writeFile(
+        executable,
+        source
+          .replace('__OMUVO_WORKSPACE__', () => JSON.stringify(temp))
+          .replace('__OMUVO_TEST_JOURNAL__', () => JSON.stringify(journal))
+          .replace('__OMUVO_HISTORY__', '[]'),
+        { mode: 0o700 },
+      );
+      for (const nativeImages of [false, true]) {
+        const { ready, stop } = await launchRuntime(
+          [
+            '--workspace',
+            temp,
+            '--state-dir',
+            join(temp, 'runtime'),
+            '--web-root',
+            webRoot,
+            '--codex',
+            executable,
+          ],
+          temp,
+          {
+            PATH: process.env.PATH,
+            HOME: temp,
+            OMUVO_TEST_IMAGE_AGENT: nativeImages ? 'omuvo/0.172.0 (fixture)' : 'omuvo/0.171.0',
+            OMUVO_TEST_IMAGE_FIXTURE: pngBase64,
+          },
+          deadline,
+        );
+        stopRuntime = stop;
+        const connect = async (url: string) => {
+          const peer = await openPeer(ready.origin, await redeem(url), deadline);
+          peers.push(peer);
+          return peer;
+        };
+        const control = await connect(ready.controlUrls[0]);
+        const observer = await connect(ready.observeUrl);
+        const legacy = await connect(ready.controlUrls[1]);
+        const wanted = [...capabilities, AGENT_PROFILE_STATUS_CAPABILITY, 'Turn.startImage'];
+        const supported = await helloResult(control, wanted);
+        assert.equal(supported.capabilities.includes('Turn.startImage'), nativeImages);
+        assert.equal(
+          supported.profileStatus?.[0].capabilities.includes('Turn.startImage'),
+          nativeImages,
+        );
+        assert.ok(!(await helloResult(observer, wanted)).capabilities.includes('Turn.startImage'));
+        await helloResult(legacy);
+        const listed = await control.call({
+          kind: 'request',
+          method: 'Session.list',
+          requestId: 'image-list',
+          params: {},
+        });
+        assert.ok('result' in listed && 'sessions' in listed.result);
+        const { sessionId } = listed.result.sessions[0];
+        const subscribed = await control.call({
+          kind: 'request',
+          method: 'Session.subscribe',
+          requestId: 'image-subscribe',
+          params: { sessionId },
+        });
+        assert.ok(
+          'result' in subscribed &&
+            'view' in subscribed.result &&
+            subscribed.result.view.kind === 'snapshot',
+        );
+        const { revision } = subscribed.result.view.snapshot;
+        const sendImage = (peer: Peer, encoded: string, id: string) =>
+          peer.call({
+            kind: 'request',
+            method: 'Turn.startImage',
+            requestId: id,
+            operationId: id,
+            params: {
+              sessionId,
+              expectedRevision: revision,
+              text: 'describe fixture',
+              pngBase64: encoded,
+            },
+          });
+        for (const peer of nativeImages ? [observer, legacy] : [observer, legacy, control]) {
+          const reply = await sendImage(peer, pngBase64, 'denied-image');
+          assert.ok('error' in reply);
+          assert.equal(reply.error.code, 'unsupported_method');
+        }
+        assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
+        if (nativeImages) {
+          const invalid = await sendImage(control, 'Zm9v', 'bad-image');
+          assert.ok('error' in invalid);
+          assert.equal(invalid.error.code, 'invalid_request');
+          const wide = Buffer.from(pngBase64, 'base64');
+          wide.writeUInt32BE(2049, 16);
+          const oversized = await sendImage(control, wide.toString('base64'), 'oversized-image');
+          assert.ok('error' in oversized);
+          assert.equal(oversized.error.code, 'invalid_request');
+          assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
+          const accepted = await sendImage(control, pngBase64, 'accepted-image');
+          assert.ok('result' in accepted && 'operationId' in accepted.result);
+          const projected = await control.wait(
+            (value) =>
+              value.kind === 'event' &&
+              value.event === 'Session.changed' &&
+              value.data.changes.some((change) => change.kind === 'item_upserted'),
+          );
+          assert.ok(!JSON.stringify(projected).includes(pngBase64));
+          assert.ok(JSON.stringify(projected).includes('[Attachment]'));
+          const completed = await receipt(control, 'accepted-image');
+          assert.equal(completed.status, 'succeeded');
+          assert.ok(!JSON.stringify(completed).includes(pngBase64));
+          const duplicate = await sendImage(control, pngBase64, 'accepted-image');
+          assert.ok('result' in duplicate && 'operationId' in duplicate.result);
+          assert.equal(duplicate.result.status, 'succeeded');
+          assert.equal((await readFile(journal, 'utf8')).match(/^turn\/start$/gmu)?.length, 1);
+        }
+        await Promise.all(peers.splice(0).map((peer) => peer.close()));
+        await stop();
+        stopRuntime = undefined;
+      }
+    } finally {
+      await Promise.allSettled(peers.map((peer) => peer.close()));
+      try {
+        await stopRuntime?.();
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
+test(
   'Rust loopback access, native Codex stream resume, and history after Runtime restart',
   { timeout: checkIdle ? 105_000 : 40_000 },
   async () => {

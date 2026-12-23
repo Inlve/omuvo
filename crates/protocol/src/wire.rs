@@ -10,6 +10,9 @@ pub const MAX_CONTROL_MESSAGE_BYTES: usize = 65_536;
 pub const MAX_CONTROL_DEPTH: usize = 32;
 pub const MAX_HISTORY_PAGE_ITEMS: usize = 32;
 pub const MAX_HISTORY_PAGE_BYTES: usize = 28 * 1024;
+pub const MAX_PROMPT_BYTES: usize = 8192;
+pub const MAX_IMAGE_BYTES: usize = 32 * 1024;
+pub const MAX_IMAGE_DIMENSION: usize = 2048;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 macro_rules! string_type {
@@ -282,6 +285,12 @@ object!(TurnStartParams {
     expected_revision: Id,
     text: Prompt,
 });
+object!(TurnStartImageParams {
+    session_id: Id,
+    expected_revision: Id,
+    text: Prompt,
+    png_base64: String,
+});
 object!(TurnStopParams {
     session_id: Id,
     turn_id: Id,
@@ -323,6 +332,7 @@ requests! {
     SessionHistory = "Session.history": SessionHistoryParams;
     SessionUnsubscribe = "Session.unsubscribe": SessionUnsubscribeParams;
     TurnStart = "Turn.start": TurnStartParams, operation_id;
+    TurnStartImage = "Turn.startImage": TurnStartImageParams, operation_id;
     TurnStop = "Turn.stop": TurnStopParams, operation_id;
     InteractionRespond = "Interaction.respond": InteractionRespondParams, operation_id;
 }
@@ -343,6 +353,8 @@ pub enum Capability {
     SessionUnsubscribe,
     #[serde(rename = "Turn.start")]
     TurnStart,
+    #[serde(rename = "Turn.startImage")]
+    TurnStartImage,
     #[serde(rename = "Turn.stop")]
     TurnStop,
     #[serde(rename = "Interaction.respond")]
@@ -706,6 +718,7 @@ impl Request {
             | Self::SessionHistory { request_id, .. }
             | Self::SessionUnsubscribe { request_id, .. }
             | Self::TurnStart { request_id, .. }
+            | Self::TurnStartImage { request_id, .. }
             | Self::TurnStop { request_id, .. }
             | Self::InteractionRespond { request_id, .. } => request_id,
         }
@@ -722,6 +735,7 @@ impl Request {
             Self::SessionHistory { .. } => Some(Method::SessionHistory),
             Self::SessionUnsubscribe { .. } => Some(Method::SessionUnsubscribe),
             Self::TurnStart { .. } => Some(Method::TurnStart),
+            Self::TurnStartImage { .. } => Some(Method::TurnStartImage),
             Self::TurnStop { .. } => Some(Method::TurnStop),
             Self::InteractionRespond { .. } => Some(Method::InteractionRespond),
         }
@@ -792,6 +806,10 @@ impl Message {
                     && answers
                         .iter()
                         .all(|answer| !answer.values.is_empty() && unique(answer.values.iter()))
+            }
+            Self::Request(Request::TurnStartImage { params, .. }) => {
+                params.text.as_str().len() <= MAX_PROMPT_BYTES
+                    && valid_image_base64(&params.png_base64)
             }
             Self::Response(Response::Error(response)) => response.error.valid_shape(),
             Self::Response(Response::Success(response)) => match &response.result {
@@ -874,10 +892,27 @@ fn valid_capabilities(capabilities: &[Capability]) -> bool {
                     capability,
                     Capability::SessionCreate
                         | Capability::TurnStart
+                        | Capability::TurnStartImage
                         | Capability::TurnStop
                         | Capability::InteractionRespond
                 )
             }))
+}
+
+fn valid_image_base64(encoded: &str) -> bool {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let unpadded = encoded.trim_end_matches('=').as_bytes();
+    let padding = encoded.len() - unpadded.len();
+    encoded.len().is_multiple_of(4)
+        && !unpadded.is_empty()
+        && padding <= 2
+        && encoded.len() / 4 * 3 - padding <= MAX_IMAGE_BYTES
+        && unpadded.iter().all(|byte| ALPHABET.contains(byte))
+        && (padding == 0
+            || ALPHABET
+                .iter()
+                .position(|byte| byte == &unpadded[unpadded.len() - 1])
+                .is_some_and(|value| value % (1 << (padding * 2)) == 0))
 }
 
 fn valid_profile_status(profiles: &[ProfileStatus]) -> bool {
@@ -974,5 +1009,21 @@ impl<'de> Visitor<'de> for StrictValue {
             entries.insert(key, map.next_value_seed(Self(self.0 + 1))?);
         }
         Ok(Value::Object(entries))
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::{MAX_IMAGE_BYTES, valid_image_base64};
+
+    #[test]
+    fn canonical_base64_image_limit_uses_decoded_length() {
+        let groups = "AAAA".repeat(MAX_IMAGE_BYTES / 3);
+        assert!(valid_image_base64(&(groups.clone() + "AAA=")));
+        assert!(!valid_image_base64(&(groups + "AAAA")));
+        assert!(!valid_image_base64("AAA=\n"));
+        assert!(!valid_image_base64("AAA"));
+        assert!(!valid_image_base64("AAAA===="));
+        assert!(!valid_image_base64("AA_="));
     }
 }

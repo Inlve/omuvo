@@ -1,5 +1,29 @@
 [
   {
+    "name": "image-turn-must-carry-operation-id",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"img\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"describe\",\"pngBase64\":\"YQ==\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "image-turn-rejects-noncanonical-pad-bits",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"img\",\"operationId\":\"op-img\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"describe\",\"pngBase64\":\"YR==\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "image-turn-rejects-data-url",
+    "valid": false,
+    "wire": "{\"kind\":\"request\",\"requestId\":\"img\",\"operationId\":\"op-img\",\"method\":\"Turn.startImage\",\"params\":{\"sessionId\":\"s\",\"expectedRevision\":\"rev\",\"text\":\"describe\",\"pngBase64\":\"data:image/png;base64,YQ==\"}}",
+    "code": "invalid_request"
+  },
+  {
+    "name": "image-capability-requires-receipt-query",
+    "valid": false,
+    "wire": "{\"kind\":\"response\",\"requestId\":\"hello\",\"result\":{\"version\":\"1\",\"capabilities\":[\"Turn.startImage\"],\"limits\":{\"maxControlMessageBytes\":65536}}}",
+    "code": "invalid_request"
+  },
+  {
     "name": "history-request-must-not-carry-operation-id",
     "valid": false,
     "wire": "{\"kind\":\"request\",\"requestId\":\"page\",\"operationId\":\"write\",\"method\":\"Session.history\",\"params\":{\"sessionId\":\"s\",\"beforeItemId\":\"anchor\"}}",

@@ -19,6 +19,17 @@ import type {
 } from '@omuvo/protocol/v1';
 import { SignalArt } from '@omuvo/ui';
 import { Composer } from './Composer';
+import {
+  appendAttachments,
+  emptyAttachments,
+  preparePrompt,
+  readAttachments,
+  validPrompt,
+  type DraftInput,
+  type ImageAttachment,
+  type SendShortcut,
+} from './composerDraft';
+import { normalizeImage } from './composerImage';
 import { CodeActionProvider } from './CodeBlockActions';
 import { Conversation, type ReadingPositions } from './Conversation';
 import { quoteMessage } from './conversationReading';
@@ -77,6 +88,18 @@ function sessionIdFromUrl() {
 }
 
 const noItems: TimelineItem[] = [];
+type Draft = DraftInput & {
+  editing?: boolean;
+  importing?: boolean;
+  attachmentError?: string;
+  textRevision?: number;
+};
+const emptyDraft: Draft = { text: '', attachments: emptyAttachments };
+const hasDraft = (draft: DraftInput) => Boolean(draft.text || draft.attachments.length);
+const canSendImage = (
+  state: RuntimeClient['state'],
+  profile?: Pick<AgentProfile, 'profileId' | 'agentKind'>,
+) => state.profileStatus !== undefined && hasAgentCapability(state, profile, 'Turn.startImage');
 
 type Confirmed = (receipt: OperationReceipt) => void;
 
@@ -117,11 +140,13 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const narrow = useNarrowWorkbench(setOpen);
   const organization = useOrganization(currentId);
   const [selectedChange, selectChange] = useState<{ sessionId: string | null; itemId: string }>();
-  const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const [queued, setQueued] = useState(new Map<string, Draft>());
+  const [sendShortcut, setSendShortcut] = useState<SendShortcut>('enter');
   const [draftProfiles, setDraftProfiles] = useState(new Map<string, Readonly<AgentProfile>>());
   const [notices, setNotices] = useState(new Map<string, Notice>());
   const [pending, setPending] = useState(new Set<string>());
-  const [sent, setSent] = useState(new Map<string, { turnId: string; text: string }>());
+  const [sent, setSent] = useState(new Map<string, { turnId: string; draft: Draft }>());
   const [focusVersion, setFocusVersion] = useState(0);
   const inflight = useRef(new Set<string>());
   const selected = useRef(currentId);
@@ -136,7 +161,9 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const { view, retry } = useSession(client, currentId, list.putSession);
   const snapshot = view?.snapshot;
   const key = currentId ?? organization.draftKey;
-  const value = drafts.get(key) ?? '';
+  const draft = drafts.get(key) ?? emptyDraft;
+  const value = draft.text;
+  const deferred = queued.get(key);
   const notice = notices.get(key);
   const items = snapshot?.timeline.items ?? noItems;
   const historyView = useConversationHistory(
@@ -202,6 +229,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       )
     : false;
   const selectedProfile = currentId ? currentSession : draftProfile;
+  const allowImage = canSendImage(connection, selectedProfile);
+  const image = draft.attachments.find(
+    (attachment): attachment is ImageAttachment => attachment.kind === 'image',
+  );
   const selectedStatus = connection.profileStatus?.find(
     ({ profileId, agentKind }) =>
       profileId === selectedProfile?.profileId && agentKind === selectedProfile?.agentKind,
@@ -236,6 +267,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       selectionVersion.current++;
       selected.current = sessionIdFromUrl();
       setCurrentId(selected.current);
+      setFocusVersion(0);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -251,9 +283,12 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     queueMicrotask(() => {
       if (!active) return;
       if (turn.status === 'failed') {
-        setDrafts((current) =>
-          current.get(currentId) ? current : new Map(current).set(currentId, previous.text),
-        );
+        setDrafts((current) => {
+          const editing = current.get(currentId);
+          return editing && (hasDraft(editing) || editing.importing || editing.attachmentError)
+            ? current
+            : new Map(current).set(currentId, previous.draft);
+        });
       }
       setSent((current) => {
         const remaining = new Map(current);
@@ -275,12 +310,17 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       history.pushState(null, '', url);
       selected.current = id;
       setCurrentId(id);
+      setFocusVersion(0);
     }
     if (narrow) setOpen(false);
   }
 
   function changeDraft(text: string) {
-    setDrafts((previous) => new Map(previous).set(key, text));
+    updateDraft(key, (previous) => ({
+      ...previous,
+      text,
+      textRevision: (previous.textRevision ?? 0) + 1,
+    }));
     if (!currentId && text.trim() && draftProfile && !pinnedProfile) {
       setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
     }
@@ -288,13 +328,82 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
 
   const quoteIntoDraft = useCallback(
     (message: string) => {
-      setDrafts((previous) =>
-        new Map(previous).set(key, quoteMessage(previous.get(key) ?? '', message)),
-      );
+      updateDraft(key, (previous) => ({
+        ...previous,
+        text: quoteMessage(previous.text, message),
+        textRevision: (previous.textRevision ?? 0) + 1,
+      }));
       setFocusVersion((number) => number + 1);
     },
     [key],
   );
+
+  function updateDraft(target: string, update: (previous: Draft) => Draft) {
+    setDrafts((previous) =>
+      new Map(previous).set(target, update(previous.get(target) ?? emptyDraft)),
+    );
+  }
+
+  function editMessage(text: string) {
+    if (hasDraft(draft) || draft.importing) {
+      setNotice(key, { text: labels.existingDraft });
+      return;
+    }
+    updateDraft(key, () => ({ ...emptyDraft, text, editing: true }));
+    setFocusVersion((number) => number + 1);
+  }
+
+  function importFiles(files: File[], selection: 'files' | 'directory') {
+    if (draft.importing || inflight.current.has(key)) return;
+    const target = key;
+    if (!currentId && draftProfile && !pinnedProfile) {
+      setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
+    }
+    updateDraft(target, (draft) => ({ ...draft, importing: true, attachmentError: undefined }));
+    void readAttachments(
+      files,
+      selection,
+      (kind, name) => (kind === 'file' ? labels.fileContext(name) : labels.directoryContext(name)),
+      allowImage ? normalizeImage : undefined,
+    ).then(
+      (additions) =>
+        updateDraft(target, (previous) => {
+          const attachments = appendAttachments(previous.attachments, additions);
+          return {
+            ...previous,
+            attachments: attachments ?? previous.attachments,
+            importing: false,
+            attachmentError: attachments ? undefined : labels.attachmentError,
+          };
+        }),
+      () =>
+        updateDraft(target, (previous) => ({
+          ...previous,
+          importing: false,
+          attachmentError: labels.attachmentError,
+        })),
+    );
+  }
+
+  const restorable = Boolean(deferred) && !hasDraft(draft) && !pending.has(key) && !draft.importing;
+  const queueable =
+    running &&
+    !deferred &&
+    queued.size < 16 &&
+    (Boolean(value.trim()) || draft.attachments.length > 0) &&
+    !organization.attachment &&
+    !locked &&
+    !draft.importing &&
+    !draft.attachmentError &&
+    !pending.has(key);
+
+  function clearQueued() {
+    setQueued((previous) => {
+      const remaining = new Map(previous);
+      remaining.delete(key);
+      return remaining;
+    });
+  }
 
   const showChange = useCallback(
     (itemId: string) => selectChange({ sessionId: currentId, itemId }),
@@ -417,10 +526,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   }
 
   function send() {
-    if (!value.trim() || running || !maySend || inflight.current.has(key)) return;
+    if (
+      running ||
+      !maySend ||
+      inflight.current.has(key) ||
+      draft.importing ||
+      draft.attachmentError ||
+      (image && !allowImage)
+    )
+      return;
     if (!currentId && (!draftProfile || !agentAvailable)) return;
     const version = selectionVersion.current;
     const attachment = organization.attachment;
+    const text = preparePrompt(draft, attachment?.text);
+    if (!validPrompt(text)) {
+      setNotice(key, { text: labels.promptSize });
+      return;
+    }
     const profileId = draftProfile?.profileId;
     if (!currentId && draftProfile && !pinnedProfile) {
       setDraftProfiles((previous) => new Map(previous).set(organization.draftKey, draftProfile));
@@ -445,8 +567,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
             organization.created(target, stillSelected);
             setDrafts((previous) => {
               const moved = new Map(previous);
-              if (!moved.has(target)) moved.set(target, value);
-              if (moved.get(key) === value) moved.delete(key);
+              if (!moved.has(target)) moved.set(target, draft);
+              if ((moved.get(key) ?? emptyDraft) === draft) moved.delete(key);
               return moved;
             });
             void list.loadPage(null);
@@ -456,28 +578,52 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         if (!created || !createdId) return;
         id = createdId;
         retarget(id);
-        revision = (await waitForSnapshot(client, id)).revision;
+        const createdSnapshot = await waitForSnapshot(client, id);
+        if (
+          createdSnapshot.session.profileId !== selectedProfile?.profileId ||
+          createdSnapshot.session.agentKind !== selectedProfile?.agentKind
+        ) {
+          throw new Error(labels.agentUnavailable);
+        }
+        revision = createdSnapshot.revision;
       }
       if (!revision) throw new Error('等待会话同步后再发送，草稿已保留。');
       const sessionId = id;
       const expectedRevision = revision;
-      const submittedAttachment =
-        attachment?.workspaceId === organization.workspaceForSend(sessionId)
-          ? attachment
-          : undefined;
-      const text = submittedAttachment ? value + '\n\n' + submittedAttachment.text : value;
+      if (attachment && attachment.workspaceId !== organization.workspaceForSend(sessionId)) {
+        throw new Error(labels.contextChanged);
+      }
+      if (!validPrompt(text)) throw new Error(labels.promptSize);
+      if (image && !canSendImage(client.state, selectedProfile)) {
+        throw new Error(labels.imageUnavailable);
+      }
       await write(
         sessionId,
-        () => client.startTurn({ sessionId, expectedRevision, text }),
+        () =>
+          image
+            ? client.startImage({ sessionId, expectedRevision, text, pngBase64: image.pngBase64 })
+            : client.startTurn({ sessionId, expectedRevision, text }),
         (receipt) => {
-          if (submittedAttachment) organization.clearAttachment(submittedAttachment);
+          if (attachment) organization.clearAttachment(attachment);
           const turnId = receipt.details?.turnId;
-          if (turnId)
-            setSent((current) => new Map(current).set(sessionId, { turnId, text: value }));
+          if (turnId) setSent((current) => new Map(current).set(sessionId, { turnId, draft }));
           setDrafts((previous) => {
-            if (previous.get(sessionId) !== value) return previous;
+            const current = previous.get(sessionId);
+            if (!current) return previous;
             const remaining = new Map(previous);
-            remaining.delete(sessionId);
+            if (current === draft) {
+              remaining.delete(sessionId);
+            } else {
+              const submitted = new Set(draft.attachments.map(({ id }) => id));
+              remaining.set(sessionId, {
+                ...current,
+                text:
+                  current.textRevision === draft.textRevision && current.text === draft.text
+                    ? ''
+                    : current.text,
+                attachments: current.attachments.filter(({ id }) => !submitted.has(id)),
+              });
+            }
             return remaining;
           });
         },
@@ -528,6 +674,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setOpen={setOpen}
       narrow={narrow}
       onMemory={organization.openMemory}
+      sendShortcut={sendShortcut}
+      setSendShortcut={setSendShortcut}
       label={label}
       statusClass={statusClass}
       runtimeState={runtimeState}
@@ -629,6 +777,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 requestCount={requests.length}
                 onChangeSelect={showChange}
                 onQuote={quoteIntoDraft}
+                onEdit={maySend && !running && !pending.has(key) ? editMessage : undefined}
               >
                 {requests.map((prompt) => (
                   <RequestCard
@@ -689,6 +838,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 </div>
               )}
               <Composer
+                key={key}
                 agentName={agentName}
                 agentSelection={
                   !currentId &&
@@ -707,6 +857,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                     : undefined
                 }
                 value={value}
+                hasPayload={Boolean(
+                  value.trim() ||
+                  draft.attachments.some(({ kind }) => kind !== 'image') ||
+                  organization.attachment,
+                )}
                 onChange={changeDraft}
                 onSend={send}
                 onStop={() => {
@@ -715,14 +870,49 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                   }
                 }}
                 running={running}
-                canSend={maySend && (currentId !== null || agentAvailable)}
+                canSend={
+                  maySend && (currentId !== null || agentAvailable) && (!image || allowImage)
+                }
                 canStop={mayStop}
                 busy={pending.has(key)}
                 focusVersion={focusVersion}
                 projectName={organization.projectName}
                 onMemory={organization.openMemory}
                 memoryAttached={Boolean(organization.attachment)}
+                shortcut={sendShortcut}
+                attachments={draft.attachments}
+                attachmentError={draft.attachmentError}
+                importing={Boolean(draft.importing)}
+                allowImage={allowImage}
+                onImport={importFiles}
+                onClearAttachmentError={() =>
+                  updateDraft(key, (previous) => ({ ...previous, attachmentError: undefined }))
+                }
+                onRemove={(id) =>
+                  updateDraft(key, (previous) => ({
+                    ...previous,
+                    attachments: previous.attachments.filter((attachment) => attachment.id !== id),
+                  }))
+                }
+                queued={Boolean(deferred)}
+                canQueue={queueable}
+                canRestore={restorable}
+                onQueue={() => {
+                  if (!queueable) return;
+                  setQueued((previous) => new Map(previous).set(key, draft));
+                  updateDraft(key, () => emptyDraft);
+                }}
+                onRestore={() => {
+                  if (!restorable || !deferred) return;
+                  updateDraft(key, () => deferred);
+                  clearQueued();
+                  setFocusVersion((number) => number + 1);
+                }}
+                onDiscard={clearQueued}
+                editing={Boolean(draft.editing)}
+                onEndEdit={() => updateDraft(key, (previous) => ({ ...previous, editing: false }))}
               />
+              {image && !allowImage && <p className="compose-hint">{labels.imageUnavailable}</p>}
               {selectedAgentUnavailable && (
                 <p className="compose-hint">{labels.agentUnavailable}</p>
               )}

@@ -24,13 +24,14 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 | `Session.subscribe`   | `{sessionId, cursor?}` → `{subscriptionId, epoch, seq, cursor, view}`                                    | `view` 为 `{kind: "snapshot", snapshot: SessionSnapshot, resetReason?}` 或 `{kind: "resume"}`。先鉴权，再以原子边界连接当前投影与后续事件。重复订阅有独立观察资源，受连接与主体预算约束 |
 | `Session.unsubscribe` | `{subscriptionId}` → `{subscriptionId, closed: true}`                                                    | 退订绑定当前授权主体和连接。已释放和无法访问的订阅都不再可达，以相同结果确认且不影响其他订阅                                                                                            |
 | `Session.history`     | `{sessionId, beforeItemId}` → `{sessionId, beforeItemId, timeline: Timeline}`                            | 可选的只读方法。返回紧邻锚点之前的可读历史页。                                                                                                                                          |
+| `Turn.startImage`     | `{sessionId, expectedRevision, text, pngBase64}` → 与 `Turn.start` 相同的回执                            | 可选方法，发送一张 PNG 并启动轮次。                                                                                                                                                     |
 | `Turn.start`          | `{sessionId, expectedRevision, text}` → 操作回执，资源身份 `{sessionId, turnId}`                         | `text` 非空白并受 UTF-8 字节预算约束。原子核对会话写入版本及活动轮次并预留唯一启动槽，再检查原生续接和工作区，最后提交原生启动                                                          |
 | `Turn.stop`           | `{sessionId, turnId}` → 操作回执，资源身份 `{sessionId, turnId}`                                         | 只针对指定活动轮次。请求受理与执行已停止分别报告                                                                                                                                        |
 | `Interaction.respond` | `{sessionId, turnId, interactionId, response}` → 操作回执，资源身份 `{sessionId, turnId, interactionId}` | `response` 为 `{kind: "approval", decision}` 或 `{kind: "input", answers}`。仅首个有效决定消耗当前交互，派发结果未知时不自动重发                                                        |
 
 对于请求过 `Agent.profileStatus` 的连接，成功的列表响应可包含最新的 [Profile 状态](core.md#protocolhello)。单个历史源失败时，页面可返回健康来源的会话，并为受影响的 Profile 设置 `historyUnavailable`。客户端据此区分结果不完整和历史为空，并可重新获取列表。
 
-`Session.create`、`Turn.start`、`Turn.stop`、`Interaction.respond` 在请求信封携带 `operationId`。它们共用 [操作回执与 Operation.get](core.md) 的生命周期。表中的资源身份在受理时确定，并出现在每个回执的 `result.details`。重查时资源身份保持一致。退订和订阅的生命周期限定在连接中。
+`Session.create`、`Turn.start`、`Turn.startImage`、`Turn.stop`、`Interaction.respond` 在请求信封携带 `operationId`。它们共用 [操作回执与 Operation.get](core.md) 的生命周期。表中的资源身份在受理时确定，并出现在每个回执的 `result.details`。重查时资源身份保持一致。退订和订阅的生命周期限定在连接中。
 
 各写操作的 `succeeded` 有独立判据。
 
@@ -46,6 +47,14 @@ Runtime 声明的有效会话方法能力只说明该方法在当前连接上可
 轮次状态 `status` 为 `starting`、`running`、`stopping`、`completed`、`stopped`、`failed` 或 `unknown`。等待用户响应通过待处理交互表达。Runtime 一次只为一个轮次持有启动槽。启动中也有 `turnId`。若此时收到有效停止，Runtime 阻止尚未派发的启动，或在拿到原生轮次后只请求停止该轮次。停止确认前仍要接收和核对原生事件，正常完成也可能先于停止生效。丢回执或进程退出时，只有确认派发边界后才能标记失败、已停止或结果未知。结果未知时保留原轮次和写入阻塞，直到查证原生状态或显式处置。外部应用持有原生写锁时返回会话占用，客户端保留草稿。
 
 首版审批决定 `decision` 为 `acceptOnce`、`decline` 或 `cancel`，且必须出现在当前交互的 `allowedDecisions`。普通提问的 `answers` 为 `[{questionId, values: string[]}]`，每道题有且仅有一条答案。未定义的题目 ID、空值、重复选项和不符合题目模式的答案均拒绝。答复内容仅用于原意图，关闭交互事件不包含答案。敏感回答首版按不支持处理。Runtime 在受理时读取当前主体授权，核对交互归属、轮次、待处理状态及准确意图。原生请求结束、过期、轮次关闭或撤权后失效，同一请求不能审批两次。原生能力不支持的决定、未识别决定或新增未知权限字段一律拒绝。
+
+### 图片轮次
+
+`Turn.startImage` 沿用 `Turn.start` 的授权、工作区、预期版本、当前轮次和原生确认检查。连接须协商 `Turn.startImage` 和 `Operation.get`，选中的 Profile 也须支持图片输入。如果图片能力不可用，由用户决定是否另发文本。
+
+非空白正文最多 8,192 个 UTF-8 字节。`pngBase64` 使用标准的带填充 base64，填充位须规范，且不含空白。解码后不超过 32 KiB，字段不接收 URL 或文件名。运行层在派发前核验 PNG 签名、IHDR 和非零尺寸，最大 2,048 × 2,048。完整控制帧仍受协商的消息尺寸限制。
+
+运行层仅为指定轮次把图片发给配置的原生 Agent。时间线、操作回执和日志省略图片正文。发送前，客户端提示原生 Agent 可能保存图片，且其配置的模型提供方可能收到图片。
 
 ### 领域错误
 

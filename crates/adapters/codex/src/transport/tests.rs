@@ -80,7 +80,10 @@ async fn send(output: &mut (impl AsyncWrite + Unpin), message: Value) {
 #[tokio::test]
 async fn sets_zero_unload_delay_on_managed_threads() {
     let (transport, _events, mut input, mut output) = pair();
-    let adapter = crate::CodexAdapter { transport };
+    let adapter = crate::CodexAdapter {
+        transport,
+        supports_images: false,
+    };
     let calls = tokio::spawn(async move {
         let cwd = std::env::temp_dir();
         adapter.create(&cwd).await.unwrap();

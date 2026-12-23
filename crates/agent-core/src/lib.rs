@@ -15,8 +15,24 @@ pub enum Action {
     CreateSession,
     ResumeSession,
     StartTurn,
+    StartImage,
     StopTurn,
     Respond,
+}
+
+pub struct TurnInput {
+    pub text: String,
+    pub png_base64: Option<String>,
+}
+
+impl TurnInput {
+    pub fn action(&self) -> Action {
+        if self.png_base64.is_some() {
+            Action::StartImage
+        } else {
+            Action::StartTurn
+        }
+    }
 }
 
 pub struct Profile {

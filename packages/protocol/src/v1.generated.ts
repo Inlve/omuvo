@@ -4,6 +4,9 @@ export const MAX_CONTROL_MESSAGE_BYTES = 65536;
 export const MAX_CONTROL_DEPTH = 32;
 export const MAX_HISTORY_PAGE_ITEMS = 32;
 export const MAX_HISTORY_PAGE_BYTES = 28672;
+export const MAX_PROMPT_BYTES = 8192;
+export const MAX_IMAGE_BYTES = 32768;
+export const MAX_IMAGE_DIMENSION = 2048;
 export const AGENT_PROFILE_STATUS_CAPABILITY = 'Agent.profileStatus';
 export const SESSION_ACTIVITY_CAPABILITY = 'Session.activity';
 
@@ -30,7 +33,7 @@ export type Answer = {
 
 export type ApprovalDecision = "acceptOnce" | "decline" | "cancel";
 
-export type Capability = "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.stop" | "Interaction.respond";
+export type Capability = "Operation.get" | "Session.list" | "Session.create" | "Session.subscribe" | "Session.history" | "Session.unsubscribe" | "Turn.start" | "Turn.startImage" | "Turn.stop" | "Interaction.respond";
 
 export type Change = {
   kind: "session_updated";
@@ -258,6 +261,12 @@ export type Request = {
   requestId: Id;
 } | {
   kind: RequestKind;
+  method: "Turn.startImage";
+  operationId: Id;
+  params: TurnStartImageParams;
+  requestId: Id;
+} | {
+  kind: RequestKind;
   method: "Turn.stop";
   operationId: Id;
   params: TurnStopParams;
@@ -452,6 +461,13 @@ export type Turn = {
   failureCode?: ErrorCode;
   status: TurnStatus;
   turnId: Id;
+};
+
+export type TurnStartImageParams = {
+  expectedRevision: Id;
+  pngBase64: string;
+  sessionId: Id;
+  text: Prompt;
 };
 
 export type TurnStartParams = {

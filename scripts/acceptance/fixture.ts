@@ -145,6 +145,7 @@ export async function installScriptedCodex(
   directory: string,
   journal: string,
   history = false,
+  composer = false,
 ) {
   const source = await readFile(new URL('scripted-codex.mjs', import.meta.url), 'utf8');
   await writeFile(
@@ -152,7 +153,8 @@ export async function installScriptedCodex(
     source
       .replace('__OMUVO_WORKSPACE__', JSON.stringify(directory))
       .replace('__OMUVO_TEST_JOURNAL__', JSON.stringify(journal))
-      .replace('__OMUVO_READING_HISTORY__', JSON.stringify(history)),
+      .replace('__OMUVO_READING_HISTORY__', JSON.stringify(history))
+      .replace('__OMUVO_TEST_COMPOSER__', JSON.stringify(composer)),
     { mode: 0o700 },
   );
 }
@@ -170,7 +172,7 @@ type ClaudeFixtureSetup = (paths: {
 
 export async function bootstrap(
   context: TestContext,
-  mode: 'native' | 'scripted' | 'claude' | 'pi' | 'activity' | 'reading',
+  mode: 'native' | 'scripted' | 'claude' | 'pi' | 'activity' | 'reading' | 'composer',
   setupClaude?: ClaudeFixtureSetup,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'omuvo-desktop-web-'));
@@ -221,7 +223,13 @@ export async function bootstrap(
     await installModelFixture(codexHome, cleanup, model);
   } else {
     executable = join(root, 'fixture-codex');
-    await installScriptedCodex(executable, workingDirectory, journal, mode === 'reading');
+    await installScriptedCodex(
+      executable,
+      workingDirectory,
+      journal,
+      mode === 'reading',
+      mode === 'composer',
+    );
   }
   const claudeHome = join(home, '.claude');
   const claudePids = join(root, 'claude-pids');
@@ -264,17 +272,16 @@ export async function bootstrap(
     await installPidWrapper(wrapper, process.env.OMUVO_TEST_PI ?? 'pi', piPids, '--mode');
     args.push('--pi', wrapper);
   }
-  if (mode === 'activity') {
+  if (mode === 'activity' || mode === 'composer') {
     const fixtures = [
-      {
-        name: 'claude',
-        source: '../../crates/adapters/claude/fixtures/claude.mjs',
-      },
       {
         name: 'pi',
         source: '../../crates/runtime/tests/fixtures/conformance-pi.mjs',
       },
     ];
+    if (mode === 'activity') {
+      fixtures.push({ name: 'claude', source: '../../crates/adapters/claude/fixtures/claude.mjs' });
+    }
     await Promise.all([mkdir(claudeHome), mkdir(piSessions, { recursive: true })]);
     for (const { name, source } of fixtures) {
       const executable = join(root, `fixture-${name}.mjs`);

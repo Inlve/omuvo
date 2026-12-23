@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md)
 
+`Turn.startImage` 是协商后可用的写方法。两侧解码器检查正文的 UTF-8 字节上限以及规范、有界的 base64 编码。运行层在派发前核验 PNG 头和尺寸。详见[图片契约](../../packages/contracts/v1/sessions.md#图片轮次)。
+
 此 crate 定义跨语言传输所需的 Rust 协议类型和公共规则。服务行为以 [v1 公共契约](../../packages/contracts/v1/core.md)为准。
 
 此 crate 提供 v1 传输类型、能力协商和严格解码入口 `decode_message`。解码需传入原始 UTF-8 字节，以便在消息分派前拒绝重复键和位置数组，并检查消息大小和嵌套深度。认证、授权、请求响应关联和会话状态转换由运行层负责。

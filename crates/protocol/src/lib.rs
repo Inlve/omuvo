@@ -14,6 +14,7 @@ pub enum Method {
     SessionHistory,
     SessionUnsubscribe,
     TurnStart,
+    TurnStartImage,
     TurnStop,
     InteractionRespond,
 }
@@ -28,6 +29,7 @@ impl Method {
             Self::SessionHistory => "Session.history",
             Self::SessionUnsubscribe => "Session.unsubscribe",
             Self::TurnStart => "Turn.start",
+            Self::TurnStartImage => "Turn.startImage",
             Self::TurnStop => "Turn.stop",
             Self::InteractionRespond => "Interaction.respond",
         }
@@ -36,7 +38,11 @@ impl Method {
     const fn requires_receipt_query(self) -> bool {
         matches!(
             self,
-            Self::SessionCreate | Self::TurnStart | Self::TurnStop | Self::InteractionRespond
+            Self::SessionCreate
+                | Self::TurnStart
+                | Self::TurnStartImage
+                | Self::TurnStop
+                | Self::InteractionRespond
         )
     }
 }

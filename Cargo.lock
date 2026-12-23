@@ -565,6 +565,7 @@ name = "omuvo-runtime"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
  "getrandom 0.4.4",
  "hmac",

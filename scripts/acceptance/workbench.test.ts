@@ -4,6 +4,130 @@ import test from 'node:test';
 import { bootstrap, open, ready } from './fixture.ts';
 
 test(
+  'workbench previews a local image and sends it only through the negotiated image action',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Existing history').click();
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    await draft.fill('Describe my image');
+    const image = {
+      name: 'fixture.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+        'base64',
+      ),
+    };
+    const selectImage = async () => {
+      await button('添加附件或 @ 引用').click();
+      const chooser = page.waitForEvent('filechooser');
+      await button('选择文件').click();
+      await (await chooser).setFiles(image);
+    };
+    await selectImage();
+    const preview = page.locator('.composer-attachment');
+    await preview.getByText('fixture.png', { exact: true }).click();
+    await preview.getByRole('img', { name: 'fixture.png' }).waitFor();
+    assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
+    await button('发送消息').click();
+    await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
+    assert.match(await readFile(journal, 'utf8'), /^native\/image-accepted$/mu);
+    await preview.waitFor({ state: 'detached' });
+
+    await button('新建会话').click();
+    await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
+    await draft.fill('Keep my Pi draft');
+    await selectImage();
+    await page
+      .getByRole('alert')
+      .getByText(/无法添加附件/u)
+      .waitFor();
+    assert.equal(await button('发送消息').isDisabled(), true);
+    assert.equal(await draft.inputValue(), 'Keep my Pi draft');
+    assert.equal(await preview.count(), 0);
+  },
+);
+
+test(
+  'workbench composes with IME and file references and restores a deferred draft explicitly',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    const countStarts = async () =>
+      (await readFile(journal, 'utf8')).match(/^turn\/start$/gmu)?.length ?? 0;
+    await button('Existing history').click();
+    await button('发送消息').waitFor();
+
+    await draft.fill('approval');
+    await draft.dispatchEvent('compositionstart');
+    await draft.dispatchEvent('keydown', { key: 'Enter', bubbles: true });
+    await draft.dispatchEvent('compositionend');
+    assert.equal(await countStarts(), 0);
+
+    await button('布局设置').click();
+    await page.getByLabel('发送快捷键').selectOption('modifier-enter');
+    await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
+    await draft.press('Enter');
+    assert.equal(await draft.inputValue(), 'approval\n');
+    assert.equal(await countStarts(), 0);
+    await draft.fill('approval');
+    await draft.press('Control+Enter');
+    const approval = button('允许此次操作');
+    await approval.waitFor();
+    assert.equal(await countStarts(), 1);
+
+    await draft.fill('Review this next');
+    await button('添加附件或 @ 引用').click();
+    const chooser = page.waitForEvent('filechooser');
+    await button('选择文件').click();
+    await (
+      await chooser
+    ).setFiles({
+      name: 'review.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('only include this selected text'),
+    });
+    await page.getByText('review.txt', { exact: true }).click();
+    await page.getByText('only include this selected text', { exact: false }).waitFor();
+    await button('暂存草稿').click();
+    assert.equal(await draft.inputValue(), '');
+    await draft.fill('Newer unsent text');
+    assert.equal(await button('恢复到空输入框').isDisabled(), true);
+    await draft.clear();
+    await button('Other history').click();
+    assert.equal(await button('恢复到空输入框').count(), 0);
+    await button('Existing history').click();
+    await approval.waitFor();
+    await approval.click();
+    await approval.waitFor({ state: 'detached' });
+    await button('停止生成').click();
+    await button('发送消息').waitFor();
+    assert.equal(await countStarts(), 1, 'the queued draft must not dispatch automatically');
+    await button('恢复到空输入框').click();
+    assert.equal(await draft.inputValue(), 'Review this next');
+    await page.getByText('review.txt', { exact: true }).waitFor();
+    await button('发送消息').click();
+    await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 2').waitFor();
+    assert.equal(await countStarts(), 2);
+    await button('停止生成').click();
+    await button('发送消息').waitFor();
+    const userMessage = page.getByRole('article', { name: '你', exact: true }).filter({
+      hasText: 'only include this selected text',
+    });
+    await userMessage.getByRole('button', { name: '编辑后重发' }).click();
+    assert.match(await draft.inputValue(), /^Review this next/u);
+    assert.match(await draft.inputValue(), /only include this selected text/u);
+    assert.equal(await countStarts(), 2, 'editing history must not dispatch automatically');
+  },
+);
+
+test(
   'workbench loads older records without losing the anchor and quotes a located message',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {

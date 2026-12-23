@@ -137,6 +137,47 @@ test('history does not send a request to a legacy runtime', async (context) => {
   assert.equal(socket.writes.length, 0);
 });
 
+test('image turns use their negotiated method and return the associated receipt', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Turn.start', 'Turn.startImage']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+
+  const params = { sessionId: 's', expectedRevision: 'rev', text: 'describe', pngBase64: 'YQ==' };
+  const pending = client.startImage(params);
+  const request = await waitFor(() => socket.writes.shift());
+  if (request.method !== 'Turn.startImage') assert.fail('expected Turn.startImage');
+  assert.deepEqual(request.params, params);
+  socket.result(request, {
+    operationId: request.operationId,
+    status: 'succeeded',
+    queryUntil: '2032-02-29T01:00:00.000Z',
+    details: { sessionId: 's', turnId: 't' },
+  });
+  assert.equal((await pending).operationId, request.operationId);
+});
+
+test('image turns do not fall back to a text turn on a legacy runtime', async (context) => {
+  const { client, sockets } = makeClient();
+  context.after(() => client.close());
+  client.connect();
+  const [socket] = sockets;
+  await handshake(socket, ['Operation.get', 'Turn.start']);
+  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
+  await assert.rejects(
+    client.startImage({
+      sessionId: 's',
+      expectedRevision: 'rev',
+      text: 'describe',
+      pngBase64: 'YQ==',
+    }),
+    { code: 'unsupported_method' },
+  );
+  assert.equal(socket.writes.length, 0);
+});
+
 test('activity changes update the initial snapshot and reconnect replaces it', async (context) => {
   const { client, sockets } = makeClient();
   context.after(() => client.close());

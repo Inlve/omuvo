@@ -2,6 +2,8 @@
 
 English · [简体中文](README.md)
 
+`startImage({sessionId, expectedRevision, text, pngBase64})` uses the same receipt and recovery behavior as `startTurn()`. Enable it only when the connection and selected Profile advertise `Turn.startImage`. The SDK neither resends an image nor substitutes a text turn on failure. See the [image contract](../contracts/v1/sessions.en.md#image-turns).
+
 The SDK requests `Agent.profiles` metadata in the handshake. A Runtime that supports it provides a `profiles` list on the ready connection state and refreshes the list on reconnect. Clients can pass a `profileId` when creating a session. Later operations use the session ID.
 
 The SDK also requests `Agent.profileStatus`. A supporting Runtime returns profile availability, capabilities granted on this connection, and history availability. The SDK publishes updates through `watchState` after hello and session listing. History failures accumulate across pages of a listing and reset on a successful fresh list. Legacy connections keep the existing metadata and connection-wide capabilities. A profile status describes available actions and the Runtime still authorizes each request when it executes.

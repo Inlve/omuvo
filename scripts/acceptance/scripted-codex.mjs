@@ -6,6 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 const workspace = __OMUVO_WORKSPACE__;
 const journal = __OMUVO_TEST_JOURNAL__;
 const readingHistory = __OMUVO_READING_HISTORY__;
+const composer = __OMUVO_TEST_COMPOSER__;
 const history = readingHistory
   ? Array.from({ length: 25 }, (_, index) => ({
       id: `reading-turn-${index}`,
@@ -115,7 +116,7 @@ input.on('line', (line) => {
   const thread = threads.find(({ id }) => id === request.params?.threadId);
   switch (request.method) {
     case 'initialize':
-      reply({});
+      reply(composer ? { userAgent: 'omuvo/0.172.0 fixture' } : {});
       break;
     case 'thread/list':
       reply({ data: threads, nextCursor: null });
@@ -139,6 +140,12 @@ input.on('line', (line) => {
     case 'turn/start': {
       if (!thread || active) throw new Error('unexpected native start');
       const text = request.params.input[0].text;
+      if (composer && request.params.input[1]?.type === 'image') {
+        const url = request.params.input[1].url;
+        if (typeof url !== 'string' || !url.startsWith('data:image/png;base64,'))
+          throw new Error('missing normalized image');
+        record('native/image-accepted');
+      }
       if (text.startsWith('Retry the first workspace turn')) {
         record(`native/memory-turn:${JSON.stringify(text)}`);
         if (!rejectedFirstMemoryTurn) {
@@ -158,6 +165,17 @@ input.on('line', (line) => {
         break;
       }
       notify('turn/started', { threadId, turn });
+      if (composer) {
+        notify('item/completed', {
+          threadId,
+          turnId: turn.id,
+          item: {
+            id: `native-user-${turnCount}`,
+            type: 'userMessage',
+            content: [{ type: 'text', text }],
+          },
+        });
+      }
       if (deferredStop) {
         const previous = deferredStop;
         deferredStop = undefined;
