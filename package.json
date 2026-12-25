@@ -30,7 +30,7 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck",
     "check:full": "pnpm version:check && pnpm protocol:check && pnpm check",
     "test:unit": "pnpm test:tooling && pnpm --filter @omuvo/platform test && pnpm --filter @omuvo/desktop test && pnpm --filter @omuvo/protocol test && pnpm --filter @omuvo/client test && pnpm --filter @omuvo/web test && pnpm --filter @omuvo/ui test && cargo test --locked --workspace",
-    "test:integration": "pnpm --filter @omuvo/runtime test && pnpm test:runtime",
+    "test:integration": "pnpm test:runtime",
     "test": "pnpm test:unit && pnpm test:integration",
     "test:desktop-web": "pnpm build && node --test scripts/acceptance/desktop-web.test.ts",
     "test:workbench": "pnpm build && node --test --test-concurrency=1 --test-skip-pattern='^Chrome sends through genuine Codex' scripts/acceptance/desktop-web.test.ts scripts/acceptance/lifecycle.test.ts scripts/acceptance/workbench.test.ts scripts/acceptance/activity.test.ts scripts/acceptance/continuity.test.ts",

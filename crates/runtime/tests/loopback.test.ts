@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,6 +16,10 @@ import {
   decodeControlMessage,
 } from '@omuvo/protocol/v1';
 import type { Message, OperationReceipt, Request, Response } from '@omuvo/protocol/v1';
+import {
+  codexFixtureConfig,
+  streamResponsesSse,
+} from '../../../scripts/fixtures/responses-server.ts';
 
 const capabilities = [
   'Operation.get',
@@ -27,45 +30,6 @@ const capabilities = [
 ];
 const proxy = 'http://127.0.0.1:1';
 const checkIdle = process.env.OMUVO_TEST_IDLE === '1';
-
-function deferredFixture(response: ServerResponse) {
-  const item = {
-    id: 'fixture-message',
-    type: 'message',
-    role: 'assistant',
-    status: 'completed',
-    content: [{ type: 'output_text', text: 'fixture answer', annotations: [] }],
-  };
-  const result = {
-    id: 'fixture-response',
-    object: 'response',
-    created_at: 1,
-    status: 'completed',
-    model: 'fixture',
-    output: [item],
-    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-  };
-  const send = (payload: object) => response.write('data: ' + JSON.stringify(payload) + '\n\n');
-  response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  send({ type: 'response.created', response: { ...result, status: 'in_progress', output: [] } });
-  send({
-    type: 'response.output_item.added',
-    output_index: 0,
-    item: { ...item, content: [], status: 'in_progress' },
-  });
-  send({
-    type: 'response.output_text.delta',
-    item_id: item.id,
-    output_index: 0,
-    content_index: 0,
-    delta: 'fixture answer',
-  });
-  return () => {
-    send({ type: 'response.output_item.done', output_index: 0, item });
-    send({ type: 'response.completed', response: result });
-    response.end('data: [DONE]\n\n');
-  };
-}
 
 function httpStatus(url: string, headers: Record<string, string>): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
@@ -933,9 +897,13 @@ test(
         return;
       }
       modelRequests += 1;
-      const finish = deferredFixture(response);
-      if (modelRequests === 1) pending.resolve(finish);
-      else finish();
+      const stream = streamResponsesSse(response, {
+        itemId: 'fixture-message',
+        responseId: 'fixture-response',
+        initialText: 'fixture answer',
+      });
+      if (modelRequests === 1) pending.resolve(() => stream.complete());
+      else stream.complete();
     });
     const temp = await mkdtemp(join(tmpdir(), 'omuvo-runtime-loopback-'));
     const home = join(temp, 'home');
@@ -948,24 +916,7 @@ test(
     await once(fixture, 'listening');
     const address = fixture.address();
     assert.ok(address && typeof address !== 'string');
-    await writeFile(
-      join(config, 'config.toml'),
-      [
-        'model = "fixture"',
-        'model_provider = "fixture"',
-        'web_search = "disabled"',
-        'check_for_update_on_startup = false',
-        '[analytics]',
-        'enabled = false',
-        '[model_providers.fixture]',
-        'name = "Loopback fixture"',
-        'base_url = "http://127.0.0.1:' + address.port + '/v1"',
-        'wire_api = "responses"',
-        'requires_openai_auth = false',
-        'stream_max_retries = 0',
-        'request_max_retries = 0',
-      ].join('\n'),
-    );
+    await writeFile(join(config, 'config.toml'), codexFixtureConfig(address.port));
     const peers: Peer[] = [];
     const stopRuntimes: (() => Promise<void>)[] = [];
     const launch = async () => {

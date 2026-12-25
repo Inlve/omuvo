@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,11 @@ import { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
+import {
+  codexFixtureConfig,
+  streamResponsesSse,
+  type ResponsesSseStream,
+} from '../fixtures/responses-server.ts';
 import { electronPath, manageChild, startRustRuntime } from '../start.ts';
 import { installClaudeFixture } from './claude-model.ts';
 import { installPidWrapper } from './native-process.ts';
@@ -43,7 +48,7 @@ async function initialWorkbench(browser: Browser): Promise<Page> {
 async function installModelFixture(
   root: string,
   cleanup: Array<() => Promise<unknown>>,
-  signals: { count: number; stream?: ReturnType<typeof streamModelReply> },
+  signals: { count: number; stream?: ResponsesSseStream },
 ) {
   const server = createServer(async (request, response) => {
     for await (const _chunk of request) {
@@ -53,7 +58,11 @@ async function installModelFixture(
       return;
     }
     signals.count += 1;
-    signals.stream = streamModelReply(response);
+    signals.stream = streamResponsesSse(response, {
+      itemId: 'acceptance-output',
+      responseId: 'acceptance-model-response',
+      initialText: 'Native acceptance response with **Markdown**.',
+    });
   });
   server.listen(0, '127.0.0.1');
   cleanup.push(
@@ -66,78 +75,7 @@ async function installModelFixture(
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  await writeFile(
-    join(root, 'config.toml'),
-    [
-      'model = "fixture"',
-      'model_provider = "fixture"',
-      'web_search = "disabled"',
-      'check_for_update_on_startup = false',
-      '[analytics]',
-      'enabled = false',
-      '[model_providers.fixture]',
-      'name = "Loopback fixture"',
-      'base_url = "http://127.0.0.1:' + address.port + '/v1"',
-      'wire_api = "responses"',
-      'requires_openai_auth = false',
-      'stream_max_retries = 0',
-      'request_max_retries = 0',
-    ].join('\n'),
-  );
-}
-
-function streamModelReply(response: ServerResponse) {
-  const initial = 'Native acceptance response with **Markdown**.';
-  let text = initial;
-  const item = {
-    id: 'acceptance-output',
-    type: 'message',
-    role: 'assistant',
-    status: 'completed',
-    content: [{ type: 'output_text', text: initial, annotations: [] }],
-  };
-  const result = {
-    id: 'acceptance-model-response',
-    object: 'response',
-    created_at: 1,
-    status: 'completed',
-    model: 'fixture',
-    output: [item],
-    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-  };
-  const send = (payload: object) => response.write('data: ' + JSON.stringify(payload) + '\n\n');
-  response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  send({ type: 'response.created', response: { ...result, status: 'in_progress', output: [] } });
-  send({
-    type: 'response.output_item.added',
-    output_index: 0,
-    item: { ...item, content: [], status: 'in_progress' },
-  });
-  send({
-    type: 'response.output_text.delta',
-    item_id: item.id,
-    output_index: 0,
-    content_index: 0,
-    delta: initial,
-  });
-  return {
-    append(delta: string) {
-      text += delta;
-      send({
-        type: 'response.output_text.delta',
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta,
-      });
-    },
-    complete() {
-      const updated = { ...item, content: [{ ...item.content[0], text }] };
-      send({ type: 'response.output_item.done', output_index: 0, item: updated });
-      send({ type: 'response.completed', response: { ...result, output: [updated] } });
-      response.end('data: [DONE]\n\n');
-    },
-  };
+  await writeFile(join(root, 'config.toml'), codexFixtureConfig(address.port));
 }
 
 export async function installScriptedCodex(
@@ -217,7 +155,7 @@ export async function bootstrap(
     no_proxy: '127.0.0.1,localhost',
     NO_PROXY: '127.0.0.1,localhost',
   };
-  const model: { count: number; stream?: ReturnType<typeof streamModelReply> } = { count: 0 };
+  const model: { count: number; stream?: ResponsesSseStream } = { count: 0 };
   let executable = process.env.OMUVO_TEST_CODEX ?? 'codex';
   if (mode === 'native') {
     await installModelFixture(codexHome, cleanup, model);

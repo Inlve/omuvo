@@ -2,7 +2,7 @@
 
 English · [简体中文](sessions.md)
 
-This contract is under design review. See the [common contract](core.en.md) for envelopes, error categories, and operation verification. See the [local session API](../conversations.en.md) for the current interface.
+This contract is under design review. See the [common contract](core.en.md) for envelopes, error categories, and operation verification.
 
 ## Sessions and sources of truth
 
