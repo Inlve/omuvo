@@ -5,8 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["server"]
+server = ["dep:axum"]
+
+[[bin]]
+name = "omuvo-runtime"
+path = "src/main.rs"
+required-features = ["server"]
+
 [dependencies]
-axum = { version = "0.8", features = ["http1", "ws"] }
+axum = { version = "0.8", features = ["http1", "ws"], optional = true }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 hmac = "0.12"

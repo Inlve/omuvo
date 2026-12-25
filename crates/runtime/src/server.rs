@@ -19,7 +19,6 @@ use axum::{
     routing::get,
 };
 use omuvo_protocol::{MAX_CONTROL_MESSAGE_BYTES, Message, decode_message};
-use omuvo_runtime::{Access, Runtime};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncReadExt,
@@ -28,6 +27,8 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
+
+use crate::{Access, Runtime};
 
 const PRINCIPAL: &str = "local-owner";
 const TICKET_LIFETIME: Duration = Duration::from_secs(300);
@@ -68,8 +69,16 @@ pub struct Ready {
 }
 
 impl Ready {
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
     pub fn access_url(&self) -> &str {
         &self.controllers[0]
+    }
+
+    pub fn observe_url(&self) -> &str {
+        &self.observer
     }
 
     pub fn metadata(&self) -> Value {

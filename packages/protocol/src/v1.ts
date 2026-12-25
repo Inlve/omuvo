@@ -2,6 +2,7 @@ import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
 import schema from '../schema/v1.json' with { type: 'json' };
 import {
+  ERROR_REASON_CODES,
   MAX_AGENT_COMMANDS,
   MAX_AGENT_EFFORTS,
   MAX_AGENT_MODELS,
@@ -20,9 +21,11 @@ import {
   MAX_SAVED_PROJECTS,
   MAX_SAVED_WORKSPACES,
   MAX_WORKBENCH_STATE_BYTES,
+  RECEIPT_REQUIRED_CAPABILITIES,
 } from './v1.generated.ts';
 import type {
   Capability,
+  ErrorReason,
   Message,
   ProfileStatus,
   SavedLayout,
@@ -162,24 +165,6 @@ function parseControlJson(bytes: Uint8Array): unknown {
   return JSON.parse(text);
 }
 
-const reasonCodes = {
-  invalid_cursor: 'invalid_request',
-  invalid_answer: 'invalid_request',
-  session_missing: 'not_found',
-  stale_revision: 'conflict',
-  session_busy: 'conflict',
-  native_session_occupied: 'conflict',
-  workspace_missing: 'conflict',
-  workspace_changed: 'conflict',
-  stale_turn: 'conflict',
-  turn_already_completed: 'conflict',
-  interaction_closed: 'conflict',
-  interaction_expired: 'conflict',
-  interaction_decision_denied: 'forbidden',
-  agent_capability_unavailable: 'unsupported_method',
-  agent_unavailable: 'unavailable',
-};
-
 function validTimestamp(value: string): boolean {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toISOString() === value;
@@ -214,11 +199,8 @@ function validScalarConstraints(value: unknown): boolean {
   });
 }
 
-function validError(error: {
-  code: string;
-  details?: { reason: keyof typeof reasonCodes };
-}): boolean {
-  return error.details === undefined || reasonCodes[error.details.reason] === error.code;
+function validError(error: { code: string; details?: { reason: ErrorReason } }): boolean {
+  return error.details === undefined || ERROR_REASON_CODES[error.details.reason] === error.code;
 }
 
 function distinct(values: readonly string[]): boolean {
@@ -229,16 +211,7 @@ function validCapabilities(capabilities: readonly Capability[]): boolean {
   return (
     distinct(capabilities) &&
     (capabilities.includes('Operation.get') ||
-      !capabilities.some((capability) =>
-        [
-          'Session.create',
-          'Turn.start',
-          'Turn.startImage',
-          'Turn.continueAfterUnknown',
-          'Turn.stop',
-          'Interaction.respond',
-        ].includes(capability),
-      ))
+      !capabilities.some((capability) => RECEIPT_REQUIRED_CAPABILITIES.includes(capability)))
   );
 }
 

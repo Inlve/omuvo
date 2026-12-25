@@ -2,6 +2,8 @@ mod agents;
 mod history;
 mod native;
 mod prompt;
+#[cfg(feature = "server")]
+pub mod server;
 mod state;
 mod store;
 mod workbench;
