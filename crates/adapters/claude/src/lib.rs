@@ -556,3 +556,65 @@ impl SessionCursor {
         format!("{}:{}", self.modified, self.id)
     }
 }
+
+#[cfg(all(test, unix))]
+mod reap_tests {
+    use super::*;
+    use tokio::process::Command;
+
+    #[tokio::test]
+    async fn reap_in_background_kills_child_removes_slot_and_marks_closed() {
+        let root = std::env::temp_dir().join(format!("omuvo-claude-reap-{}", Uuid::new_v4()));
+        let workspace = root.join("workspace");
+        let config = root.join("config");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        let directory = history::Directory::new(&config, &workspace).unwrap();
+        let (events, _rx) = mpsc::channel(4);
+        let adapter = ClaudeAdapter(Arc::new(Inner {
+            executable: PathBuf::from("claude"),
+            history: directory,
+            controls: None,
+            timeouts: TurnTimeouts::default(),
+            events,
+            sessions: Mutex::default(),
+        }));
+        let session = Uuid::new_v4();
+        let (turns, _turns_rx) = mpsc::channel(1);
+        let (closed_tx, closed_rx) = watch::channel(false);
+        {
+            let mut state = adapter.0.sessions.lock().unwrap();
+            state.reserved.insert(session, workspace.clone());
+            state.processes.insert(
+                session,
+                Process {
+                    cwd: workspace.clone(),
+                    turns,
+                    shutdown: None,
+                    closed: closed_rx.clone(),
+                    active: None,
+                    dispatched: HashSet::new(),
+                },
+            );
+        }
+        assert!(adapter.is_loaded(&session.to_string()).await.unwrap());
+        let turn_id = Id::new(Uuid::new_v4().to_string()).unwrap();
+        assert_eq!(
+            adapter
+                .start_turn(&session.to_string(), &turn_id, "hello", &workspace)
+                .await
+                .unwrap_err(),
+            Error::Busy
+        );
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        reap_in_background(Arc::downgrade(&adapter.0), session, child, closed_tx);
+        let mut rx = closed_rx;
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(|v| *v))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!adapter.is_loaded(&session.to_string()).await.unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

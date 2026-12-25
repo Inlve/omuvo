@@ -427,3 +427,56 @@ async fn untrusted_permission_sources_get_denial_without_approval() {
     assert!(!controls.take_follow_up());
     assert!(receive.try_recv().is_err());
 }
+
+#[test]
+fn valid_endpoint_accepts_http_and_https_only() {
+    for valid in [
+        "http://127.0.0.1:8080",
+        "https://api.example.com/v1",
+        "http://localhost:11434/api",
+    ] {
+        assert!(
+            valid_endpoint(std::ffi::OsStr::new(valid)),
+            "expected valid: {valid}"
+        );
+    }
+    for invalid in [
+        "",
+        "file:///etc/passwd",
+        "ftp://example.com",
+        "http://",
+        "https://",
+        "http://host /path",
+        " https://api.example.com",
+        "https://api.example.com\n",
+        "javascript:alert(1)",
+    ] {
+        assert!(
+            !valid_endpoint(std::ffi::OsStr::new(invalid)),
+            "expected invalid: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn safe_path_allows_unicode_brackets_and_at_while_blocking_secrets() {
+    let fixture = Fixture::new();
+    let workspace = &fixture.workspace;
+    for relative in ["apps/[id]/page.tsx", "@types/demo.d.ts", "文档/说明.md"] {
+        let full = workspace.join(relative);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, "ok").unwrap();
+        assert!(
+            fixture.target(relative).is_some(),
+            "expected safe: {relative}"
+        );
+    }
+    for blocked in [".env", "secret.txt", "id_rsa", "cert.pem", "../outside.txt"] {
+        assert!(
+            !safe_path(Path::new(blocked)),
+            "expected blocked: {blocked}"
+        );
+    }
+    assert!(!safe_path(Path::new("bad\nname.txt")));
+    assert!(!safe_path(Path::new("bad:name.txt")));
+}

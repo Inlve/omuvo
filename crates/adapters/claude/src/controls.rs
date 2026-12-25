@@ -42,7 +42,9 @@ impl Controls {
     pub(crate) fn from_environment(workspace: &Path) -> Result<Option<Arc<Self>>, Error> {
         env::var_os("OMUVO_CLAUDE_CONTROLS")
             .map(|config| {
-                if env::var_os("ANTHROPIC_BASE_URL").is_none_or(|endpoint| endpoint.is_empty()) {
+                if env::var_os("ANTHROPIC_BASE_URL")
+                    .is_none_or(|endpoint| !valid_endpoint(&endpoint))
+                {
                     return Err(Error::Unavailable);
                 }
                 Self::load(Path::new(&config), workspace).map(Arc::new)
@@ -236,6 +238,28 @@ impl Controls {
     }
 }
 
+fn valid_endpoint(value: &std::ffi::OsStr) -> bool {
+    let Some(endpoint) = value.to_str() else {
+        return false;
+    };
+    if endpoint.is_empty()
+        || endpoint.trim() != endpoint
+        || endpoint
+            .chars()
+            .any(|ch| ch.is_ascii_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    let Some(rest) = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
+}
+
 #[cfg(unix)]
 fn safe_path(path: &Path) -> bool {
     path.components().all(|component| {
@@ -246,10 +270,11 @@ fn safe_path(path: &Path) -> bool {
             return false;
         };
         let lowercase = name.to_ascii_lowercase();
-        !name.starts_with('.')
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-. ".contains(&byte))
+        !name.is_empty()
+            && !name.starts_with('.')
+            && !name
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | ':' | '\0'))
             && ![
                 "secret",
                 "password",

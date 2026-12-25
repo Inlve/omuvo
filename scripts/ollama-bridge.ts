@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-export const model = 'guoxuter/ov_intent_analysis_sft:v7_q8';
+export const model =
+  process.env.OMUVO_OLLAMA_MODEL?.trim() || 'guoxuter/ov_intent_analysis_sft:v7_q8';
 const api = 'http://127.0.0.1:11434/api/';
 const requestTimeoutMs = 60_000;
 const maxPromptBytes = 8192;
@@ -216,7 +217,14 @@ function run() {
 
   input.on('line', (line) => {
     if (line.length > maxFrameBytes) return input.close();
-    const request = JSON.parse(line) as Request;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const request = parsed as Request;
     if (request.id === undefined) return;
     const reply = (result: object) => emit({ id: request.id, result });
     const reject = (code: number, message: string) =>

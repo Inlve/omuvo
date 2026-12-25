@@ -69,6 +69,7 @@ impl CodexAdapter {
     ) -> Result<(Self, mpsc::Receiver<Event>), NativeError> {
         let mut command = Command::new(executable.as_ref());
         command.args(["app-server", "--listen", "stdio://"]);
+        scrub_omuvo_env(&mut command, std::env::vars_os());
         Self::connect(command, Duration::from_secs(30)).await
     }
 
@@ -338,4 +339,71 @@ fn path(path: &Path) -> Result<&str, Error> {
     path.to_str()
         .filter(|_| path.is_absolute())
         .ok_or(Error::InvalidRequest)
+}
+
+fn scrub_omuvo_env(
+    command: &mut Command,
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) {
+    for (key, _) in vars {
+        let name = key.to_string_lossy();
+        if name
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("omuvo_"))
+            && !matches!(
+                name.as_ref(),
+                "OMUVO_OLLAMA_WORKSPACE"
+                    | "OMUVO_OLLAMA_MODEL"
+                    | "OMUVO_TEST_IMAGE_AGENT"
+                    | "OMUVO_TEST_IMAGE_FIXTURE"
+            )
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn scrubs_omuvo_vars_except_ollama_and_fixture_overrides() {
+        let mut cmd = Command::new("codex");
+        scrub_omuvo_env(
+            &mut cmd,
+            [
+                (OsString::from("OMUVO_URL"), OsString::from("http://x")),
+                (
+                    OsString::from("OMUVO_CLAUDE_CONTROLS"),
+                    OsString::from("/tmp/c"),
+                ),
+                (
+                    OsString::from("OMUVO_OLLAMA_WORKSPACE"),
+                    OsString::from("/tmp/ws"),
+                ),
+                (
+                    OsString::from("OMUVO_OLLAMA_MODEL"),
+                    OsString::from("local-model"),
+                ),
+                (
+                    OsString::from("OMUVO_TEST_IMAGE_AGENT"),
+                    OsString::from("omuvo/0.172.0 (fixture)"),
+                ),
+                (
+                    OsString::from("OMUVO_TEST_IMAGE_FIXTURE"),
+                    OsString::from("png"),
+                ),
+                (OsString::from("PATH"), OsString::from("/usr/bin")),
+            ],
+        );
+        let removed: Vec<_> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|&(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(removed, vec!["OMUVO_CLAUDE_CONTROLS", "OMUVO_URL"]);
+    }
 }
