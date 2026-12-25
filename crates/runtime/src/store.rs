@@ -58,10 +58,13 @@ impl Store {
 
         let db_path = path.join("runtime.sqlite3");
         secure_database_file(&db_path)?;
+        secure_optional_sidecar(&path.join("runtime.sqlite3-wal"))?;
+        secure_optional_sidecar(&path.join("runtime.sqlite3-shm"))?;
         let db = Connection::open(&db_path).map_err(|_| StartupError::State)?;
         db.execute_batch(
-            "PRAGMA journal_mode = DELETE;
-             PRAGMA synchronous = FULL;
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, native TEXT NOT NULL UNIQUE);
              CREATE TABLE IF NOT EXISTS active_turns (session TEXT PRIMARY KEY, turn TEXT NOT NULL, native TEXT);
@@ -123,6 +126,11 @@ impl Store {
         native: &str,
         assigned: Option<&Id>,
     ) -> rusqlite::Result<Id> {
+        if assigned.is_none()
+            && let Some(existing) = self.known_session(profile, native)?
+        {
+            return Ok(existing);
+        }
         let id = assigned.cloned().unwrap_or_else(new_id);
         self.db.execute(
             "INSERT OR IGNORE INTO sessions (id, profile, native) VALUES (?1, ?2, ?3)",
@@ -130,6 +138,56 @@ impl Store {
         )?;
         self.known_session(profile, native)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    pub fn ensure_sessions(&self, entries: &[(&Id, &str)]) -> rusqlite::Result<Vec<Id>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut resolved: Vec<Option<Id>> = Vec::with_capacity(entries.len());
+        let mut missing = Vec::new();
+        {
+            let mut query = self
+                .db
+                .prepare("SELECT id FROM sessions WHERE profile=?1 AND native=?2")?;
+            for (index, (profile, native)) in entries.iter().enumerate() {
+                let existing = query
+                    .query_row(params![profile.as_str(), native], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .optional()?
+                    .map(|value| Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery))
+                    .transpose()?;
+                if existing.is_none() {
+                    missing.push(index);
+                }
+                resolved.push(existing);
+            }
+        }
+        if !missing.is_empty() {
+            let transaction = self.db.unchecked_transaction()?;
+            {
+                let mut insert = transaction.prepare(
+                    "INSERT OR IGNORE INTO sessions (id, profile, native) VALUES (?1, ?2, ?3)",
+                )?;
+                let mut lookup = transaction
+                    .prepare("SELECT id FROM sessions WHERE profile=?1 AND native=?2")?;
+                for index in missing {
+                    let (profile, native) = entries[index];
+                    let id = new_id();
+                    insert.execute(params![id.as_str(), profile.as_str(), native])?;
+                    let value: String =
+                        lookup.query_row(params![profile.as_str(), native], |row| row.get(0))?;
+                    resolved[index] =
+                        Some(Id::new(value).map_err(|_| rusqlite::Error::InvalidQuery)?);
+                }
+            }
+            transaction.commit()?;
+        }
+        resolved
+            .into_iter()
+            .map(|id| id.ok_or(rusqlite::Error::QueryReturnedNoRows))
+            .collect()
     }
 
     pub fn known_session(&self, profile: &Id, native: &str) -> rusqlite::Result<Option<Id>> {
@@ -539,6 +597,12 @@ impl Store {
     }
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 fn decode_workbench_state(payload: &str) -> rusqlite::Result<WorkbenchState> {
     if payload.len() > MAX_WORKBENCH_STATE_BYTES {
         return Err(rusqlite::Error::InvalidQuery);
@@ -674,6 +738,29 @@ fn secure_database_file(path: &Path) -> Result<(), StartupError> {
                     .open(path)
                     .map_err(|_| StartupError::State)?;
             }
+            Err(_) => return Err(StartupError::State),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn secure_optional_sidecar(path: &Path) -> Result<(), StartupError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(StartupError::State);
+                }
+                if metadata.mode() & 0o077 != 0 {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                        .map_err(|_| StartupError::State)?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(StartupError::State),
         }
     }
@@ -1037,6 +1124,35 @@ mod tests {
         fs::rename(&db_path, &target).unwrap();
         symlink(&target, &db_path).unwrap();
         assert!(matches!(Store::open(&path), Err(StartupError::State)));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn wal_mode_checkpoints_cleanly_and_ensure_sessions_batches_idempotently() {
+        let path = std::env::temp_dir().join(format!("omuvo-wal-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        let mode: String = store
+            .db
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        let p = Id::new("codex").unwrap();
+        let ids = store
+            .ensure_sessions(&[(&p, "n1"), (&p, "n2"), (&p, "n1")])
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[2]);
+        assert_ne!(ids[0], ids[1]);
+        let again = store.ensure_sessions(&[(&p, "n1"), (&p, "n2")]).unwrap();
+        assert_eq!(again, vec![ids[0].clone(), ids[1].clone()]);
+        drop(store);
+
+        let reader = Connection::open(path.join("runtime.sqlite3")).unwrap();
+        let count: u32 = reader
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+        drop(reader);
         fs::remove_dir_all(path).unwrap();
     }
 }

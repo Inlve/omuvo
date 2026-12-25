@@ -242,7 +242,9 @@ async fn security(State(state): State<ServerState>, request: Request, next: Next
         StatusCode::FORBIDDEN.into_response()
     };
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -354,12 +356,18 @@ async fn asset(State(state): State<ServerState>, request: Request) -> Response {
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
+    let cache_control = if relative_path.starts_with("assets/") {
+        HeaderValue::from_static("private, max-age=31536000, immutable")
+    } else {
+        HeaderValue::from_static("no-store")
+    };
     if request.method() == Method::HEAD {
         return (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
                 (header::CONTENT_LENGTH, HeaderValue::from(metadata.len())),
+                (header::CACHE_CONTROL, cache_control),
             ],
         )
             .into_response();
@@ -377,7 +385,14 @@ async fn asset(State(state): State<ServerState>, request: Request) -> Response {
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-    ([(header::CONTENT_TYPE, mime)], Body::from(bytes)).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        Body::from(bytes),
+    )
+        .into_response()
 }
 
 async fn upgrade(
@@ -401,9 +416,10 @@ async fn upgrade(
     let Ok(slot) = Arc::clone(&state.sockets).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok((mut connection, mut outbound)) = state.runtime.connect(PRINCIPAL, access) else {
+    let Ok((connection, mut outbound)) = state.runtime.connect(PRINCIPAL, access) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let connection = Arc::new(connection);
     let timeouts = state.timeouts;
     upgrade
         .read_buffer_size(MAX_CONTROL_MESSAGE_BYTES)
@@ -414,21 +430,64 @@ async fn upgrade(
         .on_upgrade(move |mut socket| async move {
             let _slot = slot;
             let _observe_slot = observe_slot;
-            let (dispatch, mut incoming) = mpsc::channel(REQUEST_QUEUE);
+            let (control_tx, mut control_rx) = mpsc::channel::<ProtocolRequest>(REQUEST_QUEUE);
+            let (read_tx, mut read_rx) = mpsc::channel::<ProtocolRequest>(REQUEST_QUEUE);
             let (done, mut closed) = oneshot::channel();
+            let control_connection = Arc::clone(&connection);
+            let read_connection = Arc::clone(&connection);
+            let (handshake_done, handshake_ready) = oneshot::channel::<()>();
             tokio::spawn(async move {
+                let mut handshake_tx = Some(handshake_done);
                 loop {
                     tokio::select! {
                         biased;
                         _ = &mut closed => break,
-                        request = incoming.recv() => {
+                        request = control_rx.recv() => {
                             let Some(request) = request else { break };
-                            if !connection.request(request).await {
+                            let is_hello = matches!(request, ProtocolRequest::Hello { .. });
+                            if !control_connection.request(request).await {
                                 break;
+                            }
+                            if is_hello
+                                && let Some(tx) = handshake_tx.take()
+                            {
+                                let _ = tx.send(());
                             }
                         }
                     }
                 }
+            });
+            tokio::spawn(async move {
+                if handshake_ready.await.is_err() {
+                    return;
+                }
+                let permits = Arc::new(Semaphore::new(4));
+                let mut tasks = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        biased;
+                        Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                            if !matches!(result, Ok(true)) {
+                                break;
+                            }
+                        }
+                        request = read_rx.recv() => {
+                            let Some(request) = request else { break };
+                            let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                                if !read_connection.request(request).await {
+                                    break;
+                                }
+                                continue;
+                            };
+                            let conn = Arc::clone(&read_connection);
+                            tasks.spawn(async move {
+                                let _permit = permit;
+                                conn.request(request).await
+                            });
+                        }
+                    }
+                }
+                tasks.abort_all();
             });
             let mut shutdown = state.shutdown;
             let mut handshaked = false;
@@ -475,10 +534,19 @@ async fn upgrade(
                                 pong_deadline = None;
                                 next_ping = TokioInstant::now() + timeouts.ping_interval;
                                 let Ok(Message::Request(request)) = decode_message(text.as_bytes()) else { break close_code::INVALID };
-                                if matches!(request, ProtocolRequest::Hello { .. }) {
+                                let is_hello = matches!(request, ProtocolRequest::Hello { .. });
+                                let is_slow_read = handshaked && matches!(
+                                    request,
+                                    ProtocolRequest::SessionList { .. }
+                                        | ProtocolRequest::SessionHistory { .. }
+                                        | ProtocolRequest::AgentInspect { .. }
+                                        | ProtocolRequest::WorkbenchRead { .. }
+                                );
+                                if is_hello {
                                     handshaked = true;
                                 }
-                                if dispatch.try_send(request).is_err() {
+                                let tx = if is_slow_read { &read_tx } else { &control_tx };
+                                if tx.try_send(request).is_err() {
                                     break close_code::POLICY;
                                 }
                             }
@@ -492,6 +560,7 @@ async fn upgrade(
                     }
                 }
             };
+            drop(read_tx);
             let _ = done.send(());
             close(&mut socket, reason).await;
         })
@@ -530,5 +599,194 @@ mod tests {
         let mut none_site = HeaderMap::new();
         none_site.insert("sec-fetch-site", HeaderValue::from_static("none"));
         assert!(valid_fetch_site(&none_site));
+    }
+
+    #[cfg(unix)]
+    async fn ws_connect(origin: &str, access_url: &str) -> tokio::net::TcpStream {
+        use tokio::io::AsyncWriteExt;
+
+        let authority = origin.strip_prefix("http://").unwrap();
+        let path_and_query = access_url.strip_prefix(origin).unwrap();
+        let mut bootstrap = tokio::net::TcpStream::connect(authority).await.unwrap();
+        bootstrap
+            .write_all(
+                format!(
+                    "GET {path_and_query} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut resp = Vec::new();
+        bootstrap.read_to_end(&mut resp).await.unwrap();
+        let text = String::from_utf8(resp).unwrap();
+        let set_cookie = text
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))
+            .unwrap();
+        let cookie = set_cookie.split(';').next().unwrap();
+
+        let mut ws = tokio::net::TcpStream::connect(authority).await.unwrap();
+        ws.write_all(
+            format!(
+                "GET /v1 HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\nCookie: {cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            ws.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101 "));
+        ws
+    }
+
+    #[cfg(unix)]
+    async fn ws_send_text(ws: &mut tokio::net::TcpStream, payload: &str) {
+        use tokio::io::AsyncWriteExt;
+
+        let bytes = payload.as_bytes();
+        let mut frame = vec![0x81u8];
+        if bytes.len() < 126 {
+            frame.push(0x80 | bytes.len() as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        }
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        frame.extend_from_slice(&mask);
+        for (i, b) in bytes.iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        ws.write_all(&frame).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn ws_recv_frame(ws: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
+        let mut header = [0u8; 2];
+        ws.read_exact(&mut header).await.unwrap();
+        let opcode = header[0] & 0x0f;
+        let len_code = header[1] & 0x7f;
+        let len = if len_code == 126 {
+            let mut ext = [0u8; 2];
+            ws.read_exact(&mut ext).await.unwrap();
+            u16::from_be_bytes(ext) as usize
+        } else {
+            len_code as usize
+        };
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            ws.read_exact(&mut body).await.unwrap();
+        }
+        (opcode, body)
+    }
+
+    #[cfg(unix)]
+    async fn start_timeout_server(
+        timeouts: ServerTimeouts,
+    ) -> (
+        PathBuf,
+        String,
+        String,
+        oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("omuvo-srv-to-{}", Uuid::new_v4()));
+        let web_root = root.join("web");
+        std::fs::create_dir_all(&web_root).unwrap();
+        std::fs::write(
+            web_root.join("index.html"),
+            "<!doctype html><title>t</title>",
+        )
+        .unwrap();
+        let executable = root.join("codex-fixture");
+        let fixture = include_str!("../tests/fixtures/core-native.mjs")
+            .replace(
+                "__OMUVO_WORKSPACE__",
+                &serde_json::to_string(&root).unwrap(),
+            )
+            .replace(
+                "__OMUVO_TEST_JOURNAL__",
+                &serde_json::to_string(&root.join("calls")).unwrap(),
+            )
+            .replace("__OMUVO_HISTORY__", "[]");
+        std::fs::write(&executable, fixture).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = Runtime::open(&executable, &root, &root.join("state"))
+            .await
+            .unwrap();
+        let prepared = prepare_with_timeouts(runtime, &web_root, timeouts)
+            .await
+            .unwrap();
+        let origin = prepared.ready.origin().to_owned();
+        let access_url = prepared.ready.access_url().to_owned();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = prepared
+                .serve(async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+        (root, origin, access_url, stop_tx, task)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closes_socket_when_handshake_or_pong_times_out() {
+        let (root, origin, access_url, stop, task) = start_timeout_server(ServerTimeouts {
+            handshake: Duration::from_millis(80),
+            ping_interval: Duration::from_secs(5),
+            pong: Duration::from_millis(80),
+        })
+        .await;
+        let mut ws = ws_connect(&origin, &access_url).await;
+        let (opcode, body) = timeout(Duration::from_secs(2), ws_recv_frame(&mut ws))
+            .await
+            .unwrap();
+        assert_eq!(opcode, 8);
+        assert_eq!(u16::from_be_bytes([body[0], body[1]]), close_code::POLICY);
+        let _ = stop.send(());
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(root);
+
+        let (root, origin, access_url, stop, task) = start_timeout_server(ServerTimeouts {
+            handshake: Duration::from_secs(5),
+            ping_interval: Duration::from_millis(80),
+            pong: Duration::from_millis(80),
+        })
+        .await;
+        let mut ws = ws_connect(&origin, &access_url).await;
+        let hello = json!({
+            "kind": "request",
+            "method": "Protocol.hello",
+            "requestId": "h1",
+            "params": { "supportedVersions": ["1"], "requestedCapabilities": ["Session.list"] }
+        });
+        ws_send_text(&mut ws, &hello.to_string()).await;
+        let mut saw_ping = false;
+        let close = timeout(Duration::from_secs(2), async {
+            loop {
+                let (opcode, body) = ws_recv_frame(&mut ws).await;
+                if opcode == 9 {
+                    saw_ping = true;
+                } else if opcode == 8 {
+                    break u16::from_be_bytes([body[0], body[1]]);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(saw_ping);
+        assert_eq!(close, close_code::AWAY);
+        let _ = stop.send(());
+        let _ = task.await;
+        let _ = std::fs::remove_dir_all(root);
     }
 }

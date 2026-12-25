@@ -34,34 +34,62 @@ pub(crate) struct Record {
     file: File,
 }
 
+const TAIL_CHUNK_BYTES: usize = 8 * 1024;
+
 impl Record {
     pub fn last_entry(&mut self) -> Result<Option<Id>, Error> {
         let size = self.file.metadata().map_err(|_| Error::Unavailable)?.len();
-        let offset = size.saturating_sub(HISTORY_BYTES);
-        self.file
-            .seek(SeekFrom::Start(offset))
-            .map_err(|_| Error::Unavailable)?;
-        let mut tail = Vec::new();
-        (&mut self.file)
-            .take(size - offset)
-            .read_to_end(&mut tail)
-            .map_err(|_| Error::Unavailable)?;
-        if tail.len() as u64 != size - offset
-            || tail.last() != Some(&b'\n')
-            || self.file.metadata().map_err(|_| Error::Unavailable)?.len() != size
-        {
+        if size == 0 {
             return Err(Error::Unavailable);
         }
-        tail.pop();
-        let line_start = match tail.iter().rposition(|byte| *byte == b'\n') {
-            Some(index) => index + 1,
-            None if offset == 0 => 0,
-            None => return Err(Error::Capacity),
-        };
-        let entry: Value =
-            serde_json::from_slice(&tail[line_start..]).map_err(|_| Error::Unavailable)?;
+        let floor = size.saturating_sub(HISTORY_BYTES);
+        let mut cursor = size;
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        let mut stripped_trailing_newline = false;
+        let mut found_boundary = false;
+
+        while cursor > floor {
+            let start = cursor.saturating_sub(TAIL_CHUNK_BYTES as u64).max(floor);
+            let len = (cursor - start) as usize;
+            self.file
+                .seek(SeekFrom::Start(start))
+                .map_err(|_| Error::Unavailable)?;
+            let mut buffer = vec![0u8; len];
+            self.file
+                .read_exact(&mut buffer)
+                .map_err(|_| Error::Unavailable)?;
+            let slice = if !stripped_trailing_newline {
+                if buffer.last() != Some(&b'\n') {
+                    return Err(Error::Unavailable);
+                }
+                stripped_trailing_newline = true;
+                &buffer[..buffer.len() - 1]
+            } else {
+                &buffer[..]
+            };
+            if let Some(index) = slice.iter().rposition(|byte| *byte == b'\n') {
+                chunks.push(slice[index + 1..].to_vec());
+                found_boundary = true;
+                cursor = start + index as u64 + 1;
+                break;
+            }
+            chunks.push(slice.to_vec());
+            cursor = start;
+        }
+        if self.file.metadata().map_err(|_| Error::Unavailable)?.len() != size {
+            return Err(Error::Unavailable);
+        }
+        if !found_boundary && floor > 0 {
+            return Err(Error::Capacity);
+        }
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        let mut last_line = Vec::with_capacity(total);
+        for chunk in chunks.into_iter().rev() {
+            last_line.extend_from_slice(&chunk);
+        }
+        let entry: Value = serde_json::from_slice(&last_line).map_err(|_| Error::Unavailable)?;
         if entry["type"] == "session" {
-            return if offset == 0 && line_start == 0 {
+            return if !found_boundary && cursor == 0 {
                 Ok(None)
             } else {
                 Err(Error::Unavailable)
@@ -540,4 +568,75 @@ pub(crate) fn project_key(path: &Path) -> String {
             .trim_start_matches(['/', '\\'])
             .replace(['/', '\\', ':'], "-")
     )
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_record(contents: &[u8]) -> (PathBuf, Record) {
+        let dir = std::env::temp_dir().join(format!("omuvo-pi-tail-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        fs::write(&path, contents).unwrap();
+        let file = File::open(&path).unwrap();
+        let record = Record {
+            session: NativeSession {
+                id: Uuid::new_v4().to_string(),
+                directory: None,
+                title: None,
+                model: None,
+                created_at: None,
+                updated_at: None,
+            },
+            path: path.clone(),
+            file,
+        };
+        (dir, record)
+    }
+
+    #[test]
+    fn last_entry_scans_backward_across_chunks_and_enforces_invariants() {
+        let header = "{\"type\":\"session\",\"version\":3}\n";
+        let (dir, mut record) = make_record(header.as_bytes());
+        assert_eq!(record.last_entry().unwrap(), None);
+        let _ = fs::remove_dir_all(dir);
+
+        let (dir, mut record) = make_record(b"");
+        assert!(matches!(record.last_entry(), Err(Error::Unavailable)));
+        let _ = fs::remove_dir_all(dir);
+
+        let (dir, mut record) = make_record(b"{\"id\":\"a1b2c3d4\",\"type\":\"message\"}");
+        assert!(matches!(record.last_entry(), Err(Error::Unavailable)));
+        let _ = fs::remove_dir_all(dir);
+
+        // Multi-chunk file (>32 KiB) with short final line
+        let mut buf = Vec::from(header.as_bytes());
+        let padding = "x".repeat(4096);
+        for i in 0..9 {
+            writeln!(
+                buf,
+                "{{\"id\":\"{:08x}\",\"type\":\"message\",\"pad\":\"{padding}\"}}",
+                i + 1
+            )
+            .unwrap();
+        }
+        buf.extend_from_slice(b"{\"id\":\"deadbeef\",\"type\":\"message\"}\n");
+        let (dir, mut record) = make_record(&buf);
+        assert_eq!(record.last_entry().unwrap().unwrap().as_str(), "deadbeef");
+        let _ = fs::remove_dir_all(dir);
+
+        // Single final line spanning multiple 8 KiB chunks (>20 KiB)
+        let mut buf = Vec::from(header.as_bytes());
+        let long_text = "y".repeat(20_000);
+        writeln!(
+            buf,
+            "{{\"id\":\"cafebabe\",\"type\":\"message\",\"text\":\"{long_text}\"}}"
+        )
+        .unwrap();
+        let (dir, mut record) = make_record(&buf);
+        assert_eq!(record.last_entry().unwrap().unwrap().as_str(), "cafebabe");
+        let _ = fs::remove_dir_all(dir);
+    }
 }
