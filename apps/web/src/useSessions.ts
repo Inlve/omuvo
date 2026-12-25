@@ -9,10 +9,23 @@ export function useRuntime(client: RuntimeClient) {
   useEffect(() => {
     const unwatch = client.watchState(setConnection);
     const connect = () => client.connect();
+    const onVisible = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        client.state.status === 'disconnected' &&
+        !['unauthenticated', 'forbidden', 'incompatible_version'].includes(
+          client.state.error?.code ?? '',
+        )
+      ) {
+        client.connect();
+      }
+    };
     connect();
     window.addEventListener('online', connect);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener('online', connect);
+      document.removeEventListener('visibilitychange', onVisible);
       unwatch();
       client.close();
     };
@@ -58,6 +71,7 @@ export function useSessions(client: RuntimeClient, available: boolean) {
     setSessions((current) => {
       const found = current.findIndex((item) => item.sessionId === session.sessionId);
       if (found < 0) return [session, ...current];
+      if (current[found] === session) return current;
       return current.map((item) => (item.sessionId === session.sessionId ? session : item));
     });
   }, []);

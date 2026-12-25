@@ -53,6 +53,9 @@ const components: Components = {
 };
 
 const MathMarkdown = lazy(() => import('./MathMarkdown'));
+const remarkPlugins = [remarkGfm];
+const streamingRehypePlugins: never[] = [];
+const rehypePlugins = [rehypeHighlight];
 
 const RenderMarkdown = memo(function RenderMarkdown({
   text,
@@ -64,8 +67,8 @@ const RenderMarkdown = memo(function RenderMarkdown({
   const content = (
     <Markdown
       skipHtml
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={streaming ? [] : [rehypeHighlight]}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={streaming ? streamingRehypePlugins : rehypePlugins}
       components={components}
     >
       {text}
@@ -287,6 +290,7 @@ export function Conversation({
   const viewport = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
+  const scrollFrame = useRef<number | null>(null);
   const pendingAnchor = useRef(readingPositions.get(sessionId)?.itemId);
   const [observedReadingStatus, setReadingStatus] = useState(() => readingPositions.get(sessionId));
   const readingStatus =
@@ -426,6 +430,10 @@ export function Conversation({
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('focus', restore);
     return () => {
+      if (scrollFrame.current !== null) {
+        cancelAnimationFrame(scrollFrame.current);
+        scrollFrame.current = null;
+      }
       resize.disconnect();
       document.removeEventListener('visibilitychange', restore);
       window.removeEventListener('focus', restore);
@@ -456,9 +464,14 @@ export function Conversation({
           const restored = restoredScrollTop.current === node.scrollTop;
           restoredScrollTop.current = undefined;
           if (restored) return;
-          const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-          remember(node, follow);
-          if (follow) onReadLatest();
+          if (scrollFrame.current !== null) return;
+          scrollFrame.current = requestAnimationFrame(() => {
+            scrollFrame.current = null;
+            if (!whenVisible(node)) return;
+            const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+            remember(node, follow);
+            if (follow) onReadLatest();
+          });
         }}
       >
         <div ref={timeline} className="timeline">

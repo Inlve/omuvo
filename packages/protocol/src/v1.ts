@@ -68,8 +68,7 @@ function invalidRequest(): never {
   throw new Error('invalid_request');
 }
 
-function parseControlJson(bytes: Uint8Array): unknown {
-  const text = decoder.decode(bytes);
+function parseControlJsonText(text: string): unknown {
   const token =
     /[ \t\r\n]*("(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|[{}[\]:,]|true|false|null|-?(?:0|[1-9][0-9]*))/y;
   let next = token.exec(text);
@@ -444,17 +443,140 @@ function validMessage(message: Message): boolean {
   return true;
 }
 
+const ACTIVITY_STATUSES = new Set([
+  'starting',
+  'running',
+  'stopping',
+  'completed',
+  'stopped',
+  'failed',
+  'unknown',
+]);
+const ACTIVITY_ATTENTIONS = new Set(['approval', 'input']);
+const ACTIVITY_DATA_KEYS = new Set(['sessionId', 'turnId', 'status', 'attention']);
+const SEQUENCE_PATTERN = /^(?:0|[1-9][0-9]{0,19})$/u;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1;
+}
+
+function isValidSequence(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    SEQUENCE_PATTERN.test(value) &&
+    (value.length < largestSequence.length || value <= largestSequence)
+  );
+}
+
+function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(record);
+  if (own.length !== keys.length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(record, key)) return false;
+  }
+  return true;
+}
+
+function isValidHotEvent(value: unknown): value is Message {
+  if (!isPlainRecord(value) || value.kind !== 'event') return false;
+  if (value.event === 'Session.changed') {
+    if (
+      !hasExactKeys(value, ['kind', 'event', 'subscriptionId', 'epoch', 'seq', 'cursor', 'data'])
+    ) {
+      return false;
+    }
+    if (
+      !isNonEmptyString(value.subscriptionId) ||
+      !isNonEmptyString(value.epoch) ||
+      !isValidSequence(value.seq) ||
+      !isNonEmptyString(value.cursor) ||
+      !isPlainRecord(value.data) ||
+      !hasExactKeys(value.data, ['sessionId', 'changes']) ||
+      !isNonEmptyString(value.data.sessionId) ||
+      !Array.isArray(value.data.changes) ||
+      value.data.changes.length === 0
+    ) {
+      return false;
+    }
+    for (const change of value.data.changes) {
+      if (
+        !isPlainRecord(change) ||
+        change.kind !== 'item_text_appended' ||
+        !hasExactKeys(change, ['kind', 'itemId', 'text', 'truncated']) ||
+        !isNonEmptyString(change.itemId) ||
+        typeof change.text !== 'string' ||
+        typeof change.truncated !== 'boolean'
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value.event === 'Session.activity') {
+    if (!hasExactKeys(value, ['kind', 'event', 'data']) || !isPlainRecord(value.data)) {
+      return false;
+    }
+    const data = value.data;
+    if (!Object.hasOwn(data, 'sessionId') || !isNonEmptyString(data.sessionId)) {
+      return false;
+    }
+    for (const key of Object.keys(data)) {
+      if (!ACTIVITY_DATA_KEYS.has(key)) return false;
+    }
+    if (Object.hasOwn(data, 'turnId') && !isNonEmptyString(data.turnId)) return false;
+    if (
+      Object.hasOwn(data, 'status') &&
+      (typeof data.status !== 'string' || !ACTIVITY_STATUSES.has(data.status))
+    ) {
+      return false;
+    }
+    if (
+      Object.hasOwn(data, 'attention') &&
+      (typeof data.attention !== 'string' || !ACTIVITY_ATTENTIONS.has(data.attention))
+    ) {
+      return false;
+    }
+    return validActivity(data as SessionActivity);
+  }
+  return false;
+}
+
+function validateDecoded(value: unknown): Message {
+  if (isValidHotEvent(value)) {
+    return value;
+  }
+  if (validator.validate(value).valid && validMessage(value as Message)) {
+    return value as Message;
+  }
+  return invalidRequest();
+}
+
+export function decodeControlText(text: string): Message {
+  if (
+    text.length > MAX_CONTROL_MESSAGE_BYTES ||
+    (text.length * 3 > MAX_CONTROL_MESSAGE_BYTES &&
+      encoder.encode(text).byteLength > MAX_CONTROL_MESSAGE_BYTES)
+  ) {
+    throw new Error('resource_exhausted');
+  }
+  try {
+    return validateDecoded(parseControlJsonText(text));
+  } catch {
+    return invalidRequest();
+  }
+}
+
 export function decodeControlMessage(bytes: Uint8Array): Message {
   if (bytes.byteLength > MAX_CONTROL_MESSAGE_BYTES) {
     throw new Error('resource_exhausted');
   }
   try {
-    const value = parseControlJson(bytes);
-    if (validator.validate(value).valid && validMessage(value as Message)) {
-      return value as Message;
-    }
+    return validateDecoded(parseControlJsonText(decoder.decode(bytes)));
   } catch {
     return invalidRequest();
   }
-  return invalidRequest();
 }

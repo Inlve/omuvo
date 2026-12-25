@@ -5,7 +5,7 @@ import {
   type ActivityEvent,
   type AgentInspectResult,
   type AgentProfile,
-  decodeControlMessage,
+  decodeControlText,
   MAX_CONTROL_MESSAGE_BYTES,
   type Capability,
   type Event as SessionEvent,
@@ -425,6 +425,7 @@ export class RuntimeClient {
       }
 
       const deadline = Date.now() + this.recoveryTimeout;
+      let pollDelay = this.retryDelay;
       while (!signal.aborted) {
         if (receipt) {
           if (
@@ -459,7 +460,8 @@ export class RuntimeClient {
               break;
           }
         }
-        await pause(Math.min(this.retryDelay, remaining), signal);
+        await pause(Math.min(pollDelay, remaining), signal);
+        pollDelay = Math.min(pollDelay * 2, 2_000);
       }
       throw new RequestError(
         '无法确认操作结果，请查询原始操作回执',
@@ -546,7 +548,7 @@ export class RuntimeClient {
       ) {
         throw invalidResponse();
       }
-      const message = decodeControlMessage(encoder.encode(data));
+      const message = decodeControlText(data);
       if (message.kind === 'event') {
         if (message.event === 'Session.activity') this.applyActivity(message);
         else this.applyEvent(connection, message);
@@ -610,15 +612,12 @@ export class RuntimeClient {
     }
     const requestId = crypto.randomUUID();
     const raw = JSON.stringify({ kind: 'request', requestId, ...request });
-    const encoded = encoder.encode(raw);
-    if (
-      encoded.byteLength >
-      (connection.hello?.limits.maxControlMessageBytes ?? MAX_CONTROL_MESSAGE_BYTES)
-    ) {
+    const limit = connection.hello?.limits.maxControlMessageBytes ?? MAX_CONTROL_MESSAGE_BYTES;
+    if (raw.length > limit || (raw.length * 3 > limit && encoder.encode(raw).byteLength > limit)) {
       throw fault('request_too_large', '请求超过运行层消息大小限制');
     }
     try {
-      decodeControlMessage(encoded);
+      decodeControlText(raw);
     } catch {
       throw fault('invalid_request', '请求不符合运行层契约');
     }

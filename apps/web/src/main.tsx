@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AlertCircle, GitCompare, PanelLeftOpen } from 'lucide-react';
 import { RuntimeClient } from '@omuvo/client';
@@ -82,6 +82,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const [focusVersion, setFocusVersion] = useState(0);
   const selected = useRef(currentId);
   const selectionVersion = useRef(0);
+  const narrowRef = useRef(narrow);
+  useLayoutEffect(() => {
+    narrowRef.current = narrow;
+  }, [narrow]);
 
   const connection = useRuntime(client);
   const { badges, markRead } = useSessionActivity(client);
@@ -206,7 +210,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const authorizedSessionId =
     view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
 
-  function choose(id: string | null) {
+  const choose = useCallback((id: string | null) => {
     selectionVersion.current++;
     if (!id) setLastSessionId(undefined);
     if (selected.current !== id) {
@@ -218,8 +222,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       setCurrentId(id);
       setFocusVersion(0);
     }
-    if (narrow) setOpen(false);
-  }
+    if (narrowRef.current) setOpen(false);
+  }, []);
 
   const {
     running,
@@ -282,14 +286,17 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const modelStatus = observedModel
     ? labels[observedModel.source] + ': ' + observedModel.name
     : undefined;
-  const preferences: Preferences = {
-    ...organization.saved,
-    layout: { ...layout, ...sidebarPreferences, sendShortcut },
-    positions,
-    ...(lastSessionId ? { lastSessionId } : {}),
-  };
+  const preferences = useMemo<Preferences>(
+    () => ({
+      ...organization.saved,
+      layout: { ...layout, ...sidebarPreferences, sendShortcut },
+      positions,
+      ...(lastSessionId ? { lastSessionId } : {}),
+    }),
+    [layout, lastSessionId, organization.saved, positions, sendShortcut, sidebarPreferences],
+  );
 
-  function hasGroupDraft(ownerId: string) {
+  const hasGroupDraftImpl = (ownerId: string) => {
     const groupKey = 'draft:' + ownerId;
     const groupDraft = drafts.get(groupKey);
     return Boolean(
@@ -303,12 +310,27 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         (organization.location?.workspaceId === ownerId ||
           organization.location?.projectId === ownerId)),
     );
-  }
+  };
+  const hasGroupDraftRef = useRef(hasGroupDraftImpl);
+  useLayoutEffect(() => {
+    hasGroupDraftRef.current = hasGroupDraftImpl;
+  });
+  const hasGroupDraft = useCallback((ownerId: string) => hasGroupDraftRef.current(ownerId), []);
+
+  const draftRef = useRef(draft);
+  useLayoutEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  const authorizedSessionIdRef = useRef(authorizedSessionId);
+  useLayoutEffect(() => {
+    authorizedSessionIdRef.current = authorizedSessionId;
+  }, [authorizedSessionId]);
 
   function applyBlock(state: WorkbenchState) {
     if (organization.hasPendingAssignments) return 'assignment';
     if (organization.attachment) return 'attachment';
-    if (removesProtectedOwners(organization.saved.workspaces, state.workspaces, hasGroupDraft))
+    if (removesProtectedOwners(organization.saved.workspaces, state.workspaces, hasGroupDraftImpl))
       return 'draft';
   }
 
@@ -350,10 +372,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     (state) => !applyBlock(state),
   );
 
-  function rememberReadingPosition(sessionId: string, itemId?: string, offset = 0) {
-    if (authorizedSessionId !== sessionId) return;
+  const rememberReadingPosition = useCallback((sessionId: string, itemId?: string, offset = 0) => {
+    if (authorizedSessionIdRef.current !== sessionId) return;
     setPositions((current) => rememberPosition(current, sessionId, itemId, offset));
-  }
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -378,6 +400,12 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     };
   }, [authorizedSessionId]);
 
+  const updateDraft = useCallback((target: string, update: (previous: Draft) => Draft) => {
+    setDrafts((previous) =>
+      new Map(previous).set(target, update(previous.get(target) ?? emptyDraft)),
+    );
+  }, []);
+
   function changeDraft(text: string) {
     updateDraft(key, (previous) => ({
       ...previous,
@@ -398,23 +426,32 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       }));
       setFocusVersion((number) => number + 1);
     },
-    [key],
+    [key, updateDraft],
   );
 
-  function updateDraft(target: string, update: (previous: Draft) => Draft) {
-    setDrafts((previous) =>
-      new Map(previous).set(target, update(previous.get(target) ?? emptyDraft)),
-    );
-  }
+  const editMessage = useCallback(
+    (text: string) => {
+      const current = draftRef.current;
+      if (hasDraft(current) || current.importing) {
+        setNotice(key, { text: labels.existingDraft });
+        return;
+      }
+      updateDraft(key, (previous) => ({ ...previous, text, editing: true }));
+      setFocusVersion((number) => number + 1);
+    },
+    [key, setNotice, updateDraft],
+  );
 
-  function editMessage(text: string) {
-    if (hasDraft(draft) || draft.importing) {
-      setNotice(key, { text: labels.existingDraft });
-      return;
-    }
-    updateDraft(key, (previous) => ({ ...previous, text, editing: true }));
+  const handleNew = useCallback(() => {
+    choose(null);
     setFocusVersion((number) => number + 1);
-  }
+  }, [choose]);
+
+  const updateSidebarPreferences = useCallback(
+    (value: Partial<typeof sidebarPreferences>) =>
+      setSidebarPreferences((current) => ({ ...current, ...value })),
+    [],
+  );
 
   function importFiles(files: File[], selection: 'files' | 'directory') {
     if (draft.importing || inflight.current.has(key)) return;
@@ -570,10 +607,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           currentId={currentId}
           open={open}
           setOpen={setOpen}
-          onNew={() => {
-            choose(null);
-            setFocusVersion((number) => number + 1);
-          }}
+          onNew={handleNew}
           onSelect={choose}
           listing={list.listing}
           canList={canList}
@@ -584,9 +618,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           organization={organization}
           hasGroupDraft={hasGroupDraft}
           preferences={sidebarPreferences}
-          updatePreferences={(value) =>
-            setSidebarPreferences((current) => ({ ...current, ...value }))
-          }
+          updatePreferences={updateSidebarPreferences}
         />
       }
     >

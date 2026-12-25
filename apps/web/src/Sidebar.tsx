@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   ChevronRight,
   Folder,
@@ -50,7 +50,7 @@ function activityDate({ updatedAt, createdAt }: SessionSummary) {
   return undefined;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   localModelFixture,
   sessions,
   badges,
@@ -75,27 +75,35 @@ export function Sidebar({
   const [menu, setMenu] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const search = query.trim().toLocaleLowerCase();
-  const visible = sessions.filter((session) => {
-    const assigned = organization.assignments[session.sessionId];
-    const workspace = organization.workspaces.find(({ id }) => id === assigned?.workspaceId);
-    const project = workspace?.projects.find(({ id }) => id === assigned?.projectId);
-    return [session.title, workspace?.name, project?.name]
-      .join(' ')
-      .toLocaleLowerCase()
-      .includes(search);
-  });
-  if (order === 'title') {
-    visible.sort((first, second) => first.title.localeCompare(second.title));
-  } else {
-    visible.sort((first, second) => {
-      const firstDate = activityDate(first);
-      const secondDate = activityDate(second);
-      if (firstDate === secondDate) return 0;
-      if (!firstDate) return 1;
-      if (!secondDate) return -1;
-      return Date.parse(secondDate) - Date.parse(firstDate);
+  const visible = useMemo(() => {
+    const filtered = sessions.filter((session) => {
+      const assigned = organization.assignments[session.sessionId];
+      const workspace = organization.workspaces.find(({ id }) => id === assigned?.workspaceId);
+      const project = workspace?.projects.find(({ id }) => id === assigned?.projectId);
+      return [session.title, workspace?.name, project?.name]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(search);
     });
-  }
+    if (order === 'title') {
+      filtered.sort((first, second) => first.title.localeCompare(second.title));
+    } else {
+      const timestamps = new Map<string, number>();
+      for (const session of filtered) {
+        const raw = activityDate(session);
+        if (raw) timestamps.set(session.sessionId, Date.parse(raw));
+      }
+      filtered.sort((first, second) => {
+        const firstDate = timestamps.get(first.sessionId);
+        const secondDate = timestamps.get(second.sessionId);
+        if (firstDate === secondDate) return 0;
+        if (firstDate === undefined) return 1;
+        if (secondDate === undefined) return -1;
+        return secondDate - firstDate;
+      });
+    }
+    return filtered;
+  }, [order, organization.assignments, organization.workspaces, search, sessions]);
 
   function start(destination: Destination | null) {
     organization.setDraftLocation(destination);
@@ -201,10 +209,17 @@ export function Sidebar({
     );
   }
 
-  const unassigned = visible.filter(({ sessionId }) => !organization.assignments[sessionId]);
-  const sessionTitles = new Map(sessions.map(({ sessionId, title }) => [sessionId, title]));
-  const waiting = [...badges].filter(
-    ([, badge]) => badge.kind === 'approval' || badge.kind === 'input',
+  const unassigned = useMemo(
+    () => visible.filter(({ sessionId }) => !organization.assignments[sessionId]),
+    [organization.assignments, visible],
+  );
+  const sessionTitles = useMemo(
+    () => new Map(sessions.map(({ sessionId, title }) => [sessionId, title])),
+    [sessions],
+  );
+  const waiting = useMemo(
+    () => [...badges].filter(([, badge]) => badge.kind === 'approval' || badge.kind === 'input'),
+    [badges],
   );
 
   return (
@@ -528,4 +543,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});
