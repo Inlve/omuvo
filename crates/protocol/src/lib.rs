@@ -24,6 +24,23 @@ pub enum Method {
 }
 
 impl Method {
+    pub const ALL: &'static [Self] = &[
+        Self::AgentInspect,
+        Self::OperationGet,
+        Self::SessionList,
+        Self::SessionCreate,
+        Self::SessionSubscribe,
+        Self::SessionHistory,
+        Self::SessionUnsubscribe,
+        Self::TurnStart,
+        Self::TurnStartImage,
+        Self::TurnContinueAfterUnknown,
+        Self::TurnStop,
+        Self::InteractionRespond,
+        Self::WorkbenchRead,
+        Self::WorkbenchSave,
+    ];
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::AgentInspect => "Agent.inspect",
@@ -43,7 +60,7 @@ impl Method {
         }
     }
 
-    const fn requires_receipt_query(self) -> bool {
+    pub const fn requires_receipt_query(self) -> bool {
         matches!(
             self,
             Self::SessionCreate

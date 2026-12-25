@@ -1,5 +1,3 @@
-mod server;
-
 use std::{
     env,
     io::{self, Write},
@@ -7,7 +5,7 @@ use std::{
     process::ExitCode,
 };
 
-use omuvo_runtime::{AgentExecutables, Runtime};
+use omuvo_runtime::{AgentExecutables, Runtime, server};
 
 const USAGE: &str = "Usage: omuvo-runtime [--version | --help]
        omuvo-runtime [--workspace PATH] [--state-dir PATH] [--codex PATH] [--claude PATH]
@@ -66,11 +64,32 @@ impl Options {
             codex,
             claude,
             pi,
-            web_root: web_root.unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist")
-            }),
+            web_root: match web_root {
+                Some(path) => path,
+                None => default_web_root()?,
+            },
             ready_json,
         })
+    }
+}
+
+fn default_web_root() -> Result<PathBuf, &'static str> {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for candidate in [dir.join("web"), dir.join("../share/omuvo/web")] {
+            if candidate.join("index.html").is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist"))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        Err("Cannot locate built Web assets. Pass --web-root or set OMUVO_WEB_ROOT.")
     }
 }
 

@@ -3,12 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use omuvo_protocol::{
-    AGENT_PROFILE_STATUS_CAPABILITY, MAX_AGENT_COMMANDS, MAX_AGENT_EFFORTS, MAX_AGENT_MODELS,
-    MAX_AGENT_OPTION_BYTES, MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES, MAX_HISTORY_PAGE_BYTES,
-    MAX_HISTORY_PAGE_ITEMS, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, MAX_PROMPT_BYTES,
-    MAX_SAVED_ASSIGNMENTS, MAX_SAVED_DRAFTS, MAX_SAVED_LABEL_BYTES, MAX_SAVED_OFFSET,
-    MAX_SAVED_POSITIONS, MAX_SAVED_PROJECTS, MAX_SAVED_WORKSPACES, MAX_WORKBENCH_STATE_BYTES,
-    Message, SESSION_ACTIVITY_CAPABILITY, SESSION_MODEL_CAPABILITY,
+    AGENT_PROFILE_STATUS_CAPABILITY, ErrorReason, MAX_AGENT_COMMANDS, MAX_AGENT_EFFORTS,
+    MAX_AGENT_MODELS, MAX_AGENT_OPTION_BYTES, MAX_CONTROL_DEPTH, MAX_CONTROL_MESSAGE_BYTES,
+    MAX_HISTORY_PAGE_BYTES, MAX_HISTORY_PAGE_ITEMS, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION,
+    MAX_PROMPT_BYTES, MAX_SAVED_ASSIGNMENTS, MAX_SAVED_DRAFTS, MAX_SAVED_LABEL_BYTES,
+    MAX_SAVED_OFFSET, MAX_SAVED_POSITIONS, MAX_SAVED_PROJECTS, MAX_SAVED_WORKSPACES,
+    MAX_WORKBENCH_STATE_BYTES, Message, Method, SESSION_ACTIVITY_CAPABILITY,
+    SESSION_MODEL_CAPABILITY,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
@@ -124,7 +125,26 @@ fn render_typescript(schema: &Value) -> Result<String, Box<dyn Error>> {
             ));
         }
     }
-    output.push_str(&format!("export type Message = {};\n", ts_type(schema)?));
+    output.push_str(&format!("export type Message = {};\n\n", ts_type(schema)?));
+    let reason_codes = ErrorReason::ALL
+        .iter()
+        .map(|reason| {
+            let key = serde_json::to_string(reason)?;
+            let code = serde_json::to_string(&reason.category())?;
+            Ok(format!("  {key}: {code},"))
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?
+        .join("\n");
+    let receipt_capabilities = Method::ALL
+        .iter()
+        .filter(|method| method.requires_receipt_query())
+        .map(|method| serde_json::to_string(method.name()))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?
+        .join(", ");
+    output.push_str(&format!(
+        "export const ERROR_REASON_CODES: Readonly<Record<ErrorReason, ErrorCode>> = {{\n{reason_codes}\n}};\n\n\
+         export const RECEIPT_REQUIRED_CAPABILITIES: readonly Capability[] = [{receipt_capabilities}];\n"
+    ));
     Ok(output)
 }
 

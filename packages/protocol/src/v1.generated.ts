@@ -630,3 +630,23 @@ export type WorkbenchState = {
 };
 
 export type Message = Request | Response | Event | ActivityEvent;
+
+export const ERROR_REASON_CODES: Readonly<Record<ErrorReason, ErrorCode>> = {
+  "invalid_cursor": "invalid_request",
+  "invalid_answer": "invalid_request",
+  "session_missing": "not_found",
+  "stale_revision": "conflict",
+  "session_busy": "conflict",
+  "native_session_occupied": "conflict",
+  "workspace_missing": "conflict",
+  "workspace_changed": "conflict",
+  "stale_turn": "conflict",
+  "turn_already_completed": "conflict",
+  "interaction_closed": "conflict",
+  "interaction_expired": "conflict",
+  "interaction_decision_denied": "forbidden",
+  "agent_capability_unavailable": "unsupported_method",
+  "agent_unavailable": "unavailable",
+};
+
+export const RECEIPT_REQUIRED_CAPABILITIES: readonly Capability[] = ["Session.create", "Turn.start", "Turn.startImage", "Turn.continueAfterUnknown", "Turn.stop", "Interaction.respond"];
