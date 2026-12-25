@@ -391,8 +391,10 @@ test('activity changes update the initial snapshot and reconnect replaces it', a
   await handshake(replacement, methods, undefined, undefined, [
     { ...running, status: 'completed' },
   ]);
-  await waitFor(() => (client.state.status === 'ready' ? client.state : undefined));
-  assert.equal(client.state.activity?.[0]?.status, 'completed');
+  const reconnected = await waitFor(() =>
+    client.state.status === 'ready' ? client.state : undefined,
+  );
+  assert.equal(reconnected.activity?.[0]?.status, 'completed');
   replacement.emit({ kind: 'event', event: 'Session.activity', data: { sessionId: 'live' } });
   assert.deepEqual(client.state.activity, []);
 });
@@ -811,7 +813,9 @@ test('releases a late abandoned subscription without interrupting the current vi
       ],
     },
   });
-  assert.equal(latest.snapshot?.timeline.items[0]?.text, 'Initial still live');
+  const first = latest.snapshot?.timeline.items[0];
+  assert.ok(first && 'text' in first);
+  assert.equal(first.text, 'Initial still live');
   assert.equal(client.state.status, 'ready');
   assert.equal(sockets.length, 1);
 

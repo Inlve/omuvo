@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page, WebSocketRoute } from 'playwright-core';
-import type { Message, Request, Response } from '../../packages/protocol/src/v1.generated.ts';
+import type { Message, Request, Response } from '@omuvo/protocol/v1';
 import { bootstrap, open, ready } from './fixture.ts';
 
 const workstationRequired =

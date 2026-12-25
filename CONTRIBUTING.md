@@ -18,7 +18,7 @@ Allowed types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `b
 
 Installing dependencies in each worktree registers the Husky `pre-commit` and `commit-msg` hooks. The former blocks direct commits to `main`, checks task branch names, staged whitespace, and unstaged changes to tracked files, and runs `pnpm check`. The latter validates commit subjects. CI checks branch names on same-repository PRs opened by non-bot accounts. PRs from forks or opened by bots skip the branch name check. Every PR still checks all new non-merge commits.
 
-During rapid development, PRs and pushes to `main` run `pnpm check` on Ubuntu. Run the same formatting, lint, and type checks locally before delivery. Use `pnpm verify` for full local verification. The [manual release workflow](docs/releases.md) retains the three-platform matrix.
+During rapid development, PRs and pushes to `main` run `pnpm check:full` and `pnpm test:unit` on Ubuntu. Run `pnpm check` or `pnpm check:full` locally before delivery, and use `pnpm verify` for full local verification including native CLI integration tests. The [manual release workflow](docs/releases.md) retains the three-platform matrix.
 
 ## Documentation and versions
 

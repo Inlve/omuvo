@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { decodeControlMessage } from '../../packages/protocol/src/v1.ts';
-import type { Request, Response, Turn } from '../../packages/protocol/src/v1.ts';
+import { decodeControlMessage } from '@omuvo/protocol/v1';
+import type { Request, Response, Turn } from '@omuvo/protocol/v1';
 import { startRustRuntime } from '../start.ts';
 import { bootstrap, installScriptedCodex, open } from './fixture.ts';
 

@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
-import { MAX_WORKBENCH_STATE_BYTES } from '../../packages/protocol/src/v1.ts';
-import type { Message, WorkbenchState } from '../../packages/protocol/src/v1.ts';
+import { MAX_WORKBENCH_STATE_BYTES } from '@omuvo/protocol/v1';
+import type { Message, WorkbenchState } from '@omuvo/protocol/v1';
 import { defaultLayout, defaultSidebar } from '../../apps/web/src/workbenchPreferences.ts';
 import { bootstrap, open, ready } from './fixture.ts';
 
