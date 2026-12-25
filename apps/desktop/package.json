@@ -13,7 +13,7 @@
     "@omuvo/platform": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
+    "@types/node": "catalog:",
     "electron": "42.11.18"
   }
 }

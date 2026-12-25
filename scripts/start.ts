@@ -138,6 +138,19 @@ function startupLine(child: ChildProcess): Promise<string> {
   });
 }
 
+function runtimeBinaryPath(): string {
+  const profile = process.env.OMUVO_RUNTIME_PROFILE ?? 'debug';
+  if (profile !== 'debug' && profile !== 'release') {
+    throw new Error('OMUVO_RUNTIME_PROFILE must be debug or release');
+  }
+  return join(
+    projectRoot,
+    'target',
+    profile,
+    process.platform === 'win32' ? 'omuvo-runtime.exe' : 'omuvo-runtime',
+  );
+}
+
 export async function startRustRuntime(
   options: {
     binary?: string;
@@ -148,14 +161,7 @@ export async function startRustRuntime(
     onSpawn?: (runtime: ReturnType<typeof manageChild>) => void;
   } = {},
 ) {
-  const executable =
-    options.binary ??
-    process.env.OMUVO_RUNTIME_BINARY ??
-    join(
-      projectRoot,
-      'target/debug',
-      process.platform === 'win32' ? 'omuvo-runtime.exe' : 'omuvo-runtime',
-    );
+  const executable = options.binary ?? process.env.OMUVO_RUNTIME_BINARY ?? runtimeBinaryPath();
   const runtime = manageChild(
     spawn(
       executable,
@@ -223,20 +229,23 @@ async function run(mode: string | undefined) {
       return;
     }
     console.log('omuvo Runtime: ' + started.ready.origin + ' (Ctrl-C to stop)');
-    desktop = manageChild(
-      spawn(
-        electronPath(),
-        [fileURLToPath(new URL('../apps/desktop/dist/main.js', import.meta.url))],
-        {
-          cwd: projectRoot,
-          stdio: 'inherit',
-          env: {
-            ...process.env,
-            OMUVO_URL: started.ready.controlUrls[0],
-            OMUVO_DESKTOP_PROFILE: profile,
-          },
-        },
+    const smoke = process.env.OMUVO_DESKTOP_SMOKE === '1';
+    const desktopEntry = fileURLToPath(
+      new URL(
+        smoke ? './acceptance/desktop-smoke.mjs' : '../apps/desktop/dist/main.js',
+        import.meta.url,
       ),
+    );
+    desktop = manageChild(
+      spawn(electronPath(), [desktopEntry], {
+        cwd: projectRoot,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          OMUVO_URL: started.ready.controlUrls[0],
+          OMUVO_DESKTOP_PROFILE: profile,
+        },
+      }),
     );
     const first = await Promise.race([
       desktop.closed.then((exit) => ({ ...exit, name: 'desktop' })),
@@ -246,7 +255,7 @@ async function run(mode: string | undefined) {
     if (first.code !== 0 || first.failed || first.name === 'runtime') {
       throw new Error('omuvo ' + first.name + ' exited unexpectedly');
     }
-    if (process.env.OMUVO_DESKTOP_SMOKE !== '1') {
+    if (!smoke) {
       console.log('Desktop closed. Runtime remains available until Ctrl-C.');
       const exit = await started.closed;
       if (!stopping && (exit.code !== 0 || exit.failed))

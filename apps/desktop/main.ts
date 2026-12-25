@@ -1,6 +1,3 @@
-import { writeFile } from 'node:fs/promises';
-import { once } from 'node:events';
-import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, session } from 'electron';
 import type { IpcMainInvokeEvent, Session } from 'electron';
@@ -42,9 +39,6 @@ app.commandLine.appendSwitch(
   'disable-features',
   'DialMediaRouteProvider,MediaRouter,NativeNotifications,SystemNotifications,NewMacNotificationAPI',
 );
-if (process.env.OMUVO_DESKTOP_SMOKE === '1') {
-  app.commandLine.appendSwitch('use-mock-keychain');
-}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -114,7 +108,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
 async function startWorkbench() {
   const workbenchSession = configureSession();
   registerPlatformActions(workbenchSession);
-  const window = await showWorkbench(endpoint.href, workbenchSession);
+  await showWorkbench(endpoint.href, workbenchSession);
   const reopenWorkbench = async () => {
     if (BrowserWindow.getAllWindows().length) return;
     return showWorkbench(endpoint.origin, workbenchSession);
@@ -125,10 +119,6 @@ async function startWorkbench() {
       app.exit(1);
     });
   });
-  if (process.env.OMUVO_DESKTOP_SMOKE === '1') {
-    await verifyWorkbench(window, reopenWorkbench);
-    app.quit();
-  }
 }
 
 function workbenchWindow(event: IpcMainInvokeEvent, workbenchSession: Session) {
@@ -173,38 +163,4 @@ function registerPlatformActions(workbenchSession: Session) {
       saving = false;
     }
   });
-}
-
-async function verifyWorkbench(
-  window: BrowserWindow,
-  reopenWorkbench: () => Promise<BrowserWindow | undefined>,
-) {
-  const waitForMount = (target: BrowserWindow): Promise<unknown> =>
-    target.webContents.executeJavaScript(`new Promise((resolve, reject) => {
-    const deadline = performance.now() + 10000;
-    const check = () => {
-      const status = document.querySelector('[data-runtime-state]')?.getAttribute('data-runtime-state');
-      if (status === 'connected') resolve();
-      else if (performance.now() > deadline) reject(new Error('Workbench Runtime did not become available'));
-      else setTimeout(check, 40);
-    };
-    check();
-  })`);
-  await waitForMount(window);
-  let captureTarget = window;
-  if (process.platform === 'darwin') {
-    const closed = once(window, 'closed');
-    window.close();
-    await closed;
-    const reopened = await reopenWorkbench();
-    if (!reopened) throw new Error('Could not reopen the closed workbench');
-    captureTarget = reopened;
-    await waitForMount(captureTarget);
-  }
-  const image = await captureTarget.webContents.capturePage();
-  if (image.isEmpty()) throw new Error('Workbench capture was empty');
-  const output = process.env.OMUVO_DESKTOP_SCREENSHOT_PATH ?? join(profile, 'workbench.png');
-  if (!isAbsolute(output)) throw new Error('Screenshot output must be an absolute path');
-  await writeFile(output, image.toPNG(), { flag: 'wx' });
-  console.log('Workbench mounted and rendered a screenshot.');
 }

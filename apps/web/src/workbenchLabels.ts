@@ -1,4 +1,4 @@
-import { locale } from './i18n';
+import { locale } from './i18n.ts';
 import {
   MAX_SAVED_ASSIGNMENTS,
   MAX_SAVED_PROJECTS,
