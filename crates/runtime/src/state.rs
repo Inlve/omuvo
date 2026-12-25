@@ -87,6 +87,8 @@ pub(crate) struct Session {
     seq: u64,
     history: VecDeque<Commit>,
     history_reset_at: Option<u64>,
+    timeline_item_bytes: Vec<usize>,
+    timeline_bytes: usize,
 }
 
 pub(crate) struct ActiveTurn {
@@ -279,10 +281,13 @@ impl State {
     }
 
     pub fn activity_snapshot(&self) -> Vec<SessionActivity> {
+        if self.workspace.verify().is_err() {
+            return Vec::new();
+        }
         let mut entries: Vec<_> = self
             .sessions
             .values()
-            .filter_map(|session| self.visible_activity(session))
+            .filter_map(|session| self.visible_activity_verified(session))
             .collect();
         entries.sort_unstable_by(|left, right| {
             left.session_id.as_str().cmp(right.session_id.as_str())
@@ -293,6 +298,16 @@ impl State {
     pub fn next_history_request(&mut self) -> u64 {
         self.history_request += 1;
         self.history_request
+    }
+
+    fn visible_activity_verified(&self, session: &Session) -> Option<SessionActivity> {
+        if session.history_out_of_scope {
+            return None;
+        }
+        let activity = session.activity()?;
+        self.workspace
+            .contains_verified(session.workspace.as_ref()?)
+            .then_some(activity)
     }
 
     fn visible_activity(&self, session: &Session) -> Option<SessionActivity> {
@@ -692,7 +707,21 @@ impl Session {
             seq: 0,
             history: VecDeque::new(),
             history_reset_at: None,
+            timeline_item_bytes: Vec::new(),
+            timeline_bytes: 2,
         }
+    }
+
+    pub fn adopt_timeline(&mut self, incoming: &mut Self) {
+        self.snapshot.timeline = std::mem::replace(
+            &mut incoming.snapshot.timeline,
+            Timeline {
+                items: Vec::new(),
+                earlier: Earlier::Unknown,
+            },
+        );
+        self.timeline_item_bytes = std::mem::take(&mut incoming.timeline_item_bytes);
+        self.timeline_bytes = std::mem::replace(&mut incoming.timeline_bytes, 2);
     }
 
     pub fn mark_history_reset(&mut self) {
@@ -718,30 +747,161 @@ impl Session {
     }
 
     pub fn upsert(&mut self, item: TimelineItem) -> Change {
-        if let Some(previous) = self
+        let new_bytes = serde_json::to_vec(&item).map_or(usize::MAX, |value| value.len());
+        if let Some(index) = self
             .snapshot
             .timeline
             .items
-            .iter_mut()
-            .find(|previous| item_id(previous) == item_id(&item))
+            .iter()
+            .position(|previous| item_id(previous) == item_id(&item))
         {
-            *previous = item.clone();
+            self.snapshot.timeline.items[index] = item.clone();
+            let old_bytes = self.timeline_item_bytes[index];
+            self.timeline_item_bytes[index] = new_bytes;
+            self.timeline_bytes = if new_bytes == usize::MAX || self.timeline_bytes == usize::MAX {
+                usize::MAX
+            } else {
+                self.timeline_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes)
+            };
         } else {
+            let separator = usize::from(!self.snapshot.timeline.items.is_empty());
             self.snapshot.timeline.items.push(item.clone());
+            self.timeline_item_bytes.push(new_bytes);
+            self.timeline_bytes = if new_bytes == usize::MAX || self.timeline_bytes == usize::MAX {
+                usize::MAX
+            } else {
+                self.timeline_bytes
+                    .saturating_add(separator)
+                    .saturating_add(new_bytes)
+            };
         }
         Change::ItemUpserted { item }
     }
 
+    pub fn append_item_delta(&mut self, turn: &Id, id: Id, delta: &str) -> Option<Change> {
+        let index = self
+            .snapshot
+            .timeline
+            .items
+            .iter()
+            .position(|item| item_id(item) == &id)?;
+        let (text, truncated) = match &mut self.snapshot.timeline.items[index] {
+            TimelineItem::Assistant {
+                turn_id,
+                text,
+                truncated,
+                ..
+            }
+            | TimelineItem::ReasoningSummary {
+                turn_id,
+                text,
+                truncated,
+                ..
+            }
+            | TimelineItem::Plan {
+                turn_id,
+                text,
+                truncated,
+                ..
+            }
+            | TimelineItem::Tool {
+                turn_id,
+                text: Some(text),
+                truncated,
+                ..
+            } if turn_id == turn => (text, truncated),
+            _ => return None,
+        };
+        let end = delta.floor_char_boundary(4096usize.saturating_sub(text.len()).min(delta.len()));
+        let additional = &delta[..end];
+        let became_truncated = !*truncated && additional.len() < delta.len();
+        *truncated |= became_truncated;
+        if additional.is_empty() && !became_truncated {
+            return None;
+        }
+        text.push_str(additional);
+        let added = json_escaped_len(additional);
+        let shrink = usize::from(became_truncated);
+        if self.timeline_item_bytes[index] != usize::MAX {
+            self.timeline_item_bytes[index] = self.timeline_item_bytes[index]
+                .saturating_add(added)
+                .saturating_sub(shrink);
+        }
+        if self.timeline_bytes != usize::MAX {
+            self.timeline_bytes = self
+                .timeline_bytes
+                .saturating_add(added)
+                .saturating_sub(shrink);
+        }
+        Some(Change::ItemTextAppended {
+            item_id: id,
+            text: additional.into(),
+            truncated: *truncated,
+        })
+    }
+
+    pub fn settle_text(&mut self, turn_id: &Id, status: omuvo_protocol::TextStatus) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (index, item) in self.snapshot.timeline.items.iter_mut().enumerate() {
+            let TimelineItem::Assistant {
+                turn_id: owner,
+                status: current,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if owner != turn_id
+                || !matches!(
+                    *current,
+                    omuvo_protocol::TextStatus::Streaming | omuvo_protocol::TextStatus::Unknown
+                )
+                || *current == status
+            {
+                continue;
+            }
+            let old_len = json_status_len(*current);
+            let new_len = json_status_len(status);
+            *current = status;
+            if self.timeline_item_bytes[index] != usize::MAX {
+                self.timeline_item_bytes[index] = self.timeline_item_bytes[index]
+                    .saturating_sub(old_len)
+                    .saturating_add(new_len);
+            }
+            if self.timeline_bytes != usize::MAX {
+                self.timeline_bytes = self
+                    .timeline_bytes
+                    .saturating_sub(old_len)
+                    .saturating_add(new_len);
+            }
+            changes.push(Change::ItemUpserted { item: item.clone() });
+        }
+        changes
+    }
+
     pub fn trim(&mut self) -> Option<Change> {
+        debug_assert_eq!(
+            self.timeline_bytes,
+            serde_json::to_vec(&self.snapshot.timeline.items)
+                .map_or(usize::MAX, |value| value.len())
+        );
         let timeline = &mut self.snapshot.timeline;
         let mut item_ids = Vec::new();
-        let mut bytes = serde_json::to_vec(&timeline.items).map_or(usize::MAX, |value| value.len());
         while !timeline.items.is_empty()
-            && (timeline.items.len() > MAX_TIMELINE_ITEMS || bytes > MAX_TIMELINE_BYTES)
+            && (timeline.items.len() > MAX_TIMELINE_ITEMS
+                || self.timeline_bytes > MAX_TIMELINE_BYTES)
         {
             let first = timeline.items.remove(0);
-            bytes =
-                bytes.saturating_sub(serde_json::to_vec(&first).map_or(0, |value| value.len() + 1));
+            let first_bytes = self.timeline_item_bytes.remove(0);
+            if self.timeline_bytes != usize::MAX && first_bytes != usize::MAX {
+                let separator = usize::from(!timeline.items.is_empty());
+                self.timeline_bytes = self
+                    .timeline_bytes
+                    .saturating_sub(first_bytes)
+                    .saturating_sub(separator);
+            }
             item_ids.push(item_id(&first).clone());
         }
         if item_ids.is_empty() {
@@ -754,6 +914,29 @@ impl Session {
             })
         }
     }
+}
+
+fn json_status_len(status: omuvo_protocol::TextStatus) -> usize {
+    use omuvo_protocol::TextStatus;
+    match status {
+        TextStatus::Streaming => "streaming".len(),
+        TextStatus::Completed => "completed".len(),
+        TextStatus::Cancelled => "cancelled".len(),
+        TextStatus::Failed => "failed".len(),
+        TextStatus::Unknown => "unknown".len(),
+    }
+}
+
+fn json_escaped_len(value: &str) -> usize {
+    let mut len = 0;
+    for byte in value.bytes() {
+        len += match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+    }
+    len
 }
 
 pub(crate) fn item_id(item: &TimelineItem) -> &Id {
@@ -1055,5 +1238,66 @@ mod tests {
         ));
         drop(state);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn incremental_timeline_bytes_match_json_serialization() {
+        let id = new_id();
+        let turn_id = new_id();
+        let mut session = Session::new("native".into(), fixture_summary(id), None);
+        let check = |session: &Session| {
+            assert_eq!(
+                session.timeline_bytes,
+                serde_json::to_vec(&session.snapshot.timeline.items)
+                    .unwrap()
+                    .len()
+            );
+        };
+        check(&session);
+        let item_a = new_id();
+        session.upsert(TimelineItem::Assistant {
+            item_id: item_a.clone(),
+            turn_id: turn_id.clone(),
+            text: "hi".into(),
+            status: omuvo_protocol::TextStatus::Streaming,
+            truncated: false,
+        });
+        check(&session);
+        session.append_item_delta(&turn_id, item_a.clone(), " \"quote\" \\\n\t\x01你好");
+        check(&session);
+        let big = "a".repeat(5000);
+        session.append_item_delta(&turn_id, item_a.clone(), &big);
+        check(&session);
+        session.settle_text(&turn_id, omuvo_protocol::TextStatus::Completed);
+        check(&session);
+        let item_b = new_id();
+        session.upsert(TimelineItem::User {
+            item_id: item_b,
+            turn_id: turn_id.clone(),
+            text: "next".into(),
+            status: omuvo_protocol::TextStatus::Completed,
+            truncated: false,
+        });
+        check(&session);
+        session.upsert(TimelineItem::Assistant {
+            item_id: item_a,
+            turn_id,
+            text: "replaced".into(),
+            status: omuvo_protocol::TextStatus::Failed,
+            truncated: false,
+        });
+        check(&session);
+        for _ in 0..8 {
+            session.upsert(TimelineItem::Assistant {
+                item_id: new_id(),
+                turn_id: new_id(),
+                text: "x".repeat(4000),
+                status: omuvo_protocol::TextStatus::Completed,
+                truncated: false,
+            });
+            check(&session);
+        }
+        assert!(session.trim().is_some());
+        check(&session);
     }
 }

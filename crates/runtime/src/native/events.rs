@@ -3,8 +3,7 @@ use omuvo_agent_core::{
     TurnIdentity,
 };
 use omuvo_protocol::{
-    Change, ClosureOutcome, ErrorReason, Id, Interaction, OperationStatus, TextStatus,
-    TimelineItem, TurnStatus,
+    Change, ClosureOutcome, ErrorReason, Id, Interaction, OperationStatus, TurnStatus,
 };
 
 use super::projection::{assistant_status, interaction_id, project_timeline_update};
@@ -218,31 +217,7 @@ impl Runtime {
         turn_id: &Id,
         status: TurnStatus,
     ) -> Vec<Change> {
-        let status = assistant_status(status);
-        session
-            .snapshot
-            .timeline
-            .items
-            .iter_mut()
-            .filter_map(|item| {
-                let TimelineItem::Assistant {
-                    turn_id: owner,
-                    status: current,
-                    ..
-                } = item
-                else {
-                    return None;
-                };
-                if owner != turn_id
-                    || !matches!(*current, TextStatus::Streaming | TextStatus::Unknown)
-                    || *current == status
-                {
-                    return None;
-                }
-                *current = status;
-                Some(Change::ItemUpserted { item: item.clone() })
-            })
-            .collect()
+        session.settle_text(turn_id, assistant_status(status))
     }
 
     fn open_interaction(

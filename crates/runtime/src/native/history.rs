@@ -76,33 +76,42 @@ impl Runtime {
         let mut failure = None;
         let mut failed_profiles = Vec::new();
         let mut fetched = false;
-        for remaining_sources in (1..=sources.len()).rev() {
-            let remaining = limit as usize - sessions.len();
-            if remaining == 0 {
-                break;
-            }
-            let Some((profile, mut cursor)) = sources.pop_front() else {
-                break;
-            };
+        let total_sources = sources.len();
+        let mut queued = Vec::with_capacity(total_sources);
+        while let Some(item) = sources.pop_front() {
+            queued.push(item);
+        }
+        // Pre-dispatch the first page for each eligible source concurrently so multiple
+        // adapters list in parallel while results are still processed in deterministic order.
+        let initial_remaining = (limit as usize).saturating_sub(sessions.len());
+        type PrefetchEntry = (
+            u64,
+            HashMap<String, (Id, (Id, u64))>,
+            std::result::Result<omuvo_agent_core::NativeSessionPage, AgentError>,
+        );
+        let mut prefetched: Vec<Option<PrefetchEntry>> = (0..queued.len()).map(|_| None).collect();
+        let mut join_set = tokio::task::JoinSet::new();
+        let mut source_bindings = Vec::with_capacity(queued.len());
+        for (idx, (profile, cursor)) in queued.iter().enumerate() {
             let Some(agent) = self.agent(profile.as_str()) else {
+                source_bindings.push(None);
                 continue;
             };
             let binding = match agent.binding() {
                 Ok(binding) => binding,
                 Err(error) => {
-                    failure = Some(AgentError::Failed(error));
-                    failed_profiles.push(profile);
+                    source_bindings.push(Some(Err(error)));
                     continue;
                 }
             };
-            let budget = remaining.div_ceil(remaining_sources);
-            let original_count = sessions.len();
-            let mut visited = std::collections::HashSet::new();
-            for _ in 0..MAX_NATIVE_PAGES_PER_SOURCE {
-                if !visited.insert(cursor.clone()) {
-                    break;
-                }
-                let wanted = budget - (sessions.len() - original_count);
+            source_bindings.push(Some(Ok(binding.clone())));
+            // Guarantee prefetch_limit <= wanted regardless of how many items earlier sources return.
+            let prefetch_limit = if idx == 0 {
+                initial_remaining.div_ceil(total_sources)
+            } else {
+                initial_remaining / total_sources
+            };
+            if prefetch_limit > 0 {
                 let (history_request, cached) = {
                     let mut state = self.state();
                     let history_request = state.next_history_request();
@@ -110,7 +119,7 @@ impl Runtime {
                         .sessions
                         .iter()
                         .filter(|(_, session)| {
-                            session.snapshot.session.profile_id == profile
+                            session.snapshot.session.profile_id == *profile
                                 && !session.retains_projection()
                         })
                         .map(|(id, session)| {
@@ -122,10 +131,76 @@ impl Runtime {
                         .collect::<HashMap<_, _>>();
                     (history_request, cached)
                 };
-                let result = binding
-                    .backend
-                    .list(archived, cursor.as_deref(), wanted as u32)
-                    .await;
+                let cursor = cursor.clone();
+                let backend = binding.backend.clone();
+                join_set.spawn(async move {
+                    let result = backend
+                        .list(archived, cursor.as_deref(), prefetch_limit as u32)
+                        .await;
+                    (idx, (history_request, cached, result))
+                });
+            }
+        }
+        while let Some(Ok((idx, entry))) = join_set.join_next().await {
+            prefetched[idx] = Some(entry);
+        }
+        for (idx, (profile, mut cursor)) in queued.into_iter().enumerate() {
+            let remaining_sources = total_sources - idx;
+            let remaining = limit as usize - sessions.len();
+            if remaining == 0 {
+                sources.push_back((profile, cursor));
+                continue;
+            }
+            let Some(agent) = self.agent(profile.as_str()) else {
+                continue;
+            };
+            let binding = match source_bindings[idx].take() {
+                Some(Ok(binding)) => binding,
+                Some(Err(error)) => {
+                    failure = Some(AgentError::Failed(error));
+                    failed_profiles.push(profile);
+                    continue;
+                }
+                None => continue,
+            };
+            let budget = remaining.div_ceil(remaining_sources);
+            let original_count = sessions.len();
+            let mut visited = std::collections::HashSet::new();
+            let mut first_prefetch = prefetched[idx].take();
+            for _ in 0..MAX_NATIVE_PAGES_PER_SOURCE {
+                if !visited.insert(cursor.clone()) {
+                    break;
+                }
+                let wanted = budget - (sessions.len() - original_count);
+                let (history_request, cached, result) =
+                    if let Some((history_request, cached, result)) = first_prefetch.take() {
+                        (history_request, cached, result)
+                    } else {
+                        let (history_request, cached) = {
+                            let mut state = self.state();
+                            let history_request = state.next_history_request();
+                            let cached = state
+                                .sessions
+                                .iter()
+                                .filter(|(_, session)| {
+                                    session.snapshot.session.profile_id == profile
+                                        && !session.retains_projection()
+                                })
+                                .map(|(id, session)| {
+                                    (
+                                        session.native.clone(),
+                                        (id.clone(), session.history_anchor()),
+                                    )
+                                })
+                                .collect::<HashMap<_, _>>();
+                            (history_request, cached)
+                        };
+                        let result = binding
+                            .backend
+                            .list(archived, cursor.as_deref(), wanted as u32)
+                            .await;
+                        (history_request, cached, result)
+                    };
                 let mut state = self.state();
                 let result = if agent.is_current(binding.generation) {
                     result
@@ -142,11 +217,30 @@ impl Runtime {
                     }
                 };
                 fetched = true;
-                for native in page.sessions.iter().take(wanted) {
-                    let observed = self.observed_history_workspace(native);
-                    let authorized = observed
-                        .as_ref()
-                        .filter(|workspace| self.0.workspace.contains(workspace));
+                let page_entries: Vec<_> = page
+                    .sessions
+                    .iter()
+                    .take(wanted)
+                    .map(|native| {
+                        let observed = self.observed_history_workspace(native);
+                        let authorized = observed
+                            .as_ref()
+                            .filter(|workspace| self.0.workspace.contains(workspace))
+                            .cloned();
+                        (native, observed, authorized)
+                    })
+                    .collect();
+                let batch_keys: Vec<_> = page_entries
+                    .iter()
+                    .filter(|(_, _, authorized)| authorized.is_some())
+                    .map(|(native, _, _)| (&profile, native.id.as_str()))
+                    .collect();
+                let mut resolved_ids = state
+                    .store
+                    .ensure_sessions(&batch_keys)
+                    .map_err(storage_error)?
+                    .into_iter();
+                for (native, observed, authorized) in page_entries {
                     if let Some((id, anchor)) = cached.get(&native.id)
                         && let Some(session) = state.sessions.get_mut(id).filter(|session| {
                             !session.retains_projection()
@@ -178,16 +272,15 @@ impl Runtime {
                         }
                         continue;
                     };
-                    let id = state
-                        .store
-                        .session(&profile, &native.id, None)
-                        .map_err(storage_error)?;
+                    let id = resolved_ids
+                        .next()
+                        .ok_or_else(|| public_error(ErrorCode::InternalError))?;
                     self.observe_history_scope(
                         &mut state,
                         &id,
                         history_request,
-                        Some(workspace),
-                        Some(workspace),
+                        Some(&workspace),
+                        Some(&workspace),
                     )?;
                     if !sessions
                         .iter()
@@ -557,12 +650,12 @@ impl Session {
                 .is_some_and(|turn| turn.status == TurnStatus::Unknown)
     }
 
-    fn refresh_history(&mut self, native: Self, matching_recovery: bool) -> Vec<Change> {
-        let mut incoming = native.snapshot;
+    fn refresh_history(&mut self, mut native: Self, matching_recovery: bool) -> Vec<Change> {
+        let mut incoming = native.snapshot.clone();
         let previous = self.last_native_snapshot.as_ref();
         let authority_changed = self.workspace != native.workspace
             || self.workspace_changed != native.workspace_changed;
-        self.workspace = native.workspace;
+        self.workspace = native.workspace.take();
         self.workspace_changed = native.workspace_changed;
         let context_changed =
             !previous.is_some_and(|previous| {
@@ -617,7 +710,7 @@ impl Session {
                         .cloned()
                         .map(|item| Change::ItemUpserted { item }),
                 );
-                self.snapshot.timeline = incoming.timeline;
+                self.adopt_timeline(&mut native);
             }
             if let Some(mut turn) = incoming.turn {
                 self.history_retracted = false;

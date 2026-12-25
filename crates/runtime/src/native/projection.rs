@@ -5,7 +5,7 @@ use omuvo_protocol::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    state::{Result, Session, item_id},
+    state::{Result, Session},
     storage_error,
 };
 
@@ -19,58 +19,10 @@ pub(crate) fn project_timeline_update(
         TimelineUpdate::Item(item) => Some(session.upsert(project_item(session_id, turn_id, item))),
         TimelineUpdate::Text { item, text } => {
             let id = derived_id(session_id, item.domain, &item.value);
-            append_item_delta(session, turn_id, id, &text)
+            session.append_item_delta(turn_id, id, &text)
         }
         TimelineUpdate::Model(model) => session.set_reported_model(turn_id, &model),
     }
-}
-
-fn append_item_delta(session: &mut Session, turn: &Id, id: Id, delta: &str) -> Option<Change> {
-    let item = session
-        .snapshot
-        .timeline
-        .items
-        .iter_mut()
-        .find(|item| item_id(item) == &id)?;
-    let (text, truncated) = match item {
-        TimelineItem::Assistant {
-            turn_id,
-            text,
-            truncated,
-            ..
-        }
-        | TimelineItem::ReasoningSummary {
-            turn_id,
-            text,
-            truncated,
-            ..
-        }
-        | TimelineItem::Plan {
-            turn_id,
-            text,
-            truncated,
-            ..
-        }
-        | TimelineItem::Tool {
-            turn_id,
-            text: Some(text),
-            truncated,
-            ..
-        } if turn_id == turn => (text, truncated),
-        _ => return None,
-    };
-    let additional = cut(delta, 4096usize.saturating_sub(text.len()));
-    let became_truncated = !*truncated && additional.len() < delta.len();
-    *truncated |= became_truncated;
-    if additional.is_empty() && !became_truncated {
-        return None;
-    }
-    text.push_str(additional);
-    Some(Change::ItemTextAppended {
-        item_id: id,
-        text: additional.into(),
-        truncated: *truncated,
-    })
 }
 
 pub(super) fn assistant_status(status: TurnStatus) -> TextStatus {

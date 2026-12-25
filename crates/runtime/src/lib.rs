@@ -113,7 +113,8 @@ pub struct ProfileHealth {
 
 type NativeEvents = (u64, mpsc::Receiver<Event>);
 const INITIAL_RESTART_DELAY: Duration = Duration::from_millis(250);
-const MAX_RESTART_DELAY: Duration = Duration::from_secs(10);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(60);
+const MAX_CONSECUTIVE_RESTARTS: u32 = 20;
 const STABLE_PROCESS_UPTIME: Duration = Duration::from_secs(30);
 
 impl Runtime {
@@ -179,18 +180,42 @@ impl Runtime {
         let mut state = State::new(store, workspace.clone()).map_err(|_| StartupError::State)?;
         let mut agents = Vec::new();
         let mut event_streams = Vec::new();
-        if let Some(executable) = executables.codex {
-            let restart = Restart::Codex(executable.to_path_buf());
+        let (codex_res, claude_res, pi_res) = tokio::join!(
+            async {
+                if let Some(executable) = executables.codex {
+                    let restart = Restart::Codex(executable.to_path_buf());
+                    let opened = restart.open().await.ok();
+                    Some((restart, opened))
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(executable) = executables.claude {
+                    Some(ClaudeAdapter::open(executable, &workspace.path).await.ok())
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(executable) = executables.pi {
+                    Some(PiAdapter::open(executable, &workspace.path).await.ok())
+                } else {
+                    None
+                }
+            }
+        );
+        if let Some((restart, opened)) = codex_res {
             let profile = omuvo_codex_adapter::default_profile();
-            if let Ok((backend, events)) = restart.open().await {
+            if let Some((backend, events)) = opened {
                 event_streams.push((profile.id.clone(), (1, events), Some(restart)));
                 agents.push(Agent::new(profile, backend));
             } else if report_initial_failures {
                 state.unavailable_profiles.push(profile);
             }
         }
-        if let Some(executable) = executables.claude {
-            if let Ok((adapter, events)) = ClaudeAdapter::open(executable, &workspace.path).await {
+        if let Some(opened) = claude_res {
+            if let Some((adapter, events)) = opened {
                 let profile = adapter.profile();
                 event_streams.push((profile.id.clone(), (1, events), None));
                 agents.push(Agent::new(profile, Backend::Claude(adapter)));
@@ -200,9 +225,9 @@ impl Runtime {
                     .push(omuvo_claude_adapter::default_profile());
             }
         }
-        if let Some(executable) = executables.pi {
+        if let Some(opened) = pi_res {
             let profile = omuvo_pi_adapter::default_profile();
-            if let Ok((adapter, events)) = PiAdapter::open(executable, &workspace.path).await {
+            if let Some((adapter, events)) = opened {
                 event_streams.push((profile.id.clone(), (1, events), None));
                 agents.push(Agent::new(profile, Backend::Pi(adapter)));
             } else if report_initial_failures {
@@ -222,6 +247,7 @@ impl Runtime {
             let core = Arc::downgrade(&runtime.0);
             tokio::spawn(async move {
                 let mut delay = INITIAL_RESTART_DELAY;
+                let mut consecutive_restarts = 0u32;
                 loop {
                     let opened = Instant::now();
                     Self::run_native_events(&core, &profile, stream.0, stream.1).await;
@@ -230,9 +256,16 @@ impl Runtime {
                     };
                     if opened.elapsed() >= STABLE_PROCESS_UPTIME {
                         delay = INITIAL_RESTART_DELAY;
+                        consecutive_restarts = 0;
                     }
-                    let Some(replacement) =
-                        Self::restart_native(&core, &profile, restart, &mut delay).await
+                    let Some(replacement) = Self::restart_native(
+                        &core,
+                        &profile,
+                        restart,
+                        &mut delay,
+                        &mut consecutive_restarts,
+                    )
+                    .await
                     else {
                         break;
                     };
@@ -280,12 +313,17 @@ impl Runtime {
         profile: &Id,
         restart: &Restart,
         delay: &mut Duration,
+        consecutive_restarts: &mut u32,
     ) -> Option<NativeEvents> {
         loop {
+            if *consecutive_restarts >= MAX_CONSECUTIVE_RESTARTS {
+                return None;
+            }
             tokio::time::sleep(*delay).await;
             if core.strong_count() == 0 {
                 return None;
             }
+            *consecutive_restarts += 1;
             *delay = (*delay * 2).min(MAX_RESTART_DELAY);
             if let Ok((backend, events)) = restart.open().await {
                 let runtime = Self(core.upgrade()?);
@@ -623,7 +661,7 @@ impl Runtime {
 }
 
 impl Connection {
-    pub async fn request(&mut self, request: Request) -> bool {
+    pub async fn request(&self, request: Request) -> bool {
         let request_id = request.request_id().clone();
         let response = match self.runtime.route(&self.id, request).await {
             Ok(Some(result)) => success(request_id.clone(), result),
@@ -660,9 +698,11 @@ struct Workspace {
 
 impl Workspace {
     fn contains(&self, workspace: &Self) -> bool {
-        self.verify().is_ok()
-            && workspace.path.starts_with(&self.path)
-            && (workspace == self || workspace.verify().is_ok())
+        self.verify().is_ok() && self.contains_verified(workspace)
+    }
+
+    fn contains_verified(&self, workspace: &Self) -> bool {
+        workspace.path.starts_with(&self.path) && (workspace == self || workspace.verify().is_ok())
     }
 
     fn pin(path: &Path) -> Option<Self> {
