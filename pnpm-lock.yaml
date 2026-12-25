@@ -229,19 +229,6 @@ importers:
         specifier: 42.11.18
         version: 42.11.18
 
-  apps/runtime:
-    dependencies:
-      '@omuvo/host':
-        specifier: workspace:*
-        version: link:../../packages/host
-      '@omuvo/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.5
-        version: 24.19.5
-
   apps/web:
     dependencies:
       '@omuvo/client':
@@ -299,16 +286,6 @@ importers:
       '@omuvo/protocol':
         specifier: workspace:*
         version: link:../protocol
-
-  packages/host:
-    dependencies:
-      '@omuvo/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-    devDependencies:
-      '@types/node':
-        specifier: 24.19.5
-        version: 24.19.5
 
   packages/platform: {}
 

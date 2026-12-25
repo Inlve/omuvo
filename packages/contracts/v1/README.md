@@ -12,17 +12,4 @@
 - [执行与授权边界](execution.md)定义 Runtime、Worker 和原生适配器的裁决职责、执行路径及恢复责任。
 - [验收矩阵](acceptance.md)定义同一会话在双端争写、审批、断线和换轮次时的可观察结果，以及故障注入和通过条件。
 
-## 从当前接口过渡
-
-旧版 Node Runtime 的[本机会话接口](../conversations.md)保留作迁移参考。下表列出它与 v1 逻辑方法的对应关系。
-
-| 当前入口                                                | v1 设计                                                       | 迁移要点                                                                                   |
-| ------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `GET /api/status`                                       | 连接握手与 Runtime、Agent Profile 能力检查                    | 区分 Runtime 可达、协议兼容和 Agent 可用。原生能力未知时以最小行为降级                     |
-| `GET /api/sessions`、`POST /api/sessions`               | `Session.list`、`Session.create`                              | 延续可授权查看的原生历史。新建绑定 Agent Profile 和可选工作区，按操作标识去重              |
-| `GET /api/sessions/:id`、`GET /api/sessions/:id/events` | `Session.subscribe`、`Session.changed`、`Session.unsubscribe` | 从同一提交点衔接快照与事件。按订阅、代次、序号与游标接续。会话预览和退订均无需获取原生写锁 |
-| `POST /api/sessions/:id/send`                           | `Turn.start`                                                  | 提交写入版本与操作标识，其受理与结果可独立核查。目标会话原生续接成功后才能调用轮次启动     |
-| `POST /api/sessions/:id/stop`                           | `Turn.stop`                                                   | 明确指定预期轮次，区分停止已受理与执行已停止                                               |
-| `POST /api/sessions/:id/respond`                        | `Interaction.respond`                                         | 明确绑定会话、轮次与交互标识。审批只消费一次，提问答案不随关闭事件广播                     |
-
 桌面和 Web 共用[客户端 SDK](../../client/README.md)，通过[回环传输](transport.md)访问本机 [Rust Runtime](../../../crates/runtime/README.md)。跨设备能力需通过独立的身份、网络和恢复验收后开放。
