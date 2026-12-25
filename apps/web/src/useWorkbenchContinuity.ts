@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConnectionState, RuntimeClient } from '@omuvo/client';
 import type { WorkbenchResult, WorkbenchState } from '@omuvo/protocol/v1';
 import {
@@ -39,9 +39,13 @@ export function useWorkbenchContinuity(
   const [issue, setIssue] = useState<'read' | 'write' | 'uncertain'>();
   const [busy, setBusy] = useState(false);
   const ready = available && checked === epoch && Boolean(conflict ?? record);
-  const preferencesKey = savedStateKey(preferences);
+  const preferencesKey = useMemo(() => savedStateKey(preferences), [preferences]);
   const target = conflict ?? record;
-  const capacityIssue = workbenchCapacityIssue(withSavedDrafts(preferences, target?.state?.drafts));
+  const targetDrafts = target?.state?.drafts;
+  const capacityIssue = useMemo(
+    () => workbenchCapacityIssue(withSavedDrafts(preferences, targetDrafts)),
+    [preferences, targetDrafts],
+  );
 
   useLayoutEffect(() => {
     current.current = { preferences, apply, canApply };

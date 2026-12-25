@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { Buffer } from 'node:buffer';
 import {
   decodeControlMessage,
+  decodeControlText,
+  MAX_CONTROL_MESSAGE_BYTES,
   MAX_HISTORY_PAGE_BYTES,
   MAX_HISTORY_PAGE_ITEMS,
   MAX_IMAGE_BYTES,
@@ -125,4 +127,79 @@ test('continuing after an unknown turn enforces the UTF-8 prompt budget', () => 
     );
   assert.doesNotThrow(() => decodeControlMessage(request(text)));
   assert.throws(() => decodeControlMessage(request(text + 'x')), { message: 'invalid_request' });
+});
+
+test('decodeControlText matches decodeControlMessage for hot events and enforces UTF-8 limits', () => {
+  const validDelta = {
+    kind: 'event',
+    event: 'Session.changed',
+    subscriptionId: 'sub-1',
+    epoch: 'epoch-1',
+    seq: '1',
+    cursor: 'cur-1',
+    data: {
+      sessionId: 'sess-1',
+      changes: [
+        { kind: 'item_text_appended', itemId: 'item-1', text: 'hello 你好', truncated: false },
+      ],
+    },
+  };
+  const validActivity = {
+    kind: 'event',
+    event: 'Session.activity',
+    data: { sessionId: 'sess-1', turnId: 'turn-1', status: 'running', attention: 'approval' },
+  };
+  const invalidCases = [
+    { ...validDelta, extra: true },
+    { ...validDelta, seq: '18446744073709551616' },
+    { ...validDelta, seq: '01' },
+    { ...validDelta, subscriptionId: '' },
+    {
+      ...validDelta,
+      data: {
+        sessionId: 'sess-1',
+        changes: [{ kind: 'item_text_appended', itemId: 'item-1', text: 'x', truncated: 'no' }],
+      },
+    },
+    {
+      ...validDelta,
+      data: {
+        sessionId: 'sess-1',
+        changes: [
+          { kind: 'item_text_appended', itemId: 'item-1', text: 'x', truncated: false, extra: 1 },
+        ],
+      },
+    },
+    { ...validActivity, data: { sessionId: 'sess-1', status: 'running', extra: 1 } },
+    { ...validActivity, data: { sessionId: 'sess-1', turnId: 't1' } },
+    { ...validActivity, data: { sessionId: 'sess-1', status: 'completed', attention: 'approval' } },
+    { ...validActivity, data: { sessionId: '' } },
+  ];
+  for (const ok of [validDelta, validActivity]) {
+    const raw = JSON.stringify(ok);
+    assert.deepEqual(decodeControlText(raw), decodeControlMessage(Buffer.from(raw, 'utf8')));
+  }
+  for (const bad of invalidCases) {
+    const raw = JSON.stringify(bad);
+    assert.throws(() => decodeControlMessage(Buffer.from(raw, 'utf8')), {
+      message: 'invalid_request',
+    });
+    assert.throws(() => decodeControlText(raw), { message: 'invalid_request' });
+  }
+  assert.throws(() => decodeControlText('{"a":"\uD800"}'), { message: 'invalid_request' });
+  const overLimit = JSON.stringify({
+    ...validDelta,
+    data: {
+      sessionId: 'sess-1',
+      changes: [
+        {
+          kind: 'item_text_appended',
+          itemId: 'item-1',
+          text: '终'.repeat(Math.ceil(MAX_CONTROL_MESSAGE_BYTES / 3) + 1),
+          truncated: false,
+        },
+      ],
+    },
+  });
+  assert.throws(() => decodeControlText(overLimit), { message: 'resource_exhausted' });
 });
