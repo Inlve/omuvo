@@ -9,10 +9,5 @@
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true
   },
-  "include": [
-    "tooling/**/*.ts",
-    "scripts/**/*.ts",
-    "crates/runtime/tests/**/*.ts",
-    "apps/web/tests/**/*.ts"
-  ]
+  "include": ["tooling/**/*.ts", "scripts/**/*.ts", "crates/runtime/tests/**/*.ts"]
 }

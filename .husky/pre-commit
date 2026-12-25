@@ -10,4 +10,43 @@ if ! git diff --quiet; then
   echo 'Unstaged tracked changes detected. Stage or stash them so the checked files match the commit.' >&2
   exit 1
 fi
-pnpm check
+
+full=0
+ts=0
+rs=0
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  case "$path" in
+    package.json|pnpm-workspace.yaml|pnpm-lock.yaml|tsconfig*.json|.oxlintrc.json|.prettierrc.json|.prettierignore|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/*|.husky/*|tooling/*|scripts/*)
+      full=1
+      ;;
+    apps/*|packages/*)
+      ts=1
+      ;;
+    crates/*)
+      rs=1
+      case "$path" in
+        *.ts|*.tsx|*.js|*.mjs|*.cjs|*.cts) ts=1 ;;
+      esac
+      ;;
+  esac
+done <<EOF
+$(git diff --cached --name-only)
+EOF
+
+if [ "$full" -eq 1 ]; then
+  pnpm check
+  exit 0
+fi
+
+pnpm exec prettier --check .
+if [ "$ts" -eq 1 ]; then
+  pnpm exec oxlint --deny-warnings .
+  pnpm exec tsc -p tsconfig.json
+  pnpm --recursive --if-present run typecheck
+fi
+if [ "$rs" -eq 1 ]; then
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo check --workspace --all-targets --locked
+fi

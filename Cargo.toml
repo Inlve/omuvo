@@ -17,11 +17,16 @@ rust-version = "1.92"
 publish = false
 
 [workspace.dependencies]
+chrono = { version = "0.4", default-features = false }
 omuvo-agent-core = { path = "crates/agent-core" }
 omuvo-claude-adapter = { path = "crates/adapters/claude" }
 omuvo-codex-adapter = { path = "crates/adapters/codex" }
 omuvo-pi-adapter = { path = "crates/adapters/pi" }
 omuvo-protocol = { path = "crates/protocol" }
+serde = "1.0"
+serde_json = "1.0"
+tokio = "1"
+uuid = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
