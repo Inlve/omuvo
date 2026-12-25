@@ -45,6 +45,18 @@ const OPTIONS: &[&str] = &[
     "--resume",
 ];
 
+fn scrub_omuvo_env(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("omuvo_"))
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
 fn command(executable: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(executable);
     command
@@ -56,6 +68,7 @@ fn command(executable: &Path, cwd: &Path) -> Command {
         .env("DISABLE_TELEMETRY", "1")
         .env("DISABLE_ERROR_REPORTING", "1")
         .env("DISABLE_AUTOUPDATER", "1");
+    scrub_omuvo_env(&mut command);
     command
 }
 
@@ -801,5 +814,34 @@ mod supervision_tests {
         delta["api_message_id"] = json!("current");
         delta["event"]["delta"]["thinking"] = json!("");
         assert!(!projection.recognizes_progress(&delta));
+    }
+
+    #[test]
+    fn command_scrubs_omuvo_env_vars() {
+        let cmd = command(Path::new("claude"), Path::new("."));
+        let removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|&(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy();
+            if name
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("omuvo_"))
+            {
+                assert!(
+                    removed.iter().any(|item| item == name.as_ref()),
+                    "expected {name} to be removed"
+                );
+            }
+        }
+        assert!(cmd.as_std().get_envs().all(|(k, v)| {
+            !(v.is_some()
+                && k.to_string_lossy()
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("omuvo_")))
+        }));
     }
 }
