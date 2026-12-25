@@ -1,5 +1,5 @@
 mod dispatch;
-mod interactions;
+pub(crate) mod interactions;
 mod turns;
 
 use std::time::Duration;

@@ -3,6 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, session } from 'electro
 import type { IpcMainInvokeEvent, Session } from 'electron';
 import type { PlatformActionResult } from '@omuvo/platform';
 import { saveCodeToSelectedFile } from './save-code.js';
+import { isAllowedNavigation, isAllowedRequest, validateDesktopProfile } from './security.js';
 
 const saveCodeChannel = 'omuvo:local-files:save-code';
 const copyTextChannel = 'omuvo:clipboard:write-text';
@@ -23,8 +24,7 @@ if (
 }
 
 const configuredProfile = process.env.OMUVO_DESKTOP_PROFILE;
-if (!configuredProfile) throw new Error('omuvo Desktop requires an isolated profile');
-const profile: string = configuredProfile;
+const profile: string = validateDesktopProfile(configuredProfile);
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 for (const option of [
@@ -58,17 +58,7 @@ function configureSession() {
   workbenchSession.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
   workbenchSession.on('will-download', (event) => event.preventDefault());
   workbenchSession.webRequest.onBeforeRequest((request, reply) => {
-    const requested = new URL(request.url);
-    const localHttp = requested.protocol === 'http:' && requested.origin === endpoint.origin;
-    const localWebSocket =
-      requested.protocol === 'ws:' &&
-      requested.host === endpoint.host &&
-      requested.pathname === '/v1' &&
-      !requested.search &&
-      !requested.hash;
-    reply({
-      cancel: Boolean(requested.username || requested.password) || (!localHttp && !localWebSocket),
-    });
+    reply({ cancel: !isAllowedRequest(request.url, endpoint) });
   });
   return workbenchSession;
 }
@@ -92,9 +82,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, destination) => {
-    const requested = new URL(event.url ?? destination);
-    if (requested.protocol !== 'http:' || requested.origin !== endpoint.origin)
-      event.preventDefault();
+    if (!isAllowedNavigation(event.url ?? destination, endpoint)) event.preventDefault();
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     console.error('omuvo renderer exited:', details.reason);

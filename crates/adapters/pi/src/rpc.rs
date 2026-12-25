@@ -160,7 +160,7 @@ impl Connection {
         while self.rpc.receive().await.is_ok() {}
     }
 
-    pub async fn close(self) -> bool {
+    pub async fn close(self) -> Option<Child> {
         let Self { mut child, rpc } = self;
         drop(rpc.input);
         let exited = timeout(STOP_TIMEOUT, async {
@@ -170,8 +170,14 @@ impl Connection {
             result
         })
         .await;
-        matches!(exited, Ok(Ok(_)))
+        if matches!(exited, Ok(Ok(_)))
             || matches!(timeout(STOP_TIMEOUT, child.kill()).await, Ok(Ok(())))
+            || matches!(child.try_wait(), Ok(Some(_)))
+        {
+            None
+        } else {
+            Some(child)
+        }
     }
 }
 

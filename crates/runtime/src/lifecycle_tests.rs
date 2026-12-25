@@ -1142,3 +1142,182 @@ fn a_recovery_disconnected_before_dispatch_preserves_the_original_write_slot() {
     );
     assert_eq!(fixture.receipt(&operation), OperationStatus::Failed);
 }
+
+#[tokio::test]
+async fn unknown_interaction_settlement_clears_pending_slot_and_ignores_late_resolution() {
+    let fixture = Fixture::new();
+    let profile = new_id();
+    let session = fixture.session(&profile);
+    let (turn, _, _) = fixture.reserve(&session, true, false);
+    let identity = TurnIdentity {
+        native_id: "native-turn".into(),
+        public_hint: Some(turn.clone()),
+    };
+    fixture.send(&profile, started(identity.clone())).await;
+
+    let (connection, mut events) = fixture.runtime.connect("test", Access::Control).unwrap();
+    {
+        let mut state = fixture.runtime.state();
+        state.peers.get_mut(&connection.id).unwrap().methods = Some(vec![Method::OperationGet]);
+        state
+            .subscribe(&connection.id, new_id(), &session, None)
+            .unwrap();
+    }
+    assert!(matches!(events.try_recv().unwrap(), Message::Response(_)));
+
+    let handle = InteractionHandle::new("unknown-interaction".into());
+    fixture
+        .send(
+            &profile,
+            Event::InteractionRequested {
+                session_id: "shared-native-session".into(),
+                turn: identity.clone(),
+                handle: handle.clone(),
+                projection: Interaction::Approval {
+                    interaction_id: new_id(),
+                    turn_id: turn.clone(),
+                    title: "Read file".into(),
+                    reason: None,
+                    expires_at: None,
+                    allowed_decisions: vec![ApprovalDecision::AcceptOnce],
+                },
+            },
+        )
+        .await;
+    assert!(matches!(events.try_recv().unwrap(), Message::Event(_)));
+
+    let (interaction_id, operation) = {
+        let mut state = fixture.runtime.state();
+        let interaction_id = state.sessions[&session]
+            .snapshot
+            .interactions
+            .first()
+            .and_then(|item| match item {
+                Interaction::Approval { interaction_id, .. } => Some(interaction_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let operation_id = new_id();
+        let receipt = state
+            .store
+            .accept(
+                "test",
+                operation_id.clone(),
+                b"intent",
+                OperationDetails {
+                    session_id: session.clone(),
+                    turn_id: Some(turn.clone()),
+                    interaction_id: Some(interaction_id.clone()),
+                },
+            )
+            .unwrap();
+        let operation = Operation {
+            principal: "test".into(),
+            receipt,
+        };
+        state
+            .sessions
+            .get_mut(&session)
+            .unwrap()
+            .interactions
+            .get_mut(&interaction_id)
+            .unwrap()
+            .dispatching = Some(operation.clone());
+        (interaction_id, operation)
+    };
+
+    fixture
+        .runtime
+        .settle_interaction(session.clone(), interaction_id.clone(), operation, None);
+    let Message::Event(event) = events.try_recv().unwrap() else {
+        panic!("expected unknown closure event");
+    };
+    assert!(matches!(
+        event.data.changes.as_slice(),
+        [Change::InteractionClosed {
+            interaction_id: closed,
+            outcome: ClosureOutcome::Unknown,
+            operation_id: None,
+        }] if closed == &interaction_id
+    ));
+    {
+        let state = fixture.runtime.state();
+        assert!(state.sessions[&session].interactions.is_empty());
+        assert!(state.sessions[&session].snapshot.interactions.is_empty());
+    }
+
+    // Late resolution must not emit a duplicate closure.
+    fixture
+        .send(
+            &profile,
+            Event::InteractionResolved {
+                session_id: "shared-native-session".into(),
+                handle,
+                resolution: InteractionResolution::Responded,
+            },
+        )
+        .await;
+    assert!(events.try_recv().is_err());
+
+    // Freed slot allows opening a new interaction.
+    fixture
+        .send(
+            &profile,
+            Event::InteractionRequested {
+                session_id: "shared-native-session".into(),
+                turn: identity,
+                handle: InteractionHandle::new("next-interaction".into()),
+                projection: Interaction::Approval {
+                    interaction_id: new_id(),
+                    turn_id: turn,
+                    title: "Read another file".into(),
+                    reason: None,
+                    expires_at: None,
+                    allowed_decisions: vec![ApprovalDecision::AcceptOnce],
+                },
+            },
+        )
+        .await;
+    assert_eq!(
+        fixture.runtime.state().sessions[&session]
+            .interactions
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn free_text_validation_rejects_whitespace_only_answers() {
+    use omuvo_protocol::{Answer, InteractionResponse};
+
+    let question_id = new_id();
+    let interaction = Interaction::Input {
+        interaction_id: new_id(),
+        turn_id: new_id(),
+        title: "Question".into(),
+        reason: None,
+        expires_at: None,
+        questions: vec![Question::FreeText {
+            question_id: question_id.clone(),
+            prompt: "Enter text".into(),
+        }],
+    };
+    let blank = InteractionResponse::Input {
+        answers: vec![Answer {
+            question_id: question_id.clone(),
+            values: vec![Id::new("   ").unwrap()],
+        }],
+    };
+    let error = crate::writes::interactions::check_response(&interaction, blank)
+        .err()
+        .expect("whitespace free-text answer should be rejected");
+    assert_eq!(error.details.unwrap().reason, ErrorReason::InvalidAnswer);
+
+    let valid = InteractionResponse::Input {
+        answers: vec![Answer {
+            question_id,
+            values: vec![Id::new("ok").unwrap()],
+        }],
+    };
+    assert!(crate::writes::interactions::check_response(&interaction, valid).is_ok());
+}

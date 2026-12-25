@@ -361,7 +361,8 @@ impl PiAdapter {
             {
                 process.shutdown.take();
             }
-            let reaped = connection.close().await;
+            let unreaped = connection.close().await;
+            let reaped = unreaped.is_none();
             let terminal = match terminal {
                 Some((turn, status)) => Some(
                     turn.finish(if !reaped && status != TurnStatus::Failed {
@@ -397,10 +398,17 @@ impl PiAdapter {
                 }
                 if reaped {
                     state.processes.remove(&session);
+                } else if let Some(process) = state.processes.get_mut(&session) {
+                    process.active = None;
+                    process.shutdown = None;
                 }
             }
-            closed.send_replace(reaped);
-            drop(closed);
+            if let Some(child) = unreaped {
+                reap_in_background(adapter, session, child, closed);
+            } else {
+                closed.send_replace(true);
+                drop(closed);
+            }
             if let Some(event) = terminal {
                 let _ = events.send(event).await;
             }
@@ -461,6 +469,24 @@ impl PiAdapter {
             .processes
             .contains_key(&session))
     }
+}
+
+fn reap_in_background(
+    adapter: std::sync::Weak<Inner>,
+    session: Uuid,
+    mut child: tokio::process::Child,
+    closed: watch::Sender<bool>,
+) {
+    tokio::spawn(async move {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        if let Some(adapter) = adapter.upgrade()
+            && let Ok(mut state) = adapter.sessions.lock()
+        {
+            state.processes.remove(&session);
+        }
+        closed.send_replace(true);
+    });
 }
 
 fn fresh(id: Uuid, cwd: PathBuf) -> NativeSession {

@@ -60,7 +60,7 @@ impl Runtime {
         }
     }
 
-    fn settle_interaction(
+    pub(crate) fn settle_interaction(
         &self,
         session: Id,
         interaction: Id,
@@ -87,6 +87,7 @@ impl Runtime {
                 finish(&state, &mut operation, OperationStatus::Failed, Some(error));
             }
             _ => {
+                session_state.interactions.remove(&interaction);
                 session_state
                     .snapshot
                     .interactions
@@ -111,7 +112,7 @@ impl Runtime {
     }
 }
 
-pub(super) fn check_response(
+pub(crate) fn check_response(
     interaction: &Interaction,
     response: InteractionResponse,
 ) -> Result<NativeResponse> {
@@ -139,7 +140,9 @@ pub(super) fn check_response(
             for answer in answers {
                 let valid = questions.iter().any(|current| match current {
                     Question::FreeText { question_id, .. } => {
-                        *question_id == answer.question_id && answer.values.len() == 1
+                        *question_id == answer.question_id
+                            && answer.values.len() == 1
+                            && !answer.values[0].as_str().trim().is_empty()
                     }
                     Question::SingleChoice {
                         question_id,
