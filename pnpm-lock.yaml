@@ -188,6 +188,9 @@ importers:
 
   .:
     devDependencies:
+      '@omuvo/protocol':
+        specifier: workspace:*
+        version: link:packages/protocol
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5

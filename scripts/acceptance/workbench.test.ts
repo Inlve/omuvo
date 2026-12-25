@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { WebSocketRoute } from 'playwright-core';
-import type { Message } from '../../packages/protocol/src/v1.generated.ts';
+import type { Message } from '@omuvo/protocol/v1';
 import { bootstrap, open, ready } from './fixture.ts';
 
 const fixtureImage = {

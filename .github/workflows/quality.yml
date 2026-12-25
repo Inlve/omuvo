@@ -63,8 +63,25 @@ jobs:
         run: |
           npm install --global --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')"
           rustup show active-toolchain
+      - name: Locate pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-pnpm-
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - run: pnpm check:full
+      - run: pnpm test:unit
 
   verify:
     if: github.event_name == 'workflow_dispatch'
@@ -95,12 +112,7 @@ jobs:
       - if: runner.os != 'Windows'
         run: pnpm test
       - if: runner.os == 'Windows'
-        run: |
-          pnpm test:tooling
-          pnpm --filter @omuvo/protocol test
-          pnpm --filter @omuvo/client test
-          pnpm --filter @omuvo/ui test
-          cargo test --workspace --locked
+        run: pnpm test:unit
       - name: Check release and prepare Web assets
         if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
         env:

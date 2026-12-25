@@ -567,7 +567,6 @@ dependencies = [
  "axum",
  "base64",
  "chrono",
- "getrandom 0.4.4",
  "hmac",
  "omuvo-agent-core",
  "omuvo-claude-adapter",

@@ -15,13 +15,8 @@ import {
   AGENT_PROFILE_STATUS_CAPABILITY,
   SESSION_ACTIVITY_CAPABILITY,
   decodeControlMessage,
-} from '../../../packages/protocol/src/v1.ts';
-import type {
-  Message,
-  OperationReceipt,
-  Request,
-  Response,
-} from '../../../packages/protocol/src/v1.ts';
+} from '@omuvo/protocol/v1';
+import type { Message, OperationReceipt, Request, Response } from '@omuvo/protocol/v1';
 
 const capabilities = [
   'Operation.get',

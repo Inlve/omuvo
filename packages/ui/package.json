@@ -8,7 +8,8 @@
     "./i18n": "./src/i18n.ts"
   },
   "scripts": {
-    "test": "node --test test/i18n.test.mjs"
+    "test": "node --test test/i18n.test.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "peerDependencies": {
     "react": "19.3.1"

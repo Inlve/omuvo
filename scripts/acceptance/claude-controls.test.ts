@@ -4,13 +4,8 @@ import { realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Page, WebSocketRoute } from 'playwright-core';
-import { decodeControlMessage } from '../../packages/protocol/src/v1.ts';
-import type {
-  Interaction,
-  Request,
-  Response,
-  TimelineItem,
-} from '../../packages/protocol/src/v1.ts';
+import { decodeControlMessage } from '@omuvo/protocol/v1';
+import type { Interaction, Request, Response, TimelineItem } from '@omuvo/protocol/v1';
 import { installClaudeControlsModel } from './claude-controls-model.ts';
 import { bootstrap, open } from './fixture.ts';
 
