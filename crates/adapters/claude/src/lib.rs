@@ -380,7 +380,8 @@ impl ClaudeAdapter {
                 }
             }
             queue.close();
-            let reaped = connection.close(graceful).await;
+            let unreaped = connection.close(graceful).await;
+            let reaped = unreaped.is_none();
             let terminal = final_turn.or_else(|| {
                 queue
                     .try_recv()
@@ -397,10 +398,17 @@ impl ClaudeAdapter {
                 }
                 if reaped {
                     state.processes.remove(&session);
+                } else if let Some(process) = state.processes.get_mut(&session) {
+                    process.active = None;
+                    process.shutdown = None;
                 }
             }
-            closed.send_replace(reaped);
-            drop(closed);
+            if let Some(child) = unreaped {
+                reap_in_background(adapter, session, child, closed);
+            } else {
+                closed.send_replace(true);
+                drop(closed);
+            }
             if let Some((id, status, confirmed)) = terminal {
                 let _ = events
                     .send(terminal_event(session, id, status, confirmed))
@@ -464,6 +472,24 @@ impl ClaudeAdapter {
             .processes
             .contains_key(&session))
     }
+}
+
+fn reap_in_background(
+    adapter: std::sync::Weak<Inner>,
+    session: Uuid,
+    mut child: tokio::process::Child,
+    closed: watch::Sender<bool>,
+) {
+    tokio::spawn(async move {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        if let Some(adapter) = adapter.upgrade()
+            && let Ok(mut state) = adapter.sessions.lock()
+        {
+            state.processes.remove(&session);
+        }
+        closed.send_replace(true);
+    });
 }
 
 fn terminal_event(session: Uuid, turn: Uuid, status: TurnStatus, confirmed: bool) -> Event {

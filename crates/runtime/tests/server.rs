@@ -144,6 +144,15 @@ async fn enforces_security_headers_host_origin_and_single_use_bootstrap() {
     .await;
     assert_eq!(cross_site.status, 403);
 
+    let duplicate_fetch_site = send_raw(
+        authority,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: {authority}\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(duplicate_fetch_site.status, 403);
+
     let unauth_asset = send_raw(
         authority,
         &format!("GET / HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"),
@@ -183,6 +192,24 @@ async fn enforces_security_headers_host_origin_and_single_use_bootstrap() {
     .await;
     assert_eq!(asset.status, 200);
     assert!(asset.body.contains("<title>test</title>"));
+
+    let head = send_raw(
+        authority,
+        &format!(
+            "HEAD / HTTP/1.1\r\nHost: {authority}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(head.status, 200);
+    assert_eq!(
+        head.header("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(
+        head.header("content-length"),
+        Some(asset.body.len().to_string().as_str())
+    );
+    assert!(head.body.is_empty());
 
     let traversal = send_raw(
         authority,

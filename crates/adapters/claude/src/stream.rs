@@ -412,13 +412,18 @@ impl Connection {
         }
     }
 
-    pub(crate) async fn close(mut self, graceful: bool) -> bool {
+    pub(crate) async fn close(mut self, graceful: bool) -> Option<Child> {
         drop(self.stdin);
         if graceful && matches!(timeout(EXIT_TIMEOUT, self.child.wait()).await, Ok(Ok(_))) {
-            return true;
+            return None;
         }
-        matches!(timeout(EXIT_TIMEOUT, self.child.kill()).await, Ok(Ok(())))
+        if matches!(timeout(EXIT_TIMEOUT, self.child.kill()).await, Ok(Ok(())))
             || matches!(self.child.try_wait(), Ok(Some(_)))
+        {
+            None
+        } else {
+            Some(self.child)
+        }
     }
 }
 

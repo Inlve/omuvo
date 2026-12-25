@@ -56,7 +56,9 @@ impl Store {
             .map_err(|_| StartupError::State)?;
         lock.try_lock().map_err(|_| StartupError::StateInUse)?;
 
-        let db = Connection::open(path.join("runtime.sqlite3")).map_err(|_| StartupError::State)?;
+        let db_path = path.join("runtime.sqlite3");
+        secure_database_file(&db_path)?;
+        let db = Connection::open(&db_path).map_err(|_| StartupError::State)?;
         db.execute_batch(
             "PRAGMA journal_mode = DELETE;
              PRAGMA synchronous = FULL;
@@ -649,6 +651,37 @@ fn encode_receipt(receipt: &OperationReceipt) -> rusqlite::Result<String> {
     serde_json::to_string(receipt).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
+fn secure_database_file(path: &Path) -> Result<(), StartupError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(StartupError::State);
+                }
+                if metadata.mode() & 0o077 != 0 {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                        .map_err(|_| StartupError::State)?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                OpenOptions::new()
+                    .create_new(true)
+                    .read(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(path)
+                    .map_err(|_| StartupError::State)?;
+            }
+            Err(_) => return Err(StartupError::State),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn secure_directory(path: &Path) -> Result<(), StartupError> {
     let metadata = fs::symlink_metadata(path).map_err(|_| StartupError::State)?;
     if !metadata.is_dir() {
@@ -975,6 +1008,35 @@ mod tests {
             Some((replacement.as_str().into(), None))
         );
         drop(recovered);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_file_is_private_tightens_legacy_mode_and_rejects_symlinks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        let path = std::env::temp_dir().join(format!("omuvo-db-mode-{}", Uuid::new_v4()));
+        let store = Store::open(&path).unwrap();
+        let db_path = path.join("runtime.sqlite3");
+        assert_eq!(
+            fs::symlink_metadata(&db_path).unwrap().mode() & 0o777,
+            0o600
+        );
+        drop(store);
+
+        fs::set_permissions(&db_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&db_path).unwrap().mode() & 0o777,
+            0o600
+        );
+        drop(store);
+
+        let target = path.join("target.sqlite3");
+        fs::rename(&db_path, &target).unwrap();
+        symlink(&target, &db_path).unwrap();
+        assert!(matches!(Store::open(&path), Err(StartupError::State)));
         fs::remove_dir_all(path).unwrap();
     }
 }

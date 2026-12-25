@@ -18,13 +18,15 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use omuvo_protocol::{MAX_CONTROL_MESSAGE_BYTES, Message, decode_message};
+use omuvo_protocol::{
+    MAX_CONTROL_MESSAGE_BYTES, Message, Request as ProtocolRequest, decode_message,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncReadExt,
     net::TcpListener,
     sync::{Semaphore, mpsc, oneshot, watch},
-    time::timeout,
+    time::{Instant as TokioInstant, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -33,9 +35,30 @@ use crate::{Access, Runtime};
 const PRINCIPAL: &str = "local-owner";
 const TICKET_LIFETIME: Duration = Duration::from_secs(300);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STATIC_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 16;
+const MAX_OBSERVE_CONNECTIONS: usize = 8;
 const REQUEST_QUEUE: usize = 16;
+
+#[derive(Clone, Copy)]
+struct ServerTimeouts {
+    handshake: Duration,
+    ping_interval: Duration,
+    pong: Duration,
+}
+
+impl Default for ServerTimeouts {
+    fn default() -> Self {
+        Self {
+            handshake: HANDSHAKE_TIMEOUT,
+            ping_interval: PING_INTERVAL,
+            pong: PONG_TIMEOUT,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Role {
@@ -58,6 +81,8 @@ struct ServerState {
     cookie_name: Arc<str>,
     credentials: Arc<Mutex<Credentials>>,
     sockets: Arc<Semaphore>,
+    observe_sockets: Arc<Semaphore>,
+    timeouts: ServerTimeouts,
     web_root: Arc<PathBuf>,
     shutdown: watch::Receiver<bool>,
 }
@@ -99,6 +124,14 @@ pub struct PreparedServer {
 }
 
 pub async fn prepare(runtime: Runtime, web_root: &Path) -> io::Result<PreparedServer> {
+    prepare_with_timeouts(runtime, web_root, ServerTimeouts::default()).await
+}
+
+async fn prepare_with_timeouts(
+    runtime: Runtime,
+    web_root: &Path,
+    timeouts: ServerTimeouts,
+) -> io::Result<PreparedServer> {
     let web_root = tokio::fs::canonicalize(web_root).await?;
     if !tokio::fs::metadata(web_root.join("index.html"))
         .await?
@@ -136,6 +169,8 @@ pub async fn prepare(runtime: Runtime, web_root: &Path) -> io::Result<PreparedSe
         cookie_name: Arc::from(format!("omuvo-v1-{}", address.port())),
         credentials: Arc::new(Mutex::new(credentials)),
         sockets: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        observe_sockets: Arc::new(Semaphore::new(MAX_OBSERVE_CONNECTIONS)),
+        timeouts,
         web_root: Arc::new(web_root),
         shutdown: receiver,
     };
@@ -186,16 +221,21 @@ fn exact_header(headers: &HeaderMap, name: header::HeaderName, expected: &str) -
     values.next().is_some_and(|value| value == expected) && values.next().is_none()
 }
 
+fn valid_fetch_site(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all("sec-fetch-site").iter();
+    match values.next() {
+        None => true,
+        Some(value) => values.next().is_none() && (value == "same-origin" || value == "none"),
+    }
+}
+
 async fn security(State(state): State<ServerState>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let origin_required = request.uri().path() == "/v1";
     let allowed = exact_header(headers, header::HOST, &state.authority)
         && ((!origin_required && !headers.contains_key(header::ORIGIN))
             || exact_header(headers, header::ORIGIN, &state.origin))
-        && (!headers.contains_key("sec-fetch-site")
-            || headers
-                .get("sec-fetch-site")
-                .is_some_and(|value| value == "same-origin" || value == "none"));
+        && valid_fetch_site(headers);
     let mut response = if allowed && !*state.shutdown.borrow() {
         next.run(request).await
     } else {
@@ -302,8 +342,27 @@ async fn asset(State(state): State<ServerState>, request: Request) -> Response {
     if !metadata.is_file() || metadata.len() > MAX_STATIC_BYTES {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let mime = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    };
     if request.method() == Method::HEAD {
-        return StatusCode::OK.into_response();
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+                (header::CONTENT_LENGTH, HeaderValue::from(metadata.len())),
+            ],
+        )
+            .into_response();
     }
     let Ok(file) = tokio::fs::File::open(&path).await else {
         return StatusCode::NOT_FOUND.into_response();
@@ -318,18 +377,6 @@ async fn asset(State(state): State<ServerState>, request: Request) -> Response {
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let mime = match path.extension().and_then(|extension| extension.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("webp") => "image/webp",
-        Some("ico") => "image/x-icon",
-        Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
-    };
     ([(header::CONTENT_TYPE, mime)], Body::from(bytes)).into_response()
 }
 
@@ -343,12 +390,21 @@ async fn upgrade(
         Some(Role::Observe) => Access::Observe,
         None => return StatusCode::UNAUTHORIZED.into_response(),
     };
+    let observe_slot = if access == Access::Observe {
+        let Ok(slot) = Arc::clone(&state.observe_sockets).try_acquire_owned() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        Some(slot)
+    } else {
+        None
+    };
     let Ok(slot) = Arc::clone(&state.sockets).try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let Ok((mut connection, mut outbound)) = state.runtime.connect(PRINCIPAL, access) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let timeouts = state.timeouts;
     upgrade
         .read_buffer_size(MAX_CONTROL_MESSAGE_BYTES)
         .write_buffer_size(0)
@@ -357,6 +413,7 @@ async fn upgrade(
         .max_message_size(MAX_CONTROL_MESSAGE_BYTES)
         .on_upgrade(move |mut socket| async move {
             let _slot = slot;
+            let _observe_slot = observe_slot;
             let (dispatch, mut incoming) = mpsc::channel(REQUEST_QUEUE);
             let (done, mut closed) = oneshot::channel();
             tokio::spawn(async move {
@@ -374,12 +431,35 @@ async fn upgrade(
                 }
             });
             let mut shutdown = state.shutdown;
+            let mut handshaked = false;
+            let handshake_deadline = TokioInstant::now() + timeouts.handshake;
+            let mut next_ping = TokioInstant::now() + timeouts.ping_interval;
+            let mut pong_deadline: Option<TokioInstant> = None;
             let reason = if *shutdown.borrow() {
                 close_code::AWAY
             } else {
                 loop {
+                    let deadline = match (handshaked, pong_deadline) {
+                        (false, Some(pong)) => handshake_deadline.min(pong),
+                        (false, None) => handshake_deadline,
+                        (true, Some(pong)) => pong,
+                        (true, None) => next_ping,
+                    };
                     tokio::select! {
                         _ = shutdown.changed() => break close_code::AWAY,
+                        _ = sleep_until(deadline) => {
+                            if !handshaked && TokioInstant::now() >= handshake_deadline {
+                                break close_code::POLICY;
+                            }
+                            if pong_deadline.is_some_and(|pong| TokioInstant::now() >= pong) {
+                                break close_code::AWAY;
+                            }
+                            if !matches!(timeout(WRITE_TIMEOUT, socket.send(SocketMessage::Ping(Vec::new().into()))).await, Ok(Ok(()))) {
+                                break close_code::AWAY;
+                            }
+                            next_ping = TokioInstant::now() + timeouts.ping_interval;
+                            pong_deadline = Some(TokioInstant::now() + timeouts.pong);
+                        }
                         message = outbound.recv() => {
                             let Some(message) = message else { break close_code::AWAY };
                             let Ok(encoded) = serde_json::to_string(&message) else { break close_code::ERROR };
@@ -392,12 +472,20 @@ async fn upgrade(
                         }
                         incoming = socket.recv() => match incoming {
                             Some(Ok(SocketMessage::Text(text))) => {
+                                pong_deadline = None;
+                                next_ping = TokioInstant::now() + timeouts.ping_interval;
                                 let Ok(Message::Request(request)) = decode_message(text.as_bytes()) else { break close_code::INVALID };
+                                if matches!(request, ProtocolRequest::Hello { .. }) {
+                                    handshaked = true;
+                                }
                                 if dispatch.try_send(request).is_err() {
                                     break close_code::POLICY;
                                 }
                             }
-                            Some(Ok(SocketMessage::Ping(_) | SocketMessage::Pong(_))) => {}
+                            Some(Ok(SocketMessage::Ping(_) | SocketMessage::Pong(_))) => {
+                                pong_deadline = None;
+                                next_ping = TokioInstant::now() + timeouts.ping_interval;
+                            }
                             Some(Ok(SocketMessage::Binary(_))) => break close_code::UNSUPPORTED,
                             Some(Ok(SocketMessage::Close(_))) | Some(Err(_)) | None => break close_code::NORMAL,
                         }
@@ -418,4 +506,29 @@ async fn close(socket: &mut WebSocket, code: u16) {
         }))),
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_fetch_site_rejects_duplicate_and_cross_site_headers() {
+        let mut headers = HeaderMap::new();
+        assert!(valid_fetch_site(&headers));
+
+        headers.append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(valid_fetch_site(&headers));
+
+        headers.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!valid_fetch_site(&headers));
+
+        let mut single_cross = HeaderMap::new();
+        single_cross.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!valid_fetch_site(&single_cross));
+
+        let mut none_site = HeaderMap::new();
+        none_site.insert("sec-fetch-site", HeaderValue::from_static("none"));
+        assert!(valid_fetch_site(&none_site));
+    }
 }

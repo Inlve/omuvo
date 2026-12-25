@@ -74,7 +74,7 @@ export function RequestCard({
   const [answers, setAnswers] = useState(new Map<string, string[]>());
   const approval = request.kind === 'approval';
   const Icon = approval ? ShieldQuestion : CircleHelp;
-  const title = approval ? '权限审批' : 'Codex 提问';
+  const title = approval ? '权限审批' : '提问';
   const values =
     request.kind === 'input'
       ? request.questions.map(({ questionId }) => ({
