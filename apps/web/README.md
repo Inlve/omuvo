@@ -2,6 +2,10 @@
 
 简体中文 · [English](README.en.md)
 
+布局设置中的外观可选深色、浅色或跟随系统，首次默认深色。浏览器按来源保存偏好，存储受限时仅在当前页面生效。主题独立于运行层工作台接续，加载 React 前由同源脚本将解析后的主题写入 `html[data-theme]`。
+
+先读 [DESIGN.md](../../DESIGN.md)。Tailwind v4 通过 Vite 接入；`@omuvo/ui/tokens.css` 提供双主题与离线字体，令牌入口的 `@theme inline` 映射语义类（如 `bg-canvas`、`text-primary`）。`pnpm ui:check` 随 `pnpm check` 校验主题键对称、裸色、调色板类、远程字体和原生选择框。迁移控件时同步缩减四份旧样式的别名及存量选择框基线。
+
 桌面窗口和浏览器使用同一份 React 与 TypeScript 界面。Vite 将交互层构建到 `apps/web/dist`。构建和类型检查命令见[开发指南](../../docs/development.md)。
 
 - 会话栏分页读取运行层提供的会话摘要。列表、时间线、输入框和状态栏读取会话的 Agent 身份，保留未知的 Agent 类型。有多个可用 Profile 时，新会话可在输入框选择 Agent，已有会话仍使用原 Profile。选中的 Profile 不可用时保留草稿，并在新会话中提供手动选择。当前 Claude Code 接入支持文本对话。隔离 Ollama 开发构建在入口处配置测试标识。搜索范围是已加载的会话。预览会话只读取会话状态；发出消息时才请求运行层续接。

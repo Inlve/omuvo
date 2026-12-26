@@ -5,10 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.tsx",
-    "./i18n": "./src/i18n.ts"
+    "./i18n": "./src/i18n.ts",
+    "./tokens.css": "./src/tokens.css"
   },
   "scripts": {
-    "test": "node --test test/i18n.test.ts",
+    "test": "node --test test/i18n.test.ts test/tokens.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "peerDependencies": {

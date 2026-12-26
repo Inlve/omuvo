@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { workbenchLabels as labels } from './workbenchLabels';
+import { ThemeSettings } from './ThemeSettings';
 import type { SendShortcut } from './composerDraft';
 
 import {
@@ -248,6 +249,7 @@ export function Workbench({
           </form>
         </header>
         <div className="layout-controls">
+          <ThemeSettings />
           <label>
             {labels.sendShortcut}
             <select

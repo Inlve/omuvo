@@ -2,6 +2,10 @@
 
 [简体中文](README.md) · English
 
+Layout settings offer Dark (first visit), Light and System. Browsers store the preference per origin, or for this page only if storage is blocked. Appearance is independent of Runtime continuity. A same-origin script resolves `html[data-theme]` before React loads.
+
+Read [DESIGN.md](../../DESIGN.md) first. Vite runs Tailwind v4; `@omuvo/ui/tokens.css` supplies both themes and offline fonts. The `@theme inline` block in the token entry maps semantic utilities such as `bg-canvas` and `text-primary`. As part of `pnpm check`, `pnpm ui:check` checks theme key parity, literal colors, palette classes, remote fonts and native selects. Reduce the alias budgets for the four legacy stylesheets and the existing select baseline as controls migrate.
+
 The desktop window and browser share the same React and TypeScript interface. Vite builds this layer to `apps/web/dist`. See the [development guide](../../docs/development.md) for build and type-check commands.
 
 - The session sidebar fetches session summaries from the Runtime one page at a time. The list, timeline, composer, and status bar use the session's Agent identity, including unknown Agent kinds. The composer lets the user pick among available profiles for a new conversation. Existing sessions keep their original profile. If a draft's profile becomes unavailable, the client keeps the text and allows the user to explicitly select a profile for the new conversation. The Claude Code integration supports text chat in this phase. The isolated Ollama development build sets its fixture label at startup. Search covers loaded sessions. Previewing a session reads its state. Sending a message asks the Runtime to resume it.

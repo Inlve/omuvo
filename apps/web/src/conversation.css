@@ -27,7 +27,7 @@
   font-size: 12px;
 }
 .conversation-find output {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .jump-to-latest {
@@ -75,7 +75,7 @@
   padding: 3px 5px;
   border: 0;
   border-radius: 5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   background: transparent;
   font-size: 12px;
 }
@@ -89,7 +89,7 @@
 }
 .tool-kind {
   margin: 2px 0;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -103,9 +103,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   border-radius: 12px 12px 4px 12px;
-  background: #f4f1fd;
-  border: 1px solid #e9e3fa;
-  box-shadow: 0 2px 4px #211b4708;
+  background: var(--bg-user-bubble);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 2px 4px var(--border-subtle);
   padding: 10px 13px;
   font-size: 14px;
   line-height: 1.6;
@@ -150,22 +150,22 @@
   overflow: auto;
 }
 .markdown :not(pre) > code {
-  background: #f3f2f8;
+  background: var(--bg-terminal);
   border-radius: 4px;
   padding: 2px 4px;
 }
 .markdown blockquote {
   margin-inline: 0;
   padding-left: 12px;
-  border-left: 2px solid #d6cff5;
-  color: var(--text-muted);
+  border-left: 2px solid var(--border-focus);
+  color: var(--text-secondary);
 }
 .markdown-link {
-  color: #5344ad;
+  color: var(--text-primary);
   text-decoration: underline;
 }
 .markdown-image {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .table-scroll {
   overflow: auto;
@@ -193,7 +193,7 @@
   align-items: center;
   background: var(--sidebar);
   padding: 4px 8px 4px 12px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .code-tools button {
@@ -218,14 +218,30 @@
 .code-block pre {
   padding: 11px;
   font-size: 13px;
+  background: var(--bg-terminal);
 }
 .code-block pre code.hljs {
-  background: transparent;
-  padding: 0;
+  display: block;
+  color: var(--text-primary);
+}
+.hljs :is(.hljs-comment, .hljs-quote, .hljs-meta) {
+  color: var(--text-secondary);
+}
+.hljs :is(.hljs-keyword, .hljs-tag, .hljs-type, .hljs-title, .hljs-selector-class) {
+  color: color-mix(in srgb, var(--accent-memory) 60%, var(--text-primary));
+}
+.hljs :is(.hljs-attr, .hljs-number, .hljs-literal, .hljs-built_in) {
+  color: color-mix(in srgb, var(--accent-pending) 60%, var(--text-primary));
+}
+.hljs :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: color-mix(in srgb, var(--accent-running) 60%, var(--text-primary));
+}
+.hljs .hljs-deletion {
+  color: color-mix(in srgb, var(--accent-error) 60%, var(--text-primary));
 }
 .activity {
   min-width: 0;
-  border-inline-start: 2px solid #e1d9fc;
+  border-inline-start: 2px solid var(--border-default);
   padding: 0 9px 0 12px;
   font-size: 13px;
 }
@@ -235,7 +251,7 @@
   align-items: center;
   gap: 7px;
   padding-block: 9px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   list-style: none;
 }
 .activity summary::-webkit-details-marker {
@@ -257,7 +273,7 @@
 .timeline-note {
   display: block;
   margin: 4px 0 8px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .plan-steps {
@@ -265,10 +281,10 @@
   padding-inline-start: 24px;
 }
 .plan-steps small {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .thinking {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -304,6 +320,6 @@
   display: grid;
   place-items: center;
   padding: 10px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 14px;
 }

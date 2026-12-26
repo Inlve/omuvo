@@ -1,5 +1,11 @@
 # omuvo engineering collaboration
 
+## Frontend design
+
+- Read [DESIGN.md](DESIGN.md) before frontend work. It is the v2.3 baseline for the six 1440×900 reference screens in [Stitch](https://stitch.google.com/projects/2955460446829779310). Keep narrow layouts accessible.
+- Use semantic utilities backed by `@omuvo/ui/tokens.css`, with local Inter and JetBrains Mono. Resolve the device preference (`dark`, `light`, `system`) to `html[data-theme]`; default to dark.
+- Run `pnpm ui:check` (part of `pnpm check`). Keep dark/light keys symmetric. Do not add literal colors, palette utilities, remote fonts, or native selects. Retire the legacy CSS and select baselines as controls migrate; never expand them.
+
 ## Worktrees
 
 - Before starting, use `git rev-parse --show-toplevel` and `git status --short --branch` to verify the Git root, branch or detached HEAD state, and task scope. Inspect existing changes and preserve other work.

@@ -28,4 +28,14 @@ const bridge: DesktopPlatformBridge = {
   saveCode: (text) => invokeText('omuvo:local-files:save-code', text),
 };
 
-if (window === window.top) contextBridge.exposeInMainWorld('omuvoPlatform', bridge);
+if (window === window.top) {
+  contextBridge.exposeInMainWorld('omuvoPlatform', bridge);
+  contextBridge.exposeInMainWorld('omuvoNativeTheme', {
+    initial: process.argv.find((argument) => argument.startsWith('--omuvo-theme='))?.split('=')[1],
+    set(value: unknown) {
+      if (!navigator.userActivation?.isActive) return;
+      if (value !== 'dark' && value !== 'light' && value !== 'system') return;
+      void ipcRenderer.invoke('omuvo:theme:set', value);
+    },
+  });
+}

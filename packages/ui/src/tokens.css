@@ -1,0 +1,194 @@
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/inter-latin-wght-normal.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('./fonts/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+
+:root {
+  --topbar-height: 36px;
+  --rail-width: 44px;
+  --statusbar-height: 24px;
+  --composer-sessionbar-height: 24px;
+  --composer-min-height: 88px;
+  --panel-header-height: 36px;
+  --row-height-compact: 28px;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 160ms;
+  --font-cjk:
+    'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans', 'Yu Gothic', 'Apple SD Gothic Neo',
+    'Malgun Gothic', 'Noto Sans CJK SC', 'Noto Sans CJK JP', 'Noto Sans CJK KR';
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, var(--font-cjk), sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, var(--font-cjk), monospace;
+}
+
+:root,
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Layer 1 — palette */
+  --neutral-0: #08080a;
+  --neutral-1: #09090b;
+  --neutral-2: #0d0e12;
+  --neutral-3: #14161b;
+  --neutral-4: #1a1d24;
+  --neutral-5: #1f222a;
+  --neutral-6: #2a2d36;
+  --neutral-7: #434752;
+  --neutral-8: #5d6270;
+  --neutral-9: #8f95a3;
+  --neutral-10: #cfd3dc;
+  --neutral-11: #f0f1f4;
+  --green-1: rgba(34, 197, 94, 0.1);
+  --green-5: rgba(34, 197, 94, 0.28);
+  --green-6: #22c55e;
+  --green-7: #4ade80;
+  --amber-1: rgba(245, 158, 11, 0.1);
+  --amber-5: rgba(245, 158, 11, 0.28);
+  --amber-6: #f59e0b;
+  --amber-7: #fbbf24;
+  --red-1: rgba(239, 68, 68, 0.1);
+  --red-5: rgba(239, 68, 68, 0.28);
+  --red-6: #ef4444;
+  --red-7: #f87171;
+  --indigo-1: rgba(99, 102, 241, 0.12);
+  --indigo-5: rgba(99, 102, 241, 0.3);
+  --indigo-6: #6366f1;
+  --indigo-7: #818cf8;
+
+  /* Layer 2 — semantic roles */
+  --bg-terminal: var(--neutral-0);
+  --bg-chrome: var(--neutral-1);
+  --bg-sidebar: var(--neutral-2);
+  --bg-canvas: var(--neutral-3);
+  --bg-input: var(--neutral-4);
+  --bg-user-bubble: var(--neutral-5);
+  --bg-elevated: var(--neutral-5);
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.085);
+  --bg-selected: rgba(255, 255, 255, 0.07);
+  --border-hairline: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-focus: rgba(255, 255, 255, 0.28);
+  --text-primary: var(--neutral-11);
+  --text-secondary: var(--neutral-9);
+  --text-muted: var(--neutral-8);
+  --accent-running: var(--green-6);
+  --accent-pending: var(--amber-6);
+  --accent-error: var(--red-6);
+  --accent-memory: var(--indigo-6);
+  --accent-diff-add-bg: var(--green-1);
+  --accent-diff-del-bg: var(--red-1);
+  --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --btn-contrast-bg: var(--neutral-11);
+  --btn-contrast-fg: var(--neutral-1);
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+
+  /* Layer 1 — palette */
+  --neutral-0: #ebedf1;
+  --neutral-1: #f2f4f7;
+  --neutral-2: #f5f6f9;
+  --neutral-3: #ffffff;
+  --neutral-4: #f2f4f8;
+  --neutral-5: #ffffff;
+  --neutral-6: #e2e5ec;
+  --neutral-7: #c5cad6;
+  --neutral-8: #8b91a0;
+  --neutral-9: #525866;
+  --neutral-10: #2b2f38;
+  --neutral-11: #111318;
+  --green-1: rgba(22, 163, 74, 0.1);
+  --green-5: rgba(22, 163, 74, 0.26);
+  --green-6: #16a34a;
+  --green-7: #15803d;
+  --amber-1: rgba(217, 119, 6, 0.1);
+  --amber-5: rgba(217, 119, 6, 0.26);
+  --amber-6: #d97706;
+  --amber-7: #b45309;
+  --red-1: rgba(220, 38, 38, 0.09);
+  --red-5: rgba(220, 38, 38, 0.24);
+  --red-6: #dc2626;
+  --red-7: #b91c1c;
+  --indigo-1: rgba(79, 70, 229, 0.1);
+  --indigo-5: rgba(79, 70, 229, 0.26);
+  --indigo-6: #4f46e5;
+  --indigo-7: #4338ca;
+
+  /* Layer 2 — semantic roles */
+  --bg-chrome: var(--neutral-0);
+  --bg-terminal: var(--neutral-1);
+  --bg-sidebar: var(--neutral-2);
+  --bg-canvas: var(--neutral-3);
+  --bg-input: var(--neutral-4);
+  --bg-user-bubble: var(--neutral-4);
+  --bg-elevated: var(--neutral-5);
+  --bg-hover: rgba(15, 17, 21, 0.04);
+  --bg-active: rgba(15, 17, 21, 0.08);
+  --bg-selected: rgba(15, 17, 21, 0.065);
+  --border-hairline: rgba(15, 17, 21, 0.09);
+  --border-subtle: rgba(15, 17, 21, 0.06);
+  --border-default: rgba(15, 17, 21, 0.14);
+  --border-focus: rgba(15, 17, 21, 0.34);
+  --text-primary: var(--neutral-11);
+  --text-secondary: var(--neutral-9);
+  --text-muted: var(--neutral-8);
+  --accent-running: var(--green-6);
+  --accent-pending: var(--amber-6);
+  --accent-error: var(--red-6);
+  --accent-memory: var(--indigo-6);
+  --accent-diff-add-bg: var(--green-1);
+  --accent-diff-del-bg: var(--red-1);
+  --shadow-elevated: 0 10px 28px rgba(15, 17, 21, 0.12);
+  --scrollbar-thumb: rgba(15, 17, 21, 0.16);
+  --btn-contrast-bg: var(--neutral-11);
+  --btn-contrast-fg: var(--neutral-3);
+}
+
+/* Layer 3 is reserved for component-specific aliases. */
+
+@theme inline {
+  --font-ui: var(--font-sans);
+  --font-code: var(--font-mono);
+  --color-terminal: var(--bg-terminal);
+  --color-chrome: var(--bg-chrome);
+  --color-sidebar: var(--bg-sidebar);
+  --color-canvas: var(--bg-canvas);
+  --color-input: var(--bg-input);
+  --color-user-bubble: var(--bg-user-bubble);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+  --color-selected: var(--bg-selected);
+  --color-hairline: var(--border-hairline);
+  --color-subtle: var(--border-subtle);
+  --color-default: var(--border-default);
+  --color-focus: var(--border-focus);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-accent-running: var(--accent-running);
+  --color-accent-pending: var(--accent-pending);
+  --color-accent-error: var(--accent-error);
+  --color-accent-memory: var(--accent-memory);
+  --color-accent-diff-add-bg: var(--accent-diff-add-bg);
+  --color-accent-diff-del-bg: var(--accent-diff-del-bg);
+  --shadow-overlay: var(--shadow-elevated);
+  --color-scrollbar-thumb: var(--scrollbar-thumb);
+  --color-btn-contrast-bg: var(--btn-contrast-bg);
+  --color-btn-contrast-fg: var(--btn-contrast-fg);
+}
