@@ -153,7 +153,8 @@ test(
     const observer = await observeApprovals(observerPage, runtime.ready.origin);
     await open(observerPage, runtime.ready.observeUrl);
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
-    await picker.selectOption({ label: 'Claude Code' });
+    await picker.click();
+    await desktopPage.getByRole('option', { name: 'Claude Code', exact: true }).click();
     await send(desktopPage, scenarios[0].prompt);
     await decline(desktopPage).waitFor();
     const sessionId = new URL(desktopPage.url()).searchParams.get('session');

@@ -1,3 +1,4 @@
+import { Select } from '@omuvo/ui';
 import { useEffect, useId, useRef } from 'react';
 import { GitCompare, X } from 'lucide-react';
 import type { TimelineItem } from '@omuvo/protocol/v1';
@@ -48,17 +49,15 @@ export function ChangesPanel({
         </button>
       </header>
       {entries.length > 1 && (
-        <select
+        <Select
           aria-label={labels.changes}
           value={current.itemId}
-          onChange={(event) => onSelect(event.target.value)}
-        >
-          {entries.map((entry, index) => (
-            <option value={entry.itemId} key={entry.itemId}>
-              {entry.pathLabel || labels.changes + ' ' + (index + 1)}
-            </option>
-          ))}
-        </select>
+          onValueChange={onSelect}
+          options={entries.map((entry, index) => ({
+            value: entry.itemId,
+            label: entry.pathLabel || labels.changes + ' ' + (index + 1),
+          }))}
+        />
       )}
       {entries.length === 1 && current.pathLabel && <p>{current.pathLabel}</p>}
       <pre className="changes-patch" aria-label={labels.showChanges} tabIndex={0}>

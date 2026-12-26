@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { Select } from '@omuvo/ui';
 import type { AgentInspectResult, AgentProfile } from '@omuvo/protocol/v1';
 import type { ModelSelection } from './modelSelection';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -24,8 +24,6 @@ export function AgentControls({
   canInspect: boolean;
   busy: boolean;
 }) {
-  const modelLabel = useId();
-  const effortLabel = useId();
   const result = inspection?.status === 'ready' ? inspection.result : undefined;
   const model = result?.models.find(({ model }) => model === selected?.model);
   const matchesProfile =
@@ -85,60 +83,73 @@ export function AgentControls({
           <p>{labels.catalogStatuses[result.modelStatus]}</p>
           {profile && result.models.length > 0 && (
             <div className="composer-secondary">
-              <label>
-                <span id={modelLabel}>{labels.selectedModel}</span>{' '}
-                <select
-                  aria-labelledby={modelLabel}
-                  value={effective?.model ?? ''}
+              <span data-selected-model={effective?.model}>
+                {labels.selectedModel}{' '}
+                <Select
+                  aria-label={labels.selectedModel}
+                  value={effective ? 'model:' + effective.model : 'default'}
                   disabled={busy}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    if (!next) onSelect();
-                    else if (result.models.some(({ model }) => model === next))
-                      onSelect({
-                        profileId: profile.profileId,
-                        agentKind: profile.agentKind,
-                        model: next,
-                      });
-                  }}
-                >
-                  <option value="">{labels.defaultModel}</option>
-                  {effective && !model && (
-                    <option value={effective.model} disabled>
-                      {effective.model}
-                    </option>
-                  )}
-                  {result.models.map(({ model, label }) => (
-                    <option key={model} value={model}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {effective && model && model.efforts.length > 0 && (
-                <label>
-                  <span id={effortLabel}>{labels.modelEffort}</span>{' '}
-                  <select
-                    aria-labelledby={effortLabel}
-                    value={effective.effort ?? ''}
-                    disabled={busy}
-                    onChange={(event) =>
-                      onSelect({ ...effective, effort: event.target.value || undefined })
+                  onValueChange={(value) => {
+                    if (value === 'default') onSelect();
+                    else {
+                      const next = result.models.find(({ model }) => 'model:' + model === value);
+                      if (next)
+                        onSelect({
+                          profileId: profile.profileId,
+                          agentKind: profile.agentKind,
+                          model: next.model,
+                        });
                     }
-                  >
-                    <option value="">{labels.defaultEffort}</option>
-                    {effective.effort && !model.efforts.includes(effective.effort) && (
-                      <option value={effective.effort} disabled>
-                        {effective.effort}
-                      </option>
-                    )}
-                    {model.efforts.map((effort) => (
-                      <option key={effort} value={effort}>
-                        {effort}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  }}
+                  options={[
+                    { value: 'default', label: labels.defaultModel },
+                    ...(effective && !model
+                      ? [
+                          {
+                            value: 'model:' + effective.model,
+                            label: effective.model,
+                            disabled: true,
+                          },
+                        ]
+                      : []),
+                    ...result.models.map(({ model, label }) => ({
+                      value: 'model:' + model,
+                      label,
+                    })),
+                  ]}
+                />
+              </span>
+              {effective && model && model.efforts.length > 0 && (
+                <span data-selected-effort={effective.effort}>
+                  {labels.modelEffort}{' '}
+                  <Select
+                    aria-label={labels.modelEffort}
+                    value={effective.effort ? 'effort:' + effective.effort : 'default'}
+                    disabled={busy}
+                    onValueChange={(value) =>
+                      onSelect({
+                        ...effective,
+                        effort: model.efforts.find((effort) => 'effort:' + effort === value),
+                      })
+                    }
+                    options={[
+                      { value: 'default', label: labels.defaultEffort },
+                      ...(effective.effort && !model.efforts.includes(effective.effort)
+                        ? [
+                            {
+                              value: 'effort:' + effective.effort,
+                              label: effective.effort,
+                              disabled: true,
+                            },
+                          ]
+                        : []),
+                      ...model.efforts.map((effort) => ({
+                        value: 'effort:' + effort,
+                        label: effort,
+                      })),
+                    ]}
+                  />
+                </span>
               )}
             </div>
           )}

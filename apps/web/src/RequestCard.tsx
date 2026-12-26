@@ -1,4 +1,6 @@
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { Button, Input } from '@omuvo/ui';
+import { workbenchLabels as labels } from './workbenchLabels';
 import { CircleHelp, ShieldQuestion } from 'lucide-react';
 import type {
   ApprovalDecision,
@@ -8,9 +10,9 @@ import type {
 } from '@omuvo/protocol/v1';
 
 const approvalActions: readonly { decision: ApprovalDecision; label: string }[] = [
-  { decision: 'cancel', label: '取消' },
-  { decision: 'decline', label: '拒绝' },
-  { decision: 'acceptOnce', label: '允许此次操作' },
+  { decision: 'cancel', label: labels.continueUnknownCancel },
+  { decision: 'decline', label: labels.rejectOnce },
+  { decision: 'acceptOnce', label: labels.allowOnce },
 ];
 
 function PromptQuestion({
@@ -31,7 +33,7 @@ function PromptQuestion({
     <fieldset disabled={disabled}>
       <legend>{question.prompt}</legend>
       {question.mode === 'free_text' ? (
-        <input
+        <Input
           className="request-text"
           aria-label={question.prompt}
           value={values[0] ?? ''}
@@ -62,6 +64,20 @@ function PromptQuestion({
   );
 }
 
+export function UnknownWriteCard({
+  uncertain,
+  children,
+}: {
+  uncertain: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="message-error" data-uncertain={uncertain || undefined} role="alert">
+      {children}
+    </div>
+  );
+}
+
 export function RequestCard({
   request,
   busy,
@@ -74,7 +90,7 @@ export function RequestCard({
   const [answers, setAnswers] = useState(new Map<string, string[]>());
   const approval = request.kind === 'approval';
   const Icon = approval ? ShieldQuestion : CircleHelp;
-  const title = approval ? '权限审批' : '提问';
+  const title = approval ? labels.approvalTitle : labels.questionTitle;
   const values =
     request.kind === 'input'
       ? request.questions.map(({ questionId }) => ({
@@ -93,7 +109,7 @@ export function RequestCard({
   }
 
   return (
-    <section className="request-card" aria-label={title}>
+    <section className="request-card" data-request-kind={request.kind} aria-label={title}>
       <h2>
         <Icon size={17} /> {request.title || title}
       </h2>
@@ -103,7 +119,7 @@ export function RequestCard({
           {approvalActions
             .filter(({ decision }) => request.allowedDecisions.includes(decision))
             .map(({ decision, label }) => (
-              <button
+              <Button
                 key={decision}
                 type="button"
                 disabled={busy}
@@ -111,7 +127,7 @@ export function RequestCard({
                 onClick={() => onRespond({ kind: 'approval', decision })}
               >
                 {label}
-              </button>
+              </Button>
             ))}
         </div>
       ) : (
@@ -128,9 +144,9 @@ export function RequestCard({
             />
           ))}
           <div className="request-actions">
-            <button type="submit" className="primary-action" disabled={!canSubmit}>
-              提交回答
-            </button>
+            <Button type="submit" className="primary-action" disabled={!canSubmit}>
+              {labels.submitAnswers}
+            </Button>
           </div>
         </form>
       )}

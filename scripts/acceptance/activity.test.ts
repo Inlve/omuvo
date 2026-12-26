@@ -7,7 +7,8 @@ import { bootstrap } from './fixture.ts';
 
 async function startNew(page: Page, agent: string) {
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: agent });
+  await page.getByRole('combobox', { name: '新会话 Agent' }).click();
+  await page.getByRole('option', { name: agent, exact: true }).click();
 }
 
 test(
@@ -27,7 +28,7 @@ test(
     const claude = rowByAgent('Claude Code');
     const pi = rowByAgent('Pi');
 
-    await startNew(page, 'claude');
+    await startNew(page, 'Claude Code');
     await input.fill('Prepare a Claude conversation');
     await submit.click();
     await page
@@ -42,7 +43,7 @@ test(
     await submit.click();
     await stop.waitFor();
 
-    await startNew(page, 'pi');
+    await startNew(page, 'Pi');
     await input.fill('conformance wait');
     await submit.click();
     await stop.waitFor();

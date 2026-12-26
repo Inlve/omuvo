@@ -8,7 +8,9 @@ Press **⌘K** or **Ctrl+K** to search local commands and loaded sessions. Use t
 
 Layout settings offer Dark (first visit), Light and System. Browsers store the preference per origin, or for this page only if storage is blocked. Appearance is independent of Runtime continuity. A same-origin script resolves `html[data-theme]` before React loads.
 
-Read [DESIGN.md](../../DESIGN.md) first. Vite runs Tailwind v4; `@omuvo/ui/tokens.css` supplies both themes and offline fonts. The `@theme inline` block in the token entry maps semantic utilities such as `bg-canvas` and `text-primary`. As part of `pnpm check`, `pnpm ui:check` checks theme key parity, literal colors, palette classes, remote fonts and native selects. Reduce the alias budgets for the four legacy stylesheets and the existing select baseline as controls migrate.
+Read [DESIGN.md](../../DESIGN.md) first. Vite runs Tailwind v4; `@omuvo/ui/tokens.css` supplies both themes and offline fonts. The `@theme inline` block in the token entry maps semantic utilities such as `bg-canvas` and `text-primary`. As part of `pnpm check`, `pnpm ui:check` checks theme key parity, literal colors, palette classes, remote fonts and native selects. Native selects have no exemptions. Only the sidebar retains a legacy alias budget.
+
+Use the keyboard-accessible dots on the right to locate loaded turns. The timeline keeps paged history and reading anchors rather than virtualizing them. The active plan, pending approvals or questions and uncertain writes dock above the composer and scroll separately on small screens. Plans without structured steps show only their original text. The current view notes observed interaction closures without inferring a decision or persisting them. The strip below the composer shows the local host, Agent, model and effort. A dashed ring indicates that v1 has no context usage data. Suggestions only populate the draft.
 
 The desktop window and browser share the same React and TypeScript interface. Vite builds this layer to `apps/web/dist`. See the [development guide](../../docs/development.md) for build and type-check commands.
 

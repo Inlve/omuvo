@@ -1,22 +1,9 @@
-import { createHash } from 'node:crypto';
 import { globSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { relative, resolve, sep } from 'node:path';
 import { parse } from 'postcss';
 
-const legacyAliases = new Map([
-  ['apps/web/src/workbench.css', 22],
-  ['apps/web/src/conversation.css', 16],
-  ['apps/web/src/sidebar.css', 11],
-  ['apps/web/src/dialogs.css', 8],
-]);
-
-const legacySelects = new Map([
-  ['apps/web/src/AgentControls.tsx', ['f6888a8d35f6e00f', '7d07a63f5271396a']],
-  ['apps/web/src/ChangesPanel.tsx', ['f6bab68939f83d63']],
-  ['apps/web/src/Composer.tsx', ['26d3b234616ca4f3']],
-  ['apps/web/src/OrganizationDialog.tsx', ['39f676075f974d92', 'faf62c3a932f3a17']],
-]);
+const legacyAliases = new Map([['apps/web/src/sidebar.css', 11]]);
 
 const literal =
   /#[\da-f]{3,4}(?:[\da-f]{3,4})?\b|\b(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color|device-cmyk)\s*\(|\b(?:color|background(?:Color)?|fill|stroke|border(?:Color)?)\s*[:=]\s*['"]?(?:white|black|red|green|blue|purple|gr[ae]y|orange|pink|yellow|rebeccapurple)\b/i;
@@ -77,14 +64,9 @@ export function checkSource(file: string, source: string, tokens = false) {
   if ((aliases?.length ?? 0) > limit) report('new legacy CSS alias');
   if ((aliases?.length ?? 0) < limit) report('reduce the legacy CSS baseline');
 
-  const remaining = new Set(legacySelects.get(file));
   const tag = file.endsWith('.html') ? /<select(?=[\s/>])/gi : /<select(?=[\s/>])/g;
   for (const match of content.matchAll(tag)) {
-    const end = content.indexOf('</select>', match.index);
-    const element = content.slice(match.index, end + '</select>'.length);
-    const id = createHash('sha256').update(element.replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
-    if (!remaining.delete(id))
-      report('new native select at line ' + content.slice(0, match.index).split('\n').length);
+    report('new native select at line ' + content.slice(0, match.index).split('\n').length);
   }
   if (
     /\b(?:createElement|jsx|jsxs)\s*\(\s*['"]select['"]|\bcreateElementNS\s*\([^,]+,\s*['"]select['"]/.test(
@@ -92,7 +74,6 @@ export function checkSource(file: string, source: string, tokens = false) {
     )
   )
     report('new native select');
-  if (remaining.size) report('reduce the native select baseline');
   return errors;
 }
 
@@ -114,7 +95,7 @@ function check() {
   for (const file of files) {
     errors.push(...checkSource(file, readFileSync(file, 'utf8'), file === tokens));
   }
-  for (const file of [...legacyAliases.keys(), ...legacySelects.keys()]) {
+  for (const file of legacyAliases.keys()) {
     if (!files.has(file)) errors.push(file + ': delete obsolete UI baseline');
   }
   if (errors.length) {

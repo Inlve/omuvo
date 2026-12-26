@@ -47,6 +47,12 @@ test(
       await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
     };
     const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    await capture('welcome');
+    const suggestions = page.getByRole('region', { name: '开始会话' }).getByRole('button');
+    assert.equal(await suggestions.count(), 3);
+    await suggestions.nth(1).press('Enter');
+    assert.match(await draft.inputValue(), /计划/u);
+    assert.ok(await draft.evaluate((element) => element === element.ownerDocument.activeElement));
     await draft.fill('Fixture draft');
     await page.keyboard.press('Meta+k');
     const palette = page.getByRole('dialog', { name: '搜索命令或会话' });
@@ -115,6 +121,134 @@ test(
 );
 
 test(
+  'conversation dock separates live plans and decisions from reading and protects the draft',
+  { timeout: 60000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    const screenshots = await mkdtemp(join(tmpdir(), 'omuvo-dock-'));
+    context.diagnostic('Dock screenshots: ' + screenshots);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.name));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    const dock = page.getByRole('region', { name: '会话操作' });
+    const draft = dock.getByRole('textbox', { name: '消息', exact: true });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const capture = async (name: string) => {
+      await page
+        .locator('html')
+        .evaluate((element) => element.ownerDocument.fonts.ready.then(() => true));
+      await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
+    };
+    const picker = dock.getByRole('combobox', { name: '新会话 Agent' });
+    await picker.press('Enter');
+    await page.getByRole('listbox').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    assert.equal(
+      await dock.locator('[data-session-agent-name]').getAttribute('data-session-agent-name'),
+      'codex',
+    );
+    await capture('welcome');
+    await button('Existing history').click();
+    await draft.fill('Dock review');
+    assert.equal((await button('发送消息').boundingBox())?.width, 26);
+    await button('发送消息').click();
+    const approval = dock.getByRole('region', { name: '权限审批' });
+    await approval.waitFor();
+    await approval.getByRole('button', { name: '拒绝', disabled: false }).waitFor();
+    const plan = dock
+      .locator('summary')
+      .filter({ hasText: 'Review the fixture before continuing' });
+    await plan.waitFor();
+    assert.doesNotMatch(await plan.innerText(), /\d+\/\d+/u);
+    assert.equal((await plan.locator('..').boundingBox())?.height, 28);
+    await plan.press('Enter');
+    await dock.locator('.markdown').getByText('Review the fixture before continuing').waitFor();
+    await plan.press('Enter');
+    const tool = page.locator('summary').filter({ hasText: 'Fixture tool' });
+    assert.equal((await tool.boundingBox())?.height, 28);
+    await tool.press('Enter');
+    await page.getByText(/Local tool output/u).waitFor();
+    await tool.press('Enter');
+    await draft.fill('Preserve this draft');
+    for (const mode of ['dark', 'light', 'narrow']) {
+      if (mode === 'light') {
+        await button('布局设置').click();
+        await page.getByRole('tab', { name: '浅色', exact: true }).click();
+        await button('关闭').click();
+      }
+      if (mode === 'narrow') await page.setViewportSize({ width: 375, height: 667 });
+      assert.equal(
+        await page.locator('html').getAttribute('data-theme'),
+        mode === 'dark' ? 'dark' : 'light',
+      );
+      assert.equal(await dock.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+      const order = await dock
+        .locator(':scope > :visible')
+        .evaluateAll((children) => children.map((child) => child.tagName));
+      assert.deepEqual(order, ['DETAILS', 'DIV', 'FORM', 'DIV']);
+      const info = dock.getByRole('group', { name: '会话信息' });
+      assert.equal((await info.boundingBox())?.height, 24);
+      await info.getByRole('img', { name: '上下文用量未知' }).waitFor();
+      assert.doesNotMatch(await info.innerText(), /%/u);
+      assert.ok(
+        ((await dock.getByRole('form', { name: '消息输入' }).boundingBox())?.height ?? 0) >= 88,
+      );
+      const timeline = await page.locator('.conversation').boundingBox();
+      const controls = await dock.boundingBox();
+      assert.ok(
+        timeline &&
+          controls &&
+          timeline.height > 0 &&
+          timeline.y + timeline.height <= controls.y + 1,
+      );
+      assert.equal(
+        await page
+          .locator('.conversation')
+          .getByText('Review the fixture before continuing')
+          .count(),
+        0,
+      );
+      await capture(mode);
+    }
+    await approval.getByRole('button', { name: '拒绝' }).press('Enter');
+    await page.getByText('审批已结束', { exact: true }).waitFor();
+    assert.equal(await draft.inputValue(), 'Preserve this draft');
+    await button('停止生成').click();
+    await plan.waitFor({ state: 'detached' });
+    await button('发送消息').waitFor();
+    await draft.fill('Dock question');
+    await button('发送消息').click();
+    const question = dock.getByRole('region', { name: '提问', exact: true });
+    await question.waitFor();
+    const answer = question.getByRole('button', { name: '提交回答' });
+    assert.equal(await answer.isDisabled(), true);
+    const option = question.getByRole('radio', { name: 'Local', disabled: false });
+    await option.waitFor();
+    await option.press('Space');
+    assert.ok(await option.isChecked());
+    assert.equal(await answer.isDisabled(), true);
+    await question
+      .getByRole('textbox', { name: 'What should we check?' })
+      .fill('Check the fixture');
+    assert.ok(await answer.isEnabled());
+    await answer.focus();
+    await capture('question');
+    await answer.press('Enter');
+    await page.getByText('提问已结束', { exact: true }).waitFor();
+    await button('定位第 1 轮').press('Enter');
+    await button('停止生成').click();
+    const log = await readFile(journal, 'utf8');
+    assert.equal(log.match(/^native\/answered$/gmu)?.length, 1);
+    assert.equal(log.match(/^native\/approval:decline$/gmu)?.length, 1);
+    assert.equal(log.match(/^turn\/start$/gmu)?.length, 2);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
   'workbench inspects a Profile on demand and requires a fresh catalog for its model override',
   { timeout: 60_000, skip: process.platform === 'win32' },
   async (context) => {
@@ -139,12 +273,14 @@ test(
     await actions.getByRole('button', { name: inspect, exact: true }).click();
     await agent.getByText('已读取模型目录。', { exact: true }).waitFor();
     await actions.getByText('当前 Profile 未提供可查阅的原生命令。').waitFor();
-    await model.selectOption('fixture-text');
+    await model.click();
+    await page.getByRole('option', { name: 'Fixture Text', exact: true }).click();
     assert.equal(
       await page.locator('[data-model-status]').textContent(),
       '会话配置: fixture-configured',
     );
-    await effort.selectOption('high');
+    await effort.click();
+    await page.getByRole('option', { name: 'high', exact: true }).click();
     await draft.fill('Keep my explicit model and effort');
 
     await button('添加附件或 @ 引用').click();
@@ -164,8 +300,16 @@ test(
     assert.equal((await nativeLog()).match(/^model\/list$/gmu)?.length, 1);
     await agent.getByRole('button', { name: inspect, exact: true }).click();
     await model.waitFor();
-    assert.equal(await model.inputValue(), 'fixture-text');
-    assert.equal(await effort.inputValue(), 'high');
+    assert.equal(
+      await agent.locator('[data-selected-model]').getAttribute('data-selected-model'),
+      'fixture-text',
+    );
+    assert.match(await model.innerText(), /Fixture Text/u);
+    assert.equal(
+      await agent.locator('[data-selected-effort]').getAttribute('data-selected-effort'),
+      'high',
+    );
+    assert.match(await effort.innerText(), /high/u);
 
     await button('发送消息').click();
     await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
@@ -181,7 +325,8 @@ test(
       .waitFor();
 
     await button('新建会话').click();
-    await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
+    await page.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await page.getByRole('option', { name: 'Pi', exact: true }).click();
     assert.equal(await page.locator('[data-model-status]').count(), 0);
     await button('当前 Agent 能力').click();
     await agent.getByText('当前集成沿用原生模型配置。', { exact: true }).waitFor();
@@ -207,7 +352,7 @@ test(
       await (await chooser).setFiles(fixtureImage);
     };
     await selectImage();
-    const preview = page.locator('.composer-attachment');
+    const preview = page.locator('[data-composer-attachment]');
     await preview.getByText('fixture.png', { exact: true }).click();
     await preview.getByRole('img', { name: 'fixture.png' }).waitFor();
     assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
@@ -217,7 +362,8 @@ test(
     await preview.waitFor({ state: 'detached' });
 
     await button('新建会话').click();
-    await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
+    await page.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await page.getByRole('option', { name: 'Pi', exact: true }).click();
     await draft.fill('Keep my Pi draft');
     await selectImage();
     await page
@@ -430,11 +576,14 @@ test(
       server.close({ code: 1012, reason: 'fixture disconnect' }),
     ]);
     const resume = await resumed.promise;
+    assert.equal((await page.locator('.reconnect-banner').boundingBox())?.height, 32);
     assert.equal(resume.kind, 'resume');
     assert.equal(await older.count(), 1);
     assert.equal(await firstLive.count(), 1);
     resume.deliver();
-    await page.locator('.composer button[aria-label="停止生成"]:enabled').waitFor();
+    await page
+      .locator('form[aria-label="消息输入"] button[aria-label="停止生成"]:enabled')
+      .waitFor();
     assert.equal(new URL(page.url()).searchParams.get('session'), sessionId);
     assert.equal(await older.count(), 1);
     assert.equal(await firstLive.count(), 1);
@@ -503,6 +652,9 @@ test(
     const beforeApproval = await readEarlier();
     await writeFile(`${journal}.activity-approval`, '');
     await jump.waitFor();
+    const dock = page.getByRole('region', { name: '会话操作' });
+    await dock.getByRole('region', { name: '权限审批' }).waitFor();
+    assert.equal(await timeline.getByRole('region', { name: '权限审批' }).count(), 0);
     const duringApproval = await timeline.evaluate((viewport) => viewport.scrollTop);
     assert.ok(Math.abs(duringApproval - beforeApproval) < 3, 'new approval moved the reader');
     await jump.click();
@@ -534,7 +686,10 @@ test(
     await button(`${workspace} 操作`).click();
     await button('新建项目').click();
     const projectName = dialog.getByLabel('项目名称');
-    await dialog.getByLabel('项目文件夹').selectOption('local');
+    await dialog
+      .getByRole('group', { name: '项目文件夹' })
+      .getByRole('radio', { name: '本机 · Runtime 当前目录' })
+      .check();
     await projectName.fill('Project\nName');
     await dialog.getByRole('alert').filter({ hasText: '名称含有控制字符' }).waitFor();
     assert.equal(await button('创建项目').isDisabled(), true);
@@ -614,14 +769,20 @@ test(
       await dialog.getByLabel('项目名称').fill(name);
       const create = dialog.getByRole('button', { name: '创建项目' });
       assert.equal(await create.isDisabled(), true);
-      await dialog.getByLabel('项目文件夹').selectOption('local');
+      await dialog
+        .getByRole('group', { name: '项目文件夹' })
+        .getByRole('radio', { name: '本机 · Runtime 当前目录' })
+        .check();
       await create.click();
     }
 
     await button('Atlas 操作').click();
     await button('新建项目').click();
     await dialog.getByLabel('项目名称').fill('web');
-    await dialog.getByLabel('项目文件夹').selectOption('local');
+    await dialog
+      .getByRole('group', { name: '项目文件夹' })
+      .getByRole('radio', { name: '本机 · Runtime 当前目录' })
+      .check();
     assert.equal(await dialog.getByRole('button', { name: '创建项目' }).isDisabled(), true);
     await close();
     const draft = page.getByRole('textbox', { name: '消息', exact: true });
@@ -644,7 +805,10 @@ test(
       ['Other history', '服务端'],
     ]) {
       await button(`移动会话：${title}`).click();
-      await dialog.getByLabel('目标位置').selectOption({ label: `Atlas / ${project}` });
+      await dialog
+        .getByRole('group', { name: '目标位置' })
+        .getByRole('radio', { name: `Atlas / ${project}`, exact: true })
+        .check();
       await dialog.getByRole('button', { name: '移动', exact: true }).click();
     }
     await button('Existing history').click();
@@ -655,17 +819,20 @@ test(
     await dialog.getByRole('button', { name: '保存到此工作区' }).click();
     await dialog.getByText('共享测试约定', { exact: true }).click();
     await dialog.getByRole('button', { name: '附加到这轮' }).click();
-    await page.locator('.composer-memory[data-attached="true"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="true"]').waitFor();
     await button('Other history').click();
-    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="false"]').waitFor();
     await button('资料空间').click();
     await dialog.getByText('共享测试约定', { exact: true }).waitFor();
     await close();
     await button('Existing history').click();
-    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="false"]').waitFor();
 
     await button('移动会话：Other history').click();
-    await dialog.getByLabel('目标位置').selectOption({ label: '个人' });
+    await dialog
+      .getByRole('group', { name: '目标位置' })
+      .getByRole('radio', { name: '个人', exact: true })
+      .check();
     await dialog.getByRole('button', { name: '移动', exact: true }).click();
     await button('Other history').click();
     await button('资料空间').click();
@@ -681,13 +848,19 @@ test(
     await button('资料空间').click();
     await dialog.getByText('旧工作区私人资料', { exact: true }).click();
     await dialog.getByRole('button', { name: '附加到这轮' }).click();
-    await page.locator('.composer-memory[data-attached="true"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="true"]').waitFor();
     await button('Other history').click();
     await button('个人 操作').click();
     await button('转为项目').click();
-    await dialog.getByLabel('目标工作区').selectOption({ label: 'Atlas' });
+    await dialog
+      .getByRole('group', { name: '目标工作区' })
+      .getByRole('radio', { name: 'Atlas', exact: true })
+      .check();
     assert.equal(await dialog.getByRole('button', { name: '确认转为项目' }).isDisabled(), true);
-    await dialog.getByLabel('项目文件夹').selectOption('local');
+    await dialog
+      .getByRole('group', { name: '项目文件夹' })
+      .getByRole('radio', { name: '本机 · Runtime 当前目录' })
+      .check();
     await dialog.getByRole('button', { name: '确认转为项目' }).click();
     await page.locator('[data-group-toggle]').filter({ hasText: '个人' }).waitFor();
     await button('资料空间').click();
@@ -704,7 +877,7 @@ test(
     await button('个人 操作').click();
     await button('在这里新建对话').click();
     assert.equal(await draft.inputValue(), '转换之前的未发送草稿');
-    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="false"]').waitFor();
     await page.reload();
     await ready(page);
     assert.equal(await page.locator('[data-group-toggle]').count(), 0);
@@ -759,7 +932,7 @@ test(
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const dialog = page.getByRole('dialog');
     const draft = page.getByRole('textbox', { name: '消息', exact: true });
-    const memory = page.locator('.composer-memory');
+    const memory = page.locator('[data-memory-control]');
     const prompt = 'Retry the first workspace turn';
     const noteTitle = '重试验收约定';
     const noteText = '记住最后确认的事件序号。';
@@ -789,7 +962,7 @@ test(
 
     await send.click();
     await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
-    await page.locator('.composer-memory[data-attached="false"]').waitFor();
+    await page.locator('[data-memory-control][data-attached="false"]').waitFor();
     assert.equal(await draft.inputValue(), '');
     assert.equal(await page.getByRole('alert').count(), 0);
     assert.equal(new URL(page.url()).searchParams.get('session'), sessionId);

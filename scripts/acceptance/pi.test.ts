@@ -62,8 +62,14 @@ test(
     const second = 'Second Pi acceptance prompt';
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
     await picker.waitFor();
-    assert.equal(await picker.inputValue(), 'codex');
-    await picker.selectOption({ value: 'pi' });
+    assert.equal(
+      await desktopPage
+        .locator('[data-session-agent-name]')
+        .getAttribute('data-session-agent-name'),
+      'codex',
+    );
+    await picker.click();
+    await desktopPage.getByRole('option', { name: 'Pi', exact: true }).click();
     await send(desktopPage, first, 1, () => {
       assert.equal(piRequests.length, 1);
       piRequests[0].complete();
@@ -78,7 +84,7 @@ test(
     await desktopPage.reload();
     await ready(desktopPage);
     await desktopPage.getByRole('article', { name: 'Pi', exact: true }).waitFor();
-    await desktopPage.locator('.composer .provider').filter({ hasText: 'Pi' }).waitFor();
+    await desktopPage.locator('[data-session-agent-name]').filter({ hasText: 'Pi' }).waitFor();
     assert.equal(new URL(desktopPage.url()).searchParams.get('session'), sessionId);
     await send(desktopPage, second, 2, () => {
       assert.equal(piRequests.length, 2);
@@ -127,7 +133,7 @@ test(
       .getByRole('button')
       .first()
       .click();
-    await chromePage.locator('.composer .provider').filter({ hasText: 'Pi' }).waitFor();
+    await chromePage.locator('[data-session-agent-name]').filter({ hasText: 'Pi' }).waitFor();
     await chromePage
       .locator('[data-model-status]')
       .filter({ hasText: '上轮模型: fixture' })
