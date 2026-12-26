@@ -187,7 +187,7 @@ test(
     expectedAnchor = await old.getAttribute('data-timeline-item');
     assert.ok(expectedAnchor);
     await old.evaluate((item) => {
-      const viewport = item.closest('.conversation')!;
+      const viewport = item.closest('[data-reading-viewport]')!;
       viewport.scrollTop +=
         item.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 6;
     });
@@ -217,7 +217,7 @@ test(
       const offset = await old.evaluate(
         (item) =>
           item.getBoundingClientRect().top -
-          item.closest('.conversation')!.getBoundingClientRect().top,
+          item.closest('[data-reading-viewport]')!.getBoundingClientRect().top,
       );
       if (Math.abs(offset + 6) < 5) return;
       await delay(25);

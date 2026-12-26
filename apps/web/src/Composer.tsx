@@ -9,7 +9,7 @@ import {
   Monitor,
   X,
 } from 'lucide-react';
-import { Select } from '@omuvo/ui';
+import { Button, IconButton, Select } from '@omuvo/ui';
 import type { AgentProfile } from '@omuvo/protocol/v1';
 import type { Attachment, SendShortcut } from './composerDraft';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -128,7 +128,7 @@ export function Composer({
     <>
       <form
         aria-label={labels.composerName}
-        className="docked-composer"
+        className="min-h-(--composer-min-height) rounded-lg border border-solid border-default bg-input px-2.5 py-2 focus-within:border-focus"
         onSubmit={submit}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault();
@@ -142,21 +142,31 @@ export function Composer({
       >
         {agentControls}
         {editing && (
-          <div className="composer-secondary">
+          <div className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
             {labels.editingMessage}
-            <button type="button" className="workbench-button" onClick={onEndEdit}>
+            <Button type="button" className="text-xs" onClick={onEndEdit}>
               {labels.close}
-            </button>
+            </Button>
           </div>
         )}
         {attachments.map((attachment) => (
-          <div key={attachment.id} className="composer-attachment" data-composer-attachment="">
-            <details>
+          <div
+            key={attachment.id}
+            className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary"
+            data-composer-attachment=""
+          >
+            <details className="min-w-0 max-w-full wrap-anywhere">
               <summary>{attachment.name}</summary>
               {attachment.kind === 'image' ? (
-                <img src={'data:image/png;base64,' + attachment.pngBase64} alt={attachment.name} />
+                <img
+                  className="max-h-40 max-w-full"
+                  src={'data:image/png;base64,' + attachment.pngBase64}
+                  alt={attachment.name}
+                />
               ) : (
-                <pre>{attachment.content}</pre>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap">
+                  {attachment.content}
+                </pre>
               )}
             </details>
             {attachment.kind === 'image' && (
@@ -165,43 +175,42 @@ export function Composer({
                 {labels.imageDisclosure}
               </small>
             )}
-            <button
+            <IconButton
               type="button"
-              className="icon-button"
+              className="shrink-0 bg-transparent text-secondary"
               aria-label={labels.removeAttachment + ' ' + attachment.name}
               onClick={() => onRemove(attachment.id)}
             >
               <X size={15} />
-            </button>
+            </IconButton>
           </div>
         ))}
         {(attachmentError || importing) && (
-          <div className="composer-secondary" role={attachmentError ? 'alert' : 'status'}>
+          <div
+            className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary"
+            role={attachmentError ? 'alert' : 'status'}
+          >
             {attachmentError ?? labels.readingAttachment}
             {attachmentError && (
-              <button type="button" className="workbench-button" onClick={onClearAttachmentError}>
+              <Button type="button" className="text-xs" onClick={onClearAttachmentError}>
                 {labels.close}
-              </button>
+              </Button>
             )}
           </div>
         )}
         {queued && (
-          <div className="composer-secondary">
+          <div className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
             {labels.queuedDraft}
-            <button
-              type="button"
-              className="workbench-button"
-              disabled={!canRestore}
-              onClick={onRestore}
-            >
+            <Button type="button" className="text-xs" disabled={!canRestore} onClick={onRestore}>
               {labels.restoreDraft}
-            </button>
-            <button type="button" className="workbench-button" onClick={onDiscard}>
+            </Button>
+            <Button type="button" className="text-xs" onClick={onDiscard}>
               {labels.discardDraft}
-            </button>
+            </Button>
           </div>
         )}
         <textarea
+          className="block min-h-11 max-h-[min(170px,25vh)] w-full resize-none border-none bg-transparent px-0.5 py-0 text-sm leading-[1.55] outline-none! placeholder:text-secondary group-data-empty/body:min-h-20"
           ref={field}
           aria-label={labels.draftName}
           placeholder={labels.messagePlaceholder}
@@ -255,32 +264,31 @@ export function Composer({
           }}
         />
         {actionsOpen && (
-          <section className="agent-controls" aria-label={labels.slashActions}>
-            <div className="composer-secondary">
+          <section
+            className="max-h-52 overflow-auto rounded-lg bg-canvas p-2 text-xs"
+            aria-label={labels.slashActions}
+          >
+            <div className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
               <strong>{labels.localActions}</strong>
-              <button type="button" className="workbench-button" onClick={onAgentControls}>
+              <Button type="button" className="text-xs" onClick={onAgentControls}>
                 {labels.inspectAgent}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="workbench-button"
+                className="text-xs"
                 onClick={() => {
                   setActionsOpen(false);
                   setReferencesOpen(true);
                 }}
               >
                 {labels.addAttachment}
-              </button>
-              <button
-                type="button"
-                className="workbench-button"
-                onClick={() => setActionsOpen(false)}
-              >
+              </Button>
+              <Button type="button" className="text-xs" onClick={() => setActionsOpen(false)}>
                 {labels.close}
-              </button>
+              </Button>
             </div>
             {nativeCommands && (
-              <div className="composer-secondary">
+              <div className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
                 <strong>{labels.nativeCommands}</strong>
                 {nativeCommands.length ? (
                   nativeCommands.map((command) => (
@@ -321,10 +329,10 @@ export function Composer({
           }}
         />
         {referencesOpen && (
-          <div className="composer-secondary">
-            <button
+          <div className="my-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
+            <Button
               type="button"
-              className="workbench-button"
+              className="text-xs"
               disabled={busy || importing}
               onClick={() => {
                 setReferencesOpen(false);
@@ -332,10 +340,10 @@ export function Composer({
               }}
             >
               {labels.selectFiles}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="workbench-button"
+              className="text-xs"
               disabled={busy || importing}
               onClick={() => {
                 setReferencesOpen(false);
@@ -343,82 +351,80 @@ export function Composer({
               }}
             >
               {labels.selectDirectory}
-            </button>
-            <button
-              type="button"
-              className="workbench-button"
-              onClick={() => setReferencesOpen(false)}
-            >
+            </Button>
+            <Button type="button" className="text-xs" onClick={() => setReferencesOpen(false)}>
               {labels.close}
-            </button>
+            </Button>
           </div>
         )}
-        <div className="composer-footer">
-          <div className="composer-context">
-            <button
+        <div className="flex min-w-0 items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-[481px]:gap-0.5">
+            <IconButton
               type="button"
-              className="icon-button"
+              className="shrink-0 bg-transparent text-secondary"
               aria-label={labels.addAttachment}
               title={labels.addAttachment}
               aria-expanded={referencesOpen}
               onClick={() => setReferencesOpen((open) => !open)}
             >
               <Plus size={16} />
-            </button>
-            <button
+            </IconButton>
+            <Button
               type="button"
-              className="workbench-button composer-memory"
+              className="bg-transparent text-xs text-secondary data-[attached=true]:bg-selected data-[attached=true]:text-primary"
               data-memory-control=""
               aria-haspopup="dialog"
               data-attached={memoryAttached}
               onClick={onMemory}
             >
               <BookOpen size={14} /> {memoryAttached ? labels.memoryAttached : labels.memory}
-            </button>
+            </Button>
             {projectName && (
-              <span className="composer-directory" title={labels.localDirectory}>
-                <Folder size={14} /> <span>{projectName}</span>
+              <span
+                className="flex min-w-0 items-center gap-1 text-xs text-secondary max-[481px]:max-w-22"
+                title={labels.localDirectory}
+              >
+                <Folder size={14} /> <span className="truncate">{projectName}</span>
               </span>
             )}
           </div>
-          <div className="composer-actions">
+          <div className="flex shrink-0 items-center justify-end gap-1.5 max-[481px]:gap-0.5">
             {running && (
-              <button
-                type="button"
-                className="workbench-button"
-                disabled={!canQueue}
-                onClick={onQueue}
-              >
+              <Button type="button" className="text-xs" disabled={!canQueue} onClick={onQueue}>
                 {labels.queueDraft}
-              </button>
+              </Button>
             )}
             {running ? (
-              <button
+              <Button
                 type="button"
-                className="send-button"
+                className="size-[26px] min-h-0 flex-none rounded-full bg-btn-contrast-bg p-0 text-btn-contrast-fg enabled:hover:bg-secondary disabled:bg-active disabled:text-secondary"
                 disabled={busy || !canStop}
                 onClick={onStop}
                 title={labels.stopGeneration}
                 aria-label={labels.stopGeneration}
               >
                 <Square size={14} fill="currentColor" />
-              </button>
+              </Button>
             ) : (
-              <button
+              <Button
                 type="submit"
-                className="send-button"
+                className="size-[26px] min-h-0 flex-none rounded-full bg-btn-contrast-bg p-0 text-btn-contrast-fg enabled:hover:bg-secondary disabled:bg-active disabled:text-secondary"
                 disabled={!hasPayload || !canSend || busy || importing || Boolean(attachmentError)}
                 title={labels.sendMessage}
                 aria-label={labels.sendMessage}
               >
                 <ArrowUp size={16} />
-              </button>
+              </Button>
             )}
           </div>
         </div>
       </form>
-      <div className="composer-session-bar" role="group" aria-label={labels.sessionInfo}>
-        <div className="session-options">
+      <div
+        className="-mt-1.5 flex h-(--composer-sessionbar-height) min-w-0 items-center justify-between gap-1.5 font-code text-[11px] leading-none whitespace-nowrap text-secondary tabular-nums"
+        role="group"
+        aria-label={labels.sessionInfo}
+      >
+        <div className="session-options flex min-w-0 items-center gap-1.5 overflow-x-auto px-0.5 [scrollbar-width:none] *:flex-none max-[481px]:gap-0.5">
           <Monitor size={13} aria-hidden="true" /> {labels.localHost} ·
           <span data-session-agent-name={agentSelection?.selectedId ?? ''}>
             {agentSelection ? (
@@ -445,7 +451,7 @@ export function Composer({
             )}
           </span>
           ·
-          <button
+          <Button
             type="button"
             aria-label={labels.agentControls}
             title={modelLabel ?? labels.defaultModel}
@@ -455,10 +461,10 @@ export function Composer({
             <SlidersHorizontal size={13} />{' '}
             <span>{modelLabel ?? labels.selectedModel + ': ' + labels.nativeDefault}</span> ·{' '}
             {labels.shortEffort}: {effort ?? labels.nativeDefault}
-          </button>
+          </Button>
         </div>
         <span
-          className="context-usage"
+          className="flex flex-none items-center gap-1"
           role="img"
           aria-label={labels.contextUnknown}
           title={labels.contextUnknown}

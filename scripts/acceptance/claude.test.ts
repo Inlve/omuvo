@@ -5,7 +5,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
 import { installClaudeFixture } from './claude-model.ts';
-import { bootstrap, open, ready } from './fixture.ts';
+import { assertDefaultAgent, bootstrap, open, ready } from './fixture.ts';
 import { alive, readPids, waitForExit } from './native-process.ts';
 
 async function send(page: Page, text: string, expectedTurns: number) {
@@ -47,6 +47,7 @@ test(
     const thirdPrompt = '分析意图：我想整理旅行计划。';
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
     await picker.waitFor();
+    await assertDefaultAgent(picker);
     assert.equal(
       await desktopPage
         .locator('[data-session-agent-name]')
@@ -55,6 +56,7 @@ test(
     );
     await picker.click();
     await desktopPage.getByRole('option', { name: 'Claude Code', exact: true }).click();
+    await picker.getByText('Claude Code', { exact: true }).waitFor();
     await send(desktopPage, firstPrompt, 1);
     await desktopPage
       .locator('[data-model-status]')

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { WebSocketRoute } from 'playwright-core';
 import type { Message } from '@omuvo/protocol/v1';
-import { bootstrap, open, ready } from './fixture.ts';
+import { assertDefaultAgent, bootstrap, open, ready } from './fixture.ts';
 
 const fixtureImage = {
   name: 'fixture.png',
@@ -142,10 +142,7 @@ test(
       await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
     };
     const picker = dock.getByRole('combobox', { name: '新会话 Agent' });
-    await picker.press('Enter');
-    await page.getByRole('listbox').waitFor();
-    await page.keyboard.press('Escape');
-    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    await assertDefaultAgent(picker);
     assert.equal(
       await dock.locator('[data-session-agent-name]').getAttribute('data-session-agent-name'),
       'codex',
@@ -196,7 +193,7 @@ test(
       assert.ok(
         ((await dock.getByRole('form', { name: '消息输入' }).boundingBox())?.height ?? 0) >= 88,
       );
-      const timeline = await page.locator('.conversation').boundingBox();
+      const timeline = await page.locator('[data-reading-viewport]').boundingBox();
       const controls = await dock.boundingBox();
       assert.ok(
         timeline &&
@@ -206,7 +203,7 @@ test(
       );
       assert.equal(
         await page
-          .locator('.conversation')
+          .locator('[data-reading-viewport]')
           .getByText('Review the fixture before continuing')
           .count(),
         0,
@@ -245,6 +242,259 @@ test(
     assert.equal(log.match(/^native\/approval:decline$/gmu)?.length, 1);
     assert.equal(log.match(/^turn\/start$/gmu)?.length, 2);
     assert.deepEqual(errors, []);
+  },
+);
+
+for (const width of [390, 960]) {
+  test(`inspector keeps a covered result unread at ${width}px until revealed`, async (context) => {
+    const { runtime, chromePage: page, piAgent } = await bootstrap(context, 'composer');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    await page.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await page.getByRole('option', { name: 'Pi', exact: true }).click();
+    await page.getByRole('textbox', { name: '消息', exact: true }).fill('conformance wait');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    const row = page.locator('[data-session-row] [aria-current="page"]');
+    const running = row.locator('[data-session-activity]').filter({ hasText: '运行中' });
+    const unread = row.locator('[data-session-unread][title="未读结果"]');
+    await running.waitFor();
+    await page.getByRole('button', { name: '检查器', exact: true }).click();
+    const inspector = page.getByRole('complementary', { name: '检查器' });
+    const viewport = page.locator('[data-reading-viewport]');
+    await inspector.waitFor();
+    await viewport.waitFor();
+    await page.setViewportSize({ width, height: 800 });
+    await viewport.waitFor({ state: 'hidden' });
+    await writeFile(join(piAgent, 'conformance-continue'), '');
+    const answer = viewport.getByText('fixture answer', { exact: true });
+    await answer.waitFor({ state: 'attached' });
+    await running.waitFor({ state: 'detached' });
+    await unread.waitFor({ state: 'attached' });
+    assert.equal(await answer.isVisible(), false);
+    assert.ok(await inspector.isVisible());
+    if (width === 390) {
+      await inspector.getByRole('button', { name: '关闭' }).click();
+      await inspector.waitFor({ state: 'detached' });
+    } else {
+      await page.getByRole('button', { name: '收起侧栏' }).click();
+      assert.ok(await inspector.isVisible());
+    }
+    await answer.waitFor();
+    await unread.waitFor({ state: 'detached' });
+    assert.ok(
+      await viewport.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 1),
+    );
+  });
+}
+
+test(
+  'inspector reads only the active timeline and returns focus without writing',
+  { timeout: 60_000 },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    const screenshots = await mkdtemp(join(tmpdir(), 'omuvo-inspector-'));
+    context.diagnostic('Inspector screenshots: ' + screenshots);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.name));
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const toggle = button('检查器');
+    const inspector = page.getByRole('complementary', { name: '检查器' });
+    const changes = inspector.getByRole('tab', { name: '变更' });
+    const tools = inspector.getByRole('tab', { name: '任务日志' });
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    const capture = async (name: string) => {
+      await page
+        .locator('html')
+        .evaluate((element) => element.ownerDocument.fonts.ready.then(() => true));
+      assert.equal(
+        await page
+          .locator('html')
+          .evaluate((element) => element.scrollWidth <= element.clientWidth),
+        true,
+      );
+      await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
+    };
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    await button('Existing history').click();
+    await page.getByRole('button', { name: '检查器', disabled: false }).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await inspector.count(), 0);
+    await toggle.press('Enter');
+    await inspector.getByText('已加载的记录中没有变更。').waitFor();
+    await tools.click();
+    await inspector.getByText('已加载的记录中没有工具调用。').waitFor();
+    await page.keyboard.press('Escape');
+    await inspector.waitFor({ state: 'detached' });
+    assert.ok(await toggle.evaluate((node) => node === node.ownerDocument.activeElement));
+    assert.doesNotMatch(await readFile(journal, 'utf8'), /^thread\/resume$|^turn\/start$/mu);
+
+    await draft.fill('Inspect local output');
+    await button('发送消息').click();
+    await page.getByRole('button', { name: '停止生成', disabled: false }).waitFor();
+    const reviews = button('查看变更');
+    assert.equal(await reviews.count(), 2);
+    const review = reviews.first();
+    await draft.fill('Keep this draft');
+    await review.press('Enter');
+    await inspector.getByText('+local patch', { exact: true }).waitFor();
+    assert.equal(await changes.getAttribute('aria-selected'), 'true');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    const bounds = await inspector.boundingBox();
+    assert.ok(bounds && bounds.x > 900 && bounds.x + bounds.width === 1440);
+    await capture('dark');
+    const file = inspector.getByRole('combobox', { name: '变更' });
+    await file.click();
+    const options = page.getByRole('listbox');
+    await options.waitFor();
+    assert.doesNotMatch(await options.innerText(), /src\/local\.ts|missing\.txt/u);
+    await options.getByRole('option', { name: '2 · 变更', exact: true }).click();
+    await inspector.getByText('未提供补丁内容。').waitFor();
+    await tools.click();
+    await changes.click();
+    await inspector.getByText('未提供补丁内容。').waitFor();
+    await file.press('Escape');
+    await inspector.waitFor({ state: 'detached' });
+    assert.ok(await review.evaluate((node) => node === node.ownerDocument.activeElement));
+
+    await toggle.click();
+    await tools.click();
+    await inspector.getByText('失败', { exact: true }).waitFor();
+    await inspector.getByText('退出码 7').waitFor();
+    await inspector.getByText('Local error output', { exact: true }).waitFor();
+    const logs = inspector.getByRole('combobox', { name: '任务日志' });
+    await logs.click();
+    await page.keyboard.press('Escape');
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    assert.ok(await inspector.isVisible());
+    await logs.click();
+    await page.getByRole('option', { name: /Truncated command/u }).click();
+    await inspector.getByText('输出已截断', { exact: true }).waitFor();
+    await inspector.getByText('已取消', { exact: true }).waitFor();
+    assert.match(await inspector.innerText(), /Fixture log/u);
+    assert.doesNotMatch(await inspector.innerText(), /hidden tail|退出码/u);
+    await logs.click();
+    await page.getByRole('option', { name: /Empty command/u }).click();
+    await inspector.getByText('暂无输出').waitFor();
+    await inspector.getByText('退出码 0').waitFor();
+    assert.doesNotMatch(await inspector.innerText(), /输出已截断|已取消/u);
+    await changes.click();
+    await file.click();
+    await page.getByRole('option', { name: '1 · 变更', exact: true }).click();
+    await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await inspector.getByText('暂无输出').waitFor();
+    await changes.click();
+    await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await inspector.getByText('退出码 0').waitFor();
+    await logs.click();
+    await page.getByRole('option', { name: /Failed command/u }).click();
+    await button('布局设置').click();
+    const settings = page.getByRole('dialog', { name: '布局设置' });
+    await settings.getByRole('tab', { name: '浅色' }).click();
+    await settings.getByRole('button', { name: '关闭', exact: true }).click();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+    await capture('light');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.getByRole('complementary', { name: '会话侧栏' }).waitFor({ state: 'hidden' });
+    await inspector.getByText('Local error output', { exact: true }).waitFor();
+    const narrow = await inspector.boundingBox();
+    assert.ok(narrow && narrow.x >= 0 && narrow.width + narrow.x <= 390);
+    await capture('narrow');
+    await inspector.getByRole('button', { name: '关闭' }).click();
+    assert.equal(await draft.inputValue(), 'Keep this draft');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await button('停止生成').click();
+    await button('发送消息').waitFor();
+    await review.click();
+    await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await logs.click();
+    await page.getByRole('option', { name: /Truncated command/u }).click();
+    await inspector.getByText('输出已截断', { exact: true }).waitFor();
+    await button('Other history').click();
+    await page.getByRole('heading', { name: 'Other history' }).waitFor();
+    assert.equal(await inspector.count(), 0);
+    await toggle.click();
+    await inspector.getByText('已加载的记录中没有变更。').waitFor();
+    await tools.click();
+    await inspector.getByText('已加载的记录中没有工具调用。').waitFor();
+    assert.doesNotMatch(await inspector.innerText(), /local patch|Local error output/u);
+    await button('Existing history').click();
+    await review.waitFor();
+    assert.equal(await inspector.count(), 0);
+    await toggle.click();
+    await inspector.getByText('未提供补丁内容。').waitFor();
+    await tools.click();
+    await inspector.getByText('Local error output', { exact: true }).waitFor();
+    assert.equal((await readFile(journal, 'utf8')).match(/^turn\/start$/gmu)?.length, 1);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'controlled forms cancel without mutation and restore the invoking control',
+  { timeout: 60_000 },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'composer');
+    const screenshots = await mkdtemp(join(tmpdir(), 'omuvo-forms-'));
+    context.diagnostic('Form screenshots: ' + screenshots);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const cancel = async (name: string) => {
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.ok(await button(name).evaluate((node) => node === node.ownerDocument.activeElement));
+    };
+    await button('新建工作区').click();
+    await dialog.getByLabel('工作区名称').fill('Cancel creation');
+    await cancel('新建工作区');
+    assert.equal(await button('Cancel creation 操作').count(), 0);
+    await button('新建工作区').click();
+    await dialog.getByLabel('工作区名称').fill('Inspector fixture');
+    await button('创建工作区').click();
+    await button('Inspector fixture 操作').click();
+    await button('新建项目').click();
+    await dialog.getByLabel('项目名称').fill('Local project');
+    assert.ok(await button('创建项目').isDisabled());
+    await page.screenshot({ path: join(screenshots, 'organization.png') });
+    await cancel('Inspector fixture 操作');
+    await button('Inspector fixture 操作').click();
+    await button('在这里新建对话').click();
+    await button('记忆').click();
+    await button('新建记忆').click();
+    await dialog.getByLabel('标题').fill('Unsent note');
+    assert.ok(await button('保存到此工作区').isDisabled());
+    await dialog.getByLabel('内容').fill('Local only');
+    await page.screenshot({ path: join(screenshots, 'memory.png') });
+    await button('取消').click();
+    await dialog.getByText('此工作区还没有记忆。').waitFor();
+    await cancel('记忆');
+    await button('布局设置').click();
+    await dialog.getByRole('tab', { name: '浅色' }).click();
+    await page.screenshot({ path: join(screenshots, 'settings.png') });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(
+      await button('布局设置').evaluate((node) => node === node.ownerDocument.activeElement),
+    );
+    await button('Existing history').click();
+    const controls = button('当前 Agent 能力');
+    await controls.click();
+    const panel = page.getByRole('region', { name: '当前 Agent 能力' });
+    await panel.getByText('已读取模型目录。').waitFor();
+    await page.screenshot({ path: join(screenshots, 'agent.png') });
+    await panel.getByRole('button', { name: '关闭' }).press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    assert.ok(await controls.evaluate((node) => node === node.ownerDocument.activeElement));
+    assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
   },
 );
 
@@ -469,7 +719,7 @@ test(
     assert.equal(await page.getByText('Unique archived answer', { exact: true }).count(), 0);
     const earlier = button('加载更早记录');
     await earlier.scrollIntoViewIfNeeded();
-    const viewport = page.locator('.conversation');
+    const viewport = page.locator('[data-reading-viewport]');
     const top = () => viewport.evaluate((element) => element.getBoundingClientRect().top);
     const before = (await query.boundingBox())!.y - (await top());
     await earlier.click();
@@ -576,7 +826,7 @@ test(
       server.close({ code: 1012, reason: 'fixture disconnect' }),
     ]);
     const resume = await resumed.promise;
-    assert.equal((await page.locator('.reconnect-banner').boundingBox())?.height, 32);
+    assert.equal((await page.locator('[data-reconnect-banner]').boundingBox())?.height, 32);
     assert.equal(resume.kind, 'resume');
     assert.equal(await older.count(), 1);
     assert.equal(await firstLive.count(), 1);
@@ -601,7 +851,7 @@ test(
     await open(page, runtime.ready.controlUrls[0]);
     await page.bringToFront();
     const button = (name: string) => page.getByRole('button', { name, exact: true });
-    const timeline = page.locator('.conversation');
+    const timeline = page.locator('[data-reading-viewport]');
     const existing = button('Existing history');
     const other = button('Other history');
     await existing.click();

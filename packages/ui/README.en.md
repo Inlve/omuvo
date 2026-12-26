@@ -6,7 +6,9 @@ This package provides the shared brand components (`BrandMark`, `SignalArt`), st
 
 `createTranslator` defaults to Simplified Chinese (`zh-CN`). Regional English locales share the English catalog; unsupported locales and missing keys fall back to Simplified Chinese.
 
-Import `@omuvo/ui/tokens.css` after Tailwind CSS v4. Brand styles also load it for standalone use. Set the resolved theme on `html[data-theme="dark"]` or `html[data-theme="light"]`. Without the attribute the theme defaults to dark. The existing `--accent` override still controls the brand mark.
+Import `@omuvo/ui/tokens.css` after Tailwind CSS v4. Brand styles also load it for standalone use. Set the resolved theme on `html[data-theme="dark"]` or `html[data-theme="light"]`. Without the attribute the theme defaults to dark.
+
+The brand mark defaults to `--accent-memory`. Migrate overrides from `--accent` to `--omuvo-brand-mark` on `BrandMark` or an ancestor. The old name no longer takes effect.
 
 Use semantic properties such as `--bg-canvas`, `--text-primary` and `--border-focus` or their inline utilities `bg-canvas`, `text-primary` and `border-focus`. Keep palette steps internal. A third layer is reserved for component aliases.
 

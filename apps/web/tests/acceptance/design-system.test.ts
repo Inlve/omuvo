@@ -75,6 +75,27 @@ test('development component gallery', { timeout: 90_000 }, async (context) => {
       async function capture(theme: string) {
         await page.locator('html[data-theme="' + theme + '"]').waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => true));
+        const brand = await page
+          .locator('.brand-mark')
+          .first()
+          .evaluate((mark) => {
+            const petal = mark.querySelector('span')!;
+            const color = () => getComputedStyle(petal).backgroundColor;
+            const original = color();
+            mark.style.color = 'var(--accent-memory)';
+            const expected = getComputedStyle(mark).color;
+            mark.style.color = 'var(--text-primary)';
+            mark.style.setProperty('--omuvo-brand-mark', 'var(--text-primary)');
+            const override = color();
+            const primary = getComputedStyle(mark).color;
+            mark.style.removeProperty('--omuvo-brand-mark');
+            mark.style.removeProperty('color');
+            return { original, expected, override, primary, restored: color() };
+          });
+        assert.equal(brand.original, brand.expected);
+        assert.equal(brand.override, brand.primary);
+        assert.notEqual(brand.override, brand.original);
+        assert.equal(brand.restored, brand.original);
         assert.equal(
           await page.locator('meta[name="color-scheme"]').getAttribute('content'),
           theme,

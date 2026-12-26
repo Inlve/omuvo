@@ -1,9 +1,8 @@
 import { globSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'postcss';
-
-const legacyAliases = new Map([['apps/web/src/sidebar.css', 11]]);
 
 const literal =
   /#[\da-f]{3,4}(?:[\da-f]{3,4})?\b|\b(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color|device-cmyk)\s*\(|\b(?:color|background(?:Color)?|fill|stroke|border(?:Color)?)\s*[:=]\s*['"]?(?:white|black|red|green|blue|purple|gr[ae]y|orange|pink|yellow|rebeccapurple)\b/i;
@@ -12,7 +11,8 @@ const palette =
 const remote =
   /(?:https?:)?\/\/(?:fonts\.|use\.typekit\.|[^\s'")]+?\.(?:woff2?|ttf|otf|eot)\b)|(?:url\(\s*|@import\s+|<link\b[^>]*href\s*=\s*)['"]?(?:https?:)?\/\//i;
 
-export function checkTokens(css: string) {
+export function checkTokens(css: string, startupTheme?: unknown) {
+  let backgroundColor: string | undefined;
   const keys = { dark: new Set<string>(), light: new Set<string>() };
   const errors: string[] = [];
   const root = parse(css);
@@ -28,6 +28,7 @@ export function checkTokens(css: string) {
         if (node.type !== 'decl' || !node.prop.startsWith('--')) continue;
         if (keys[theme].has(node.prop)) errors.push(theme + ' duplicates ' + node.prop);
         keys[theme].add(node.prop);
+        if (theme === 'dark' && node.prop === '--neutral-1') backgroundColor = node.value;
       }
     }
   });
@@ -38,31 +39,28 @@ export function checkTokens(css: string) {
         errors.push(key + ' is only defined in ' + theme);
     }
   }
+  if (
+    startupTheme !== undefined &&
+    (!backgroundColor || !isDeepStrictEqual(startupTheme, { backgroundColor }))
+  )
+    errors.push('Desktop startup background must match the dark neutral-1 token');
   return errors;
 }
 
-export function checkSource(file: string, source: string, tokens = false) {
+export function checkSource(file: string, source: string, tokens = false, startupTheme?: unknown) {
   const errors: string[] = [];
   const report = (message: string) => errors.push(file + ': ' + message);
   const content = source.replace(/\/\*[\s\S]*?\*\//g, '');
   if (remote.test(content)) report('remote font or stylesheet');
   if (tokens) {
-    for (const error of checkTokens(content)) report(error);
+    for (const error of checkTokens(content, startupTheme)) report(error);
   } else {
-    const checked =
-      file === 'apps/desktop/main.ts'
-        ? content.replace("backgroundColor: '#09090b',", '')
-        : content;
-    if (literal.test(checked)) report('literal color');
-    if (palette.test(checked)) report('non-semantic palette');
+    if (literal.test(content)) report('literal color');
+    if (palette.test(content)) report('non-semantic palette');
   }
 
-  const aliases = content.match(
-    /var\(\s*--(?:accent|accent-soft|accent-dark|line|surface|sidebar)\s*\)/g,
-  );
-  const limit = legacyAliases.get(file) ?? 0;
-  if ((aliases?.length ?? 0) > limit) report('new legacy CSS alias');
-  if ((aliases?.length ?? 0) < limit) report('reduce the legacy CSS baseline');
+  if (/--(?:accent|accent-soft|accent-dark|line|surface|sidebar)\s*[:,)]/m.test(content))
+    report('legacy CSS alias');
 
   const tag = file.endsWith('.html') ? /<select(?=[\s/>])/gi : /<select(?=[\s/>])/g;
   for (const match of content.matchAll(tag)) {
@@ -92,11 +90,9 @@ function check() {
     }).map((path) => path.split(sep).join('/')),
   );
   if (tokens && !files.has(tokens)) errors.push('Token entry is outside the checked sources');
+  const startupTheme: unknown = JSON.parse(readFileSync('apps/desktop/startup-theme.json', 'utf8'));
   for (const file of files) {
-    errors.push(...checkSource(file, readFileSync(file, 'utf8'), file === tokens));
-  }
-  for (const file of legacyAliases.keys()) {
-    if (!files.has(file)) errors.push(file + ': delete obsolete UI baseline');
+    errors.push(...checkSource(file, readFileSync(file, 'utf8'), file === tokens, startupTheme));
   }
   if (errors.length) {
     console.error(errors.join('\n'));

@@ -5,6 +5,7 @@ import type { IpcMainInvokeEvent, Session } from 'electron';
 import type { PlatformActionResult } from '@omuvo/platform';
 import { saveCodeToSelectedFile } from './save-code.js';
 import { isAllowedNavigation, isAllowedRequest, validateDesktopProfile } from './security.js';
+import startupTheme from './startup-theme.json' with { type: 'json' };
 import { isTheme, readTheme, saveTheme } from './theme.js';
 
 const saveCodeChannel = 'omuvo:local-files:save-code';
@@ -74,7 +75,7 @@ async function showWorkbench(url: string, workbenchSession: Session) {
     minWidth: 900,
     minHeight: 620,
     show: false,
-    backgroundColor: '#09090b',
+    backgroundColor: startupTheme.backgroundColor,
     webPreferences: {
       additionalArguments: ['--omuvo-theme=' + nativeTheme.themeSource],
       session: workbenchSession,

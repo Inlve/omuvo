@@ -2,7 +2,7 @@
 
 English · [简体中文](README.md)
 
-Desktop restores Electron `nativeTheme` before window creation, defaults to dark, uses `#09090b` as the initial background and waits for load and first paint before showing. A dedicated bridge syncs Dark, Light or System from layout settings. Only this enum persists at `omuvo/theme` under the OS application data directory. Read failures default to dark; write failures retain the active choice. Chromium profiles remain isolated and temporary. Run `OMUVO_DESKTOP_SMOKE=1 pnpm dev:desktop` to check the first visible frame, native theme and workbench mount in isolation.
+Desktop restores Electron `nativeTheme` before window creation, defaults to dark, uses `#09090b` as the initial background and waits for load and first paint before showing. `pnpm ui:check` requires the pre-render token in `startup-theme.json` to match the dark `--neutral-1` token. A dedicated bridge syncs Dark, Light or System from layout settings. Only this enum persists at `omuvo/theme` under the OS application data directory. Read failures default to dark; write failures retain the active choice. Chromium profiles remain isolated and temporary. Run `OMUVO_DESKTOP_SMOKE=1 pnpm dev:desktop` to check the first visible frame, native theme and workbench mount in isolation.
 
 Electron displays the same Web app used by the browser. The launcher starts the Rust Runtime and reads its startup metadata from a private child-process pipe. It passes one single-use access URL to the desktop. The renderer uses an isolated profile, Chromium sandboxing, and the shared WebSocket client. Its network requests are restricted to local HTTP on the assigned Runtime port and the WebSocket at /v1 on that port.
 

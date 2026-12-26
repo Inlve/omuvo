@@ -1,12 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Button, IconButton } from '@omuvo/ui';
 import { X } from 'lucide-react';
 import { MAX_SAVED_LABEL_BYTES, type SessionSummary } from '@omuvo/protocol/v1';
-import {
-  localDirectory,
-  type Destination,
-  type Organization,
-  type Workspace,
-} from './organization';
+import { type Destination, type Organization, type Workspace } from './organization';
 import { organizationNameIssue, trimOrganizationName } from './organizationName';
 import { groupOwnerIds } from './organizationStructure';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -22,7 +18,7 @@ export function OrganizationDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
@@ -32,19 +28,23 @@ export function OrganizationDialog({
     <dialog
       ref={dialog}
       aria-labelledby={heading}
-      className="organization-dialog"
+      className="omu-surface w-[510px] border-none p-4 wrap-anywhere"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
       }}
     >
-      <header>
-        <h2 id={heading}>{title}</h2>
-        <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
+      <header className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="m-0 min-w-0 text-[15px]" id={heading}>
+          {title}
+        </h2>
+        <IconButton className="shrink-0" aria-label={labels.close} onClick={onClose}>
           <X size={17} />
-        </button>
+        </IconButton>
       </header>
-      <div className="organization-dialog-body">{children}</div>
+      <div className="grid min-w-0 gap-3 leading-relaxed [&_p]:m-0 [&_[role=alert]]:text-accent-error">
+        {children}
+      </div>
     </dialog>
   );
 }
@@ -153,13 +153,10 @@ export function OrganizationActionDialog({
         <p>{action.name}</p>
         <p>{labels.removeGroupDisclosure}</p>
         {removeBlocked && <p role="alert">{labels.removeGroupProtected}</p>}
-        <footer>
-          <button type="button" onClick={onClose}>
-            {labels.close}
-          </button>
-          <button
-            type="button"
-            className="organization-primary"
+        <footer className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onClose}>{labels.close}</Button>
+          <Button
+            className="primary-action"
             disabled={removeBlocked}
             onClick={() => {
               if (removeBlocked) return;
@@ -168,7 +165,7 @@ export function OrganizationActionDialog({
             }}
           >
             {labels.removeGroupConfirm}
-          </button>
+          </Button>
         </footer>
       </OrganizationDialog>
     );
@@ -177,14 +174,14 @@ export function OrganizationActionDialog({
   if (action.kind === 'archive') {
     return (
       <OrganizationDialog title={labels.removedGroupArchives} onClose={onClose}>
-        <p className="organization-muted">{labels.removedGroupArchiveDisclosure}</p>
+        <p className="text-secondary">{labels.removedGroupArchiveDisclosure}</p>
         {organization.removedArchives.map(({ id, name, notes }) => (
-          <details key={id} className="workspace-memory-note">
+          <details key={id} className="note-details">
             <summary>{name}</summary>
             {notes.map((note) => (
-              <details className="workspace-memory-note" key={note.id}>
+              <details className="note-details" key={note.id}>
                 <summary>{note.title}</summary>
-                <small className="organization-muted">{note.source}</small>
+                <small className="text-secondary">{note.source}</small>
                 <p>{note.text}</p>
               </details>
             ))}
@@ -197,34 +194,35 @@ export function OrganizationActionDialog({
   if (action.kind === 'directory') {
     return (
       <OrganizationDialog title={action.title} onClose={onClose}>
-        <p>{localDirectory}</p>
-        <p className="organization-muted">目录由运行层配置。归类调整保留现有会话的执行目录。</p>
+        <p>{labels.localDirectory}</p>
+        <p className="text-secondary">{labels.directoryDisclosure}</p>
       </OrganizationDialog>
     );
   }
   const title =
     action.kind === 'workspace'
-      ? '新建工作区'
+      ? labels.newWorkspace
       : action.kind === 'project'
-        ? `在「${action.workspace.name}」中新建项目`
+        ? labels.newProjectIn(action.workspace.name)
         : renaming
           ? editingProject
             ? labels.renameProject
             : labels.renameWorkspace
           : promoting
-            ? `将「${action.workspace.name}」转为项目`
-            : '移动会话';
+            ? labels.promoteWorkspace(action.workspace.name)
+            : labels.moveSession;
 
   return (
     <OrganizationDialog title={title} onClose={onClose}>
       {blocked ? (
         <p>
           {action.workspace.projects.length
-            ? '这个工作区包含子项目，无法直接转换。'
-            : '请先创建一个工作区来接收此项目。'}
+            ? labels.promotionBlocked
+            : labels.promotionNeedsWorkspace}
         </p>
       ) : (
         <form
+          className="grid min-w-0 gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             if (!valid) return;
@@ -250,9 +248,10 @@ export function OrganizationActionDialog({
         >
           {editingName && (
             <>
-              <label>
+              <label className="grid min-w-0 gap-1">
                 {editingProject ? labels.projectName : labels.workspaceName}
                 <textarea
+                  className="omu-input w-full resize-y"
                   required
                   rows={1}
                   value={name}
@@ -271,7 +270,7 @@ export function OrganizationActionDialog({
                   }}
                 />
               </label>
-              <span className="organization-muted" id={nameHint}>
+              <span className="text-secondary" id={nameHint}>
                 {labels.organizationNameHint(MAX_SAVED_LABEL_BYTES)}
               </span>
               {showNameError && nameIssue && (
@@ -282,7 +281,7 @@ export function OrganizationActionDialog({
             </>
           )}
           {(moving || promoting) && (
-            <fieldset className="organization-choices">
+            <fieldset className="destination-options">
               <legend>{promoting ? labels.targetWorkspace : labels.targetLocation}</legend>
               {[
                 ...(!promoting ? [{ id: '', name: labels.unassignedTarget }] : []),
@@ -311,7 +310,7 @@ export function OrganizationActionDialog({
             </fieldset>
           )}
           {needsDirectory && (
-            <fieldset className="organization-choices">
+            <fieldset className="destination-options">
               <legend>{labels.projectFolder}</legend>
               <label>
                 <input
@@ -322,35 +321,29 @@ export function OrganizationActionDialog({
                   checked={directory === 'local'}
                   onChange={() => setDirectory('local')}
                 />
-                {localDirectory}
+                {labels.localDirectory}
               </label>
-              <span className="organization-muted">{labels.directoryHint}</span>
+              <span className="text-secondary">{labels.directoryHint}</span>
             </fieldset>
           )}
-          {promoting && (
-            <p className="organization-muted">
-              会话和草稿随项目关联，并保留原执行目录。原工作区记忆单独归档。
-            </p>
-          )}
-          {moving && <p className="organization-muted">移动会话会保留原执行目录。</p>}
+          {promoting && <p className="text-secondary">{labels.promotionDisclosure}</p>}
+          {moving && <p className="text-secondary">{labels.moveDisclosure}</p>}
           {invalidPromotion && <p role="alert">{labels.repairWorkspaceBeforePromotion}</p>}
-          {duplicate && <p role="alert">目标位置已有同名条目。</p>}
+          {duplicate && <p role="alert">{labels.duplicateName}</p>}
           {capacityIssue && <p role="alert">{capacityIssue}</p>}
-          <footer>
-            <button type="button" onClick={onClose}>
-              取消
-            </button>
-            <button type="submit" className="organization-primary" disabled={!valid}>
+          <footer className="flex flex-wrap justify-end gap-2">
+            <Button onClick={onClose}>{labels.continueUnknownCancel}</Button>
+            <Button type="submit" className="primary-action" disabled={!valid}>
               {renaming
                 ? labels.saveOrganizationName
                 : promoting
-                  ? '确认转为项目'
+                  ? labels.confirmPromotion
                   : moving
-                    ? '移动'
+                    ? labels.move
                     : action.kind === 'workspace'
-                      ? '创建工作区'
-                      : '创建项目'}
-            </button>
+                      ? labels.createWorkspace
+                      : labels.createProject}
+            </Button>
           </footer>
         </form>
       )}

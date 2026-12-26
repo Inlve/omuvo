@@ -15,7 +15,7 @@
 .brand-mark > span {
   display: block;
   border-radius: 60% 60% 21% 60%;
-  background: var(--accent, var(--accent-memory));
+  background: var(--omuvo-brand-mark, var(--accent-memory));
 }
 .brand-mark > span:nth-child(2) {
   transform: rotate(90deg);

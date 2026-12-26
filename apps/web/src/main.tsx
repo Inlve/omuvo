@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AlertCircle, GitCompare } from 'lucide-react';
+import { AlertCircle, PanelRightOpen } from 'lucide-react';
 import { Button } from '@omuvo/ui';
 import { RuntimeClient } from '@omuvo/client';
 import { createPlatformActions } from '@omuvo/platform';
@@ -70,7 +70,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const [currentId, setCurrentId] = useState(sessionIdFromUrl);
   const narrow = useNarrowWorkbench(setOpen);
   const organization = useOrganization(currentId);
-  const [selectedChange, selectChange] = useState<{ sessionId: string | null; itemId: string }>();
+  const [inspector, setInspector] = useState<{
+    sessionId: string;
+    changeId?: string;
+    activation: number;
+  }>();
+  const inspectorToggle = useRef<HTMLButtonElement>(null);
+  const inspectorOpener = useRef<HTMLButtonElement>(null);
+  const restoreInspectorFocus = useRef(false);
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   const [queued, setQueued] = useState(new Map<string, Draft>());
   const [sendShortcut, setSendShortcut] = useState<SendShortcut>('enter');
@@ -113,10 +120,6 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     snapshot?.timeline.earlier ?? 'unknown',
     historyAccess,
   );
-  const changes = historyView.items.filter(
-    (item): item is Extract<TimelineItem, { kind: 'diff' }> => item.kind === 'diff',
-  );
-  const activeChange = selectedChange?.sessionId === currentId ? selectedChange.itemId : '';
   const requests = snapshot?.interactions ?? [];
   const turn = snapshot?.turn;
   const observedTurnId = turn?.turnId;
@@ -206,6 +209,18 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       .map(({ label }) => label) ?? [];
   const authorizedSessionId =
     view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
+
+  if (inspector && inspector.sessionId !== authorizedSessionId) setInspector(undefined);
+
+  useLayoutEffect(() => {
+    if (inspector) return;
+    const opener = inspectorOpener.current;
+    inspectorOpener.current = null;
+    if (restoreInspectorFocus.current) {
+      restoreInspectorFocus.current = false;
+      (opener?.isConnected ? opener : inspectorToggle.current)?.focus();
+    }
+  }, [inspector]);
 
   const choose = useCallback(
     (id: string | null) => {
@@ -487,10 +502,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     });
   }
 
-  const showChange = useCallback(
-    (itemId: string) => selectChange({ sessionId: currentId, itemId }),
-    [currentId],
+  const openInspector = useCallback(
+    (opener: HTMLButtonElement, changeId?: string) => {
+      if (!authorizedSessionId) return;
+      inspectorOpener.current = opener;
+      setInspector((previous) => ({
+        sessionId: authorizedSessionId,
+        changeId,
+        activation: (previous?.activation ?? 0) + 1,
+      }));
+    },
+    [authorizedSessionId],
   );
+
+  function closeInspector() {
+    restoreInspectorFocus.current = true;
+    setInspector(undefined);
+  }
 
   function selectAgent(id: string) {
     const profile = availableProfiles.find(({ profileId }) => profileId === id);
@@ -549,7 +577,10 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       heading={
         <>
           {organization.path && (
-            <span className="header-breadcrumb" title={organization.path}>
+            <span
+              className="max-w-[44%] truncate text-xs text-secondary max-[681px]:hidden"
+              title={organization.path}
+            >
               {organization.path} /
             </span>
           )}
@@ -557,21 +588,24 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         </>
       }
       headerActions={
-        <div className="header-status">
-          {changes.length > 0 && (
-            <Button
-              aria-controls="session-changes"
-              aria-expanded={Boolean(activeChange)}
-              onClick={() => {
-                selectChange(
-                  activeChange ? undefined : { sessionId: currentId, itemId: changes[0].itemId },
-                );
-              }}
-            >
-              <GitCompare size={15} /> {labels.changes} <span>{changes.length}</span>
-            </Button>
-          )}
-        </div>
+        currentId && (
+          <Button
+            ref={inspectorToggle}
+            className="min-h-[26px] shrink-0 bg-transparent py-0 text-xs text-secondary aria-expanded:bg-selected"
+            aria-label={labels.inspector}
+            title={labels.inspector}
+            aria-controls={inspector ? 'session-inspector' : undefined}
+            aria-expanded={Boolean(inspector)}
+            disabled={!authorizedSessionId}
+            onClick={(event) => {
+              if (inspector) setInspector(undefined);
+              else openInspector(event.currentTarget);
+            }}
+          >
+            <PanelRightOpen size={15} />{' '}
+            <span className="max-[681px]:hidden">{labels.inspector}</span>
+          </Button>
+        )
       }
       agentName={agentName}
       modelStatus={modelStatus}
@@ -642,14 +676,22 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
         />
       }
     >
-      <main className="main-panel">
+      <main className="flex h-full min-h-0 min-w-0 flex-col bg-canvas">
         {retryable && (
-          <div role="status" className="reconnect-banner">
+          <div
+            role="status"
+            data-reconnect-banner=""
+            className="grid h-8 flex-none place-items-center bg-accent-pending/10 text-xs"
+          >
             {label}
           </div>
         )}
-        <div className="conversation-region">
-          <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
+        <div className="@container relative flex min-h-0 flex-1">
+          <div
+            data-empty={empty || undefined}
+            data-inspecting={Boolean(inspector) || undefined}
+            className="group/body flex min-h-0 min-w-0 flex-1 flex-col data-empty:overflow-auto @max-[740px]:data-inspecting:hidden"
+          >
             {empty ? (
               <Welcome
                 localModelFixture={localModelFixture}
@@ -659,7 +701,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 }}
               />
             ) : !snapshot || !currentId ? (
-              <div className="loading-session" role="status">
+              <div className="grid flex-1 place-items-center text-sm text-secondary" role="status">
                 {readError ? '无法打开会话' : '正在读取会话…'}
               </div>
             ) : (
@@ -682,25 +724,29 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 requests={requests}
                 synchronized={view?.status === 'ready'}
                 activePlanId={activePlan?.itemId}
-                onChangeSelect={showChange}
+                onChangeSelect={openInspector}
                 onQuote={quoteIntoDraft}
                 onEdit={maySend && !running && !pending.has(key) ? editMessage : undefined}
               >
                 {finishedWithoutReply(turn, historyView.items, requests.length) && (
-                  <p className="timeline-note" role="status">
+                  <p className="my-1 block text-xs text-secondary" role="status">
                     {labels.noPublicReply}
                   </p>
                 )}
               </Conversation>
             )}
-            <div className="compose-area" role="region" aria-label={labels.dockName}>
+            <div
+              className="mx-auto flex max-h-[60%] w-full max-w-(--content-width) flex-none flex-col gap-1.5 overflow-auto overscroll-contain px-4 pb-1.5 group-data-empty/body:mt-5 group-data-empty/body:mb-auto group-data-empty/body:max-h-none *:shrink-0 max-[681px]:px-3"
+              role="region"
+              aria-label={labels.dockName}
+            >
               {activePlan && (
                 <PlanStepsTray
                   key={JSON.stringify([currentId, activePlan.itemId])}
                   plan={activePlan}
                 />
               )}
-              <div className="active-interactions">
+              <div className="grid max-h-[clamp(90px,60dvh_-_174px,320px)] grid-cols-1 gap-1.5 overflow-auto empty:hidden">
                 {snapshot &&
                   currentId &&
                   requests.map((prompt) => (
@@ -733,16 +779,16 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                           <small>
                             {labels.operationId} {recovery.operationId}
                           </small>
-                          <div className="message-error-actions">
-                            <button
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            <Button
                               type="button"
                               disabled={!mayQueryReceipt || pending.has(key)}
                               onClick={recover}
                             >
                               {labels.queryOperation}
-                            </button>
+                            </Button>
                             {mayRelease && (
-                              <button
+                              <Button
                                 type="button"
                                 disabled={pending.has(key)}
                                 onClick={() =>
@@ -753,7 +799,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                                 }
                               >
                                 {labels.releaseOperation}
-                              </button>
+                              </Button>
                             )}
                           </div>
                         </>
@@ -761,14 +807,14 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                       {mayContinueAfterUnknown && (
                         <>
                           <small>{labels.continueUnknownRequirements}</small>
-                          <div className="message-error-actions">
-                            <button
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            <Button
                               type="button"
                               disabled={!canConfirmContinuation}
                               onClick={proposeContinuation}
                             >
                               {labels.continueUnknown}
-                            </button>
+                            </Button>
                           </div>
                         </>
                       )}
@@ -778,20 +824,20 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
               </div>
               <dialog
                 ref={continueDialog}
-                className="workbench-dialog"
+                className="omu-surface w-[430px] border-none p-4"
                 aria-labelledby="continue-unknown-title"
                 aria-describedby="continue-unknown-description"
                 onClose={clearContinueConfirmation}
               >
-                <header className="workbench-dialog-header">
+                <header className="[&_h2]:m-0 [&_h2]:text-sm">
                   <h2 id="continue-unknown-title">{labels.unknownTurn}</h2>
                 </header>
                 <p id="continue-unknown-description">{labels.continueUnknownDisclosure}</p>
-                <form method="dialog" className="continue-unknown-actions">
-                  <button className="workbench-button">{labels.continueUnknownCancel}</button>
-                  <button type="button" className="workbench-button" onClick={confirmContinuation}>
+                <form method="dialog" className="flex flex-wrap justify-end gap-2">
+                  <Button type="submit">{labels.continueUnknownCancel}</Button>
+                  <Button type="button" onClick={confirmContinuation}>
                     {labels.continueUnknownConfirm}
-                  </button>
+                  </Button>
                 </form>
               </dialog>
               <Composer
@@ -897,23 +943,31 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 }
               />
               {modelIssue && (
-                <p className="compose-hint" role="status">
+                <p className="m-0 text-center text-[11px] text-secondary" role="status">
                   {modelIssue}
                 </p>
               )}
-              {image && !allowImage && <p className="compose-hint">{labels.imageUnavailable}</p>}
-              {selectedAgentUnavailable && (
-                <p className="compose-hint">{labels.agentUnavailable}</p>
+              {image && !allowImage && (
+                <p className="m-0 text-center text-[11px] text-secondary">
+                  {labels.imageUnavailable}
+                </p>
               )}
-              {localModelFixture && <p className="compose-hint">{labels.localModel}</p>}
+              {selectedAgentUnavailable && (
+                <p className="m-0 text-center text-[11px] text-secondary">
+                  {labels.agentUnavailable}
+                </p>
+              )}
+              {localModelFixture && (
+                <p className="m-0 text-center text-[11px] text-secondary">{labels.localModel}</p>
+              )}
             </div>
           </div>
-          {changes.length > 0 && activeChange && (
+          {inspector && (
             <ChangesPanel
-              entries={changes}
-              selectedId={activeChange}
-              onSelect={(itemId) => selectChange({ sessionId: currentId, itemId })}
-              onClose={() => selectChange(undefined)}
+              key={inspector.activation}
+              items={historyView.items}
+              changeId={inspector.changeId}
+              onClose={closeInspector}
             />
           )}
         </div>

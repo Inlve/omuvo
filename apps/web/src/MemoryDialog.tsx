@@ -1,13 +1,16 @@
+import { Button, Input } from '@omuvo/ui';
 import { useState } from 'react';
 import { OrganizationDialog } from './OrganizationDialog';
 import type { MemoryNote, Organization } from './organization';
-import './sidebar.css';
+import { workbenchLabels as labels } from './workbenchLabels';
 
 function Note({ note, children }: { note: MemoryNote; children?: React.ReactNode }) {
   return (
-    <details className="workspace-memory-note">
+    <details className="note-details">
       <summary>{note.title}</summary>
-      <small className="organization-muted">来源 · {note.source}</small>
+      <small className="text-secondary">
+        {labels.noteSource} · {note.source}
+      </small>
       <p>{note.text}</p>
       {children}
     </details>
@@ -20,21 +23,17 @@ function MemoryContents({ organization }: { organization: Organization }) {
   const [text, setText] = useState('');
 
   if (!organization.workspaceName) {
-    return <p>将会话归入工作区后，可以查看和保存该工作区的记忆。</p>;
+    return <p>{labels.memoryScope}</p>;
   }
   return (
     <>
-      <p className="organization-muted">
-        记忆保存在此窗口内，刷新后清空。附加的文字会随下一条消息发给
-        Agent，也可能进入模型请求和会话历史。
-      </p>
-      {organization.notes.length === 0 && <p>此工作区还没有记忆。</p>}
+      <p className="text-secondary">{labels.memoryDisclosure}</p>
+      {organization.notes.length === 0 && <p>{labels.noNotes}</p>}
       {organization.notes.map((note) => {
         const attached = organization.selectedNote?.id === note.id;
         return (
           <Note key={note.id} note={note}>
-            <button
-              type="button"
+            <Button
               aria-pressed={attached}
               onClick={() => {
                 if (attached) organization.clearAttachment();
@@ -44,15 +43,17 @@ function MemoryContents({ organization }: { organization: Organization }) {
                 }
               }}
             >
-              {attached ? '取消附加' : '附加到这轮'}
-            </button>
+              {attached ? labels.detachNote : labels.attachNote}
+            </Button>
           </Note>
         );
       })}
       {organization.archive && (
-        <details className="workspace-memory-note">
-          <summary>{organization.archive.name} · 原工作区归档</summary>
-          <p className="organization-muted">只读资料，保留原工作区的共享范围。</p>
+        <details className="note-details">
+          <summary>
+            {organization.archive.name} · {labels.originalArchive}
+          </summary>
+          <p className="text-secondary">{labels.archiveDisclosure}</p>
           {organization.archive.notes.map((note) => (
             <Note key={note.id} note={note} />
           ))}
@@ -60,6 +61,7 @@ function MemoryContents({ organization }: { organization: Organization }) {
       )}
       {editing ? (
         <form
+          className="grid min-w-0 gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             if (!title.trim() || !text.trim()) return;
@@ -69,18 +71,20 @@ function MemoryContents({ organization }: { organization: Organization }) {
             setText('');
           }}
         >
-          <label>
-            标题
-            <input
+          <label className="grid min-w-0 gap-1">
+            {labels.noteTitle}
+            <Input
+              autoFocus
               maxLength={60}
               required
               value={title}
               onChange={(event) => setTitle(event.target.value)}
             />
           </label>
-          <label>
-            内容
+          <label className="grid min-w-0 gap-1">
+            {labels.noteBody}
             <textarea
+              className="omu-input w-full resize-y"
               maxLength={1000}
               required
               rows={4}
@@ -88,23 +92,19 @@ function MemoryContents({ organization }: { organization: Organization }) {
               onChange={(event) => setText(event.target.value)}
             />
           </label>
-          <footer>
-            <button type="button" onClick={() => setEditing(false)}>
-              取消
-            </button>
-            <button
+          <footer className="flex flex-wrap justify-end gap-2">
+            <Button onClick={() => setEditing(false)}>{labels.continueUnknownCancel}</Button>
+            <Button
               type="submit"
-              className="organization-primary"
+              className="primary-action"
               disabled={!title.trim() || !text.trim()}
             >
-              保存到此工作区
-            </button>
+              {labels.saveNote}
+            </Button>
           </footer>
         </form>
       ) : (
-        <button type="button" onClick={() => setEditing(true)}>
-          新建记忆
-        </button>
+        <Button onClick={() => setEditing(true)}>{labels.newNote}</Button>
       )}
     </>
   );
@@ -114,7 +114,11 @@ export function MemoryDialog({ organization }: { organization: Organization }) {
   if (!organization.memoryOpen) return null;
   return (
     <OrganizationDialog
-      title={organization.workspaceName ? `资料空间 · ${organization.workspaceName}` : '资料空间'}
+      title={
+        organization.workspaceName
+          ? `${labels.library} · ${organization.workspaceName}`
+          : labels.library
+      }
       onClose={organization.closeMemory}
     >
       <MemoryContents key={organization.scope} organization={organization} />

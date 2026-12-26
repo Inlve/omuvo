@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "module": "NodeNext",
+    "resolveJsonModule": true,
     "lib": ["ES2023", "DOM"],
     "types": ["node"],
     "rootDir": ".",

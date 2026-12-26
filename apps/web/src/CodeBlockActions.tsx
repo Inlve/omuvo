@@ -1,3 +1,4 @@
+import { Button } from '@omuvo/ui';
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Check, Copy, Save } from 'lucide-react';
 import type { CodeBlockActionId, PlatformActions, PlatformActionResult } from '@omuvo/platform';
@@ -50,10 +51,10 @@ function ActionButton({
   }
 
   return (
-    <button type="button" disabled={status === 'working'} onClick={activate}>
+    <Button type="button" disabled={status === 'working'} onClick={activate}>
       <Icon size={14} aria-hidden="true" />
       {feedback || action.title}
-    </button>
+    </Button>
   );
 }
 
@@ -66,7 +67,11 @@ function AvailableActions({
 }) {
   const commands = useSyncExternalStore(actions.subscribe, actions.getSnapshot);
   return (
-    <div className="code-actions" aria-label={labels.codeActions}>
+    <div
+      data-code-actions=""
+      className="flex flex-wrap justify-end gap-1"
+      aria-label={labels.codeActions}
+    >
       {commands.map(({ id, status }) =>
         status === 'available' && Object.hasOwn(presentation, id) ? (
           <ActionButton key={id} actions={actions} id={id} getText={getText} />
