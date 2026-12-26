@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
 
 import {
   codexFixtureConfig,
@@ -337,6 +337,21 @@ export async function bootstrap(
     model,
     savedCode,
   };
+}
+
+export async function assertDefaultAgent(picker: Locator) {
+  const page = picker.page();
+  const displayed = picker.getByText('Codex', { exact: true });
+  await displayed.waitFor();
+  await picker.press('Enter');
+  const list = page.getByRole('listbox');
+  await list.waitFor();
+  await list.getByRole('option', { name: 'Codex', exact: true, selected: true }).waitFor();
+  assert.equal(await list.getByRole('option', { selected: true }).count(), 1);
+  await page.keyboard.press('Escape');
+  await list.waitFor({ state: 'hidden' });
+  assert.equal(await picker.getAttribute('aria-expanded'), 'false');
+  assert.ok(await displayed.isVisible());
 }
 
 export async function ready(page: Page) {

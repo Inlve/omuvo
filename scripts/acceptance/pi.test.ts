@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
-import { bootstrap, open, ready } from './fixture.ts';
+import { assertDefaultAgent, bootstrap, open, ready } from './fixture.ts';
 import { alive, readPids, waitForExit } from './native-process.ts';
 
 const checkIdle = process.env.OMUVO_TEST_IDLE === '1';
@@ -62,6 +62,7 @@ test(
     const second = 'Second Pi acceptance prompt';
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
     await picker.waitFor();
+    await assertDefaultAgent(picker);
     assert.equal(
       await desktopPage
         .locator('[data-session-agent-name]')
@@ -70,6 +71,7 @@ test(
     );
     await picker.click();
     await desktopPage.getByRole('option', { name: 'Pi', exact: true }).click();
+    await picker.getByText('Pi', { exact: true }).waitFor();
     await send(desktopPage, first, 1, () => {
       assert.equal(piRequests.length, 1);
       piRequests[0].complete();

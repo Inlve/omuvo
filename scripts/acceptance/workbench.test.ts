@@ -5,7 +5,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { WebSocketRoute } from 'playwright-core';
 import type { Message } from '@omuvo/protocol/v1';
-import { bootstrap, open, ready } from './fixture.ts';
+import { assertDefaultAgent, bootstrap, open, ready } from './fixture.ts';
 
 const fixtureImage = {
   name: 'fixture.png',
@@ -142,10 +142,7 @@ test(
       await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
     };
     const picker = dock.getByRole('combobox', { name: '新会话 Agent' });
-    await picker.press('Enter');
-    await page.getByRole('listbox').waitFor();
-    await page.keyboard.press('Escape');
-    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    await assertDefaultAgent(picker);
     assert.equal(
       await dock.locator('[data-session-agent-name]').getAttribute('data-session-agent-name'),
       'codex',
@@ -248,6 +245,49 @@ test(
   },
 );
 
+for (const width of [390, 960]) {
+  test(`inspector keeps a covered result unread at ${width}px until revealed`, async (context) => {
+    const { runtime, chromePage: page, piAgent } = await bootstrap(context, 'composer');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    await page.bringToFront();
+    await page.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await page.getByRole('option', { name: 'Pi', exact: true }).click();
+    await page.getByRole('textbox', { name: '消息', exact: true }).fill('conformance wait');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    const row = page.locator('[data-session-row] [aria-current="page"]');
+    const running = row.locator('[data-session-activity]').filter({ hasText: '运行中' });
+    const unread = row.locator('[data-session-unread][title="未读结果"]');
+    await running.waitFor();
+    await page.getByRole('button', { name: '检查器', exact: true }).click();
+    const inspector = page.getByRole('complementary', { name: '检查器' });
+    const viewport = page.locator('[data-reading-viewport]');
+    await inspector.waitFor();
+    await viewport.waitFor();
+    await page.setViewportSize({ width, height: 800 });
+    await viewport.waitFor({ state: 'hidden' });
+    await writeFile(join(piAgent, 'conformance-continue'), '');
+    const answer = viewport.getByText('fixture answer', { exact: true });
+    await answer.waitFor({ state: 'attached' });
+    await running.waitFor({ state: 'detached' });
+    await unread.waitFor({ state: 'attached' });
+    assert.equal(await answer.isVisible(), false);
+    assert.ok(await inspector.isVisible());
+    if (width === 390) {
+      await inspector.getByRole('button', { name: '关闭' }).click();
+      await inspector.waitFor({ state: 'detached' });
+    } else {
+      await page.getByRole('button', { name: '收起侧栏' }).click();
+      assert.ok(await inspector.isVisible());
+    }
+    await answer.waitFor();
+    await unread.waitFor({ state: 'detached' });
+    assert.ok(
+      await viewport.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 1),
+    );
+  });
+}
+
 test(
   'inspector reads only the active timeline and returns focus without writing',
   { timeout: 60_000 },
@@ -313,6 +353,9 @@ test(
     assert.doesNotMatch(await options.innerText(), /src\/local\.ts|missing\.txt/u);
     await options.getByRole('option', { name: '2 · 变更', exact: true }).click();
     await inspector.getByText('未提供补丁内容。').waitFor();
+    await tools.click();
+    await changes.click();
+    await inspector.getByText('未提供补丁内容。').waitFor();
     await file.press('Escape');
     await inspector.waitFor({ state: 'detached' });
     assert.ok(await review.evaluate((node) => node === node.ownerDocument.activeElement));
@@ -338,6 +381,16 @@ test(
     await inspector.getByText('暂无输出').waitFor();
     await inspector.getByText('退出码 0').waitFor();
     assert.doesNotMatch(await inspector.innerText(), /输出已截断|已取消/u);
+    await changes.click();
+    await file.click();
+    await page.getByRole('option', { name: '1 · 变更', exact: true }).click();
+    await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await inspector.getByText('暂无输出').waitFor();
+    await changes.click();
+    await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await inspector.getByText('退出码 0').waitFor();
     await logs.click();
     await page.getByRole('option', { name: /Failed command/u }).click();
     await button('布局设置').click();
@@ -359,6 +412,10 @@ test(
     await button('发送消息').waitFor();
     await review.click();
     await inspector.getByText('+local patch').waitFor();
+    await tools.click();
+    await logs.click();
+    await page.getByRole('option', { name: /Truncated command/u }).click();
+    await inspector.getByText('输出已截断', { exact: true }).waitFor();
     await button('Other history').click();
     await page.getByRole('heading', { name: 'Other history' }).waitFor();
     assert.equal(await inspector.count(), 0);
@@ -367,6 +424,13 @@ test(
     await tools.click();
     await inspector.getByText('已加载的记录中没有工具调用。').waitFor();
     assert.doesNotMatch(await inspector.innerText(), /local patch|Local error output/u);
+    await button('Existing history').click();
+    await review.waitFor();
+    assert.equal(await inspector.count(), 0);
+    await toggle.click();
+    await inspector.getByText('未提供补丁内容。').waitFor();
+    await tools.click();
+    await inspector.getByText('Local error output', { exact: true }).waitFor();
     assert.equal((await readFile(journal, 'utf8')).match(/^turn\/start$/gmu)?.length, 1);
     assert.deepEqual(errors, []);
   },

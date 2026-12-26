@@ -47,19 +47,26 @@ function Patch({ text }: { text: string }) {
   );
 }
 
+function useEntrySelection(entries: Entry[], initialId?: string) {
+  const [selected, setSelected] = useState(initialId);
+  const match = entries.find((item) => item.itemId === selected);
+  if (selected !== undefined && !match) setSelected(undefined);
+  return { current: match ?? entries.at(-1), onSelect: setSelected };
+}
+
 function Output({
   entries,
-  initialId,
+  current,
+  onSelect,
   label,
   empty,
 }: {
   entries: Entry[];
-  initialId?: string;
+  current: Entry | undefined;
+  onSelect: (id: string) => void;
   label: string;
   empty: string;
 }) {
-  const [selected, setSelected] = useState(initialId);
-  const current = entries.find((item) => item.itemId === selected) ?? entries.at(-1);
   if (!current)
     return (
       <p role="status" className="mx-3 text-secondary">
@@ -73,7 +80,7 @@ function Output({
           <Select
             aria-label={label}
             value={current.itemId}
-            onValueChange={setSelected}
+            onValueChange={onSelect}
             options={entries.map((entry, index) => ({
               value: entry.itemId,
               label: entryName(entry, index),
@@ -193,6 +200,8 @@ export function ChangesPanel({
 }) {
   const changes = items.filter((item) => item.kind === 'diff');
   const tools = items.filter((item) => item.kind === 'tool');
+  const changeSelection = useEntrySelection(changes, changeId);
+  const toolSelection = useEntrySelection(tools);
   return (
     <Inspector
       initial={changeId || changes.length || !tools.length ? 'diff' : 'tool'}
@@ -204,7 +213,7 @@ export function ChangesPanel({
           content: (
             <Output
               entries={changes}
-              initialId={changeId}
+              {...changeSelection}
               label={labels.changes}
               empty={labels.noChanges}
             />
@@ -213,7 +222,14 @@ export function ChangesPanel({
         {
           value: 'tool',
           label: labels.taskLog,
-          content: <Output entries={tools} label={labels.taskLog} empty={labels.noTools} />,
+          content: (
+            <Output
+              entries={tools}
+              {...toolSelection}
+              label={labels.taskLog}
+              empty={labels.noTools}
+            />
+          ),
         },
       ]}
     />

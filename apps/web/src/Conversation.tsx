@@ -343,7 +343,9 @@ function whenVisible(node: HTMLDivElement) {
   return (
     document.visibilityState === 'visible' &&
     document.hasFocus() &&
+    node.clientWidth > 0 &&
     node.clientHeight > 0 &&
+    getComputedStyle(node).visibility === 'visible' &&
     !node.closest('[inert]')
   );
 }
@@ -569,7 +571,7 @@ export function Conversation({
 
   function loadEarlier() {
     const node = viewport.current;
-    if (node) remember(node, false);
+    if (node && whenVisible(node)) remember(node, false);
     void history.loadEarlier();
   }
 
@@ -670,7 +672,7 @@ export function Conversation({
           type="button"
           onClick={() => {
             const node = viewport.current;
-            if (!node) return;
+            if (!node || !whenVisible(node)) return;
             node.scrollTop = node.scrollHeight;
             remember(node, true);
             onReadLatest();

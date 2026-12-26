@@ -690,7 +690,7 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           <div
             data-empty={empty || undefined}
             data-inspecting={Boolean(inspector) || undefined}
-            className="group/body flex min-h-0 min-w-0 flex-1 flex-col data-empty:overflow-auto @max-[740px]:data-inspecting:invisible"
+            className="group/body flex min-h-0 min-w-0 flex-1 flex-col data-empty:overflow-auto @max-[740px]:data-inspecting:hidden"
           >
             {empty ? (
               <Welcome

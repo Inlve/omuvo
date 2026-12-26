@@ -59,7 +59,7 @@ export function checkSource(file: string, source: string, tokens = false, startu
     if (palette.test(content)) report('non-semantic palette');
   }
 
-  if (/--(?:accent|accent-soft|accent-dark|line|surface|sidebar)\s*[:)]/m.test(content))
+  if (/--(?:accent|accent-soft|accent-dark|line|surface|sidebar)\s*[:,)]/m.test(content))
     report('legacy CSS alias');
 
   const tag = file.endsWith('.html') ? /<select(?=[\s/>])/gi : /<select(?=[\s/>])/g;

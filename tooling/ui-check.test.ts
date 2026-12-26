@@ -62,6 +62,13 @@ test('legacy aliases have no exceptions, even in previously allowed sources', ()
     for (const alias of ['accent', 'accent-soft', 'accent-dark', 'line', 'surface', 'sidebar']) {
       assert.match(checkSource(file, 'var(--' + alias + ')').join(), /legacy/);
       assert.match(checkSource(file, '--' + alias + ': var(--bg-canvas)').join(), /legacy/);
+      for (const value of [
+        `var(--${alias},var(--bg-canvas))`,
+        `var(  --${alias} \n , var(--bg-canvas))`,
+        `var(--bg-canvas, var(--${alias} /* fallback */, transparent))`,
+      ])
+        assert.match(checkSource(file, value).join(), /legacy/, value);
+      assert.deepEqual(checkSource(file, `var(--${alias}-detail, var(--text-primary))`), []);
     }
     assert.match(checkSource(file, 'color:#ccc').join(), /literal/);
     assert.match(checkSource(file, '@import "//fonts.example.org";').join(), /remote/);
