@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -12,10 +13,17 @@ import {
   GitPullRequest,
   MessageSquare,
   RefreshCw,
-  SlidersHorizontal,
+  Settings,
+  Search,
+  PanelLeftOpen,
   Terminal,
   X,
 } from 'lucide-react';
+import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
+import { BrandMark, Button, IconButton, Input, SegmentedTabs, StatusPill, Switch } from '@omuvo/ui';
+import type { SessionSummary } from '@omuvo/protocol/v1';
+import { CommandPalette } from './CommandPalette';
+import { translate } from './i18n';
 import { workbenchLabels as labels } from './workbenchLabels';
 import { ThemeSettings } from './ThemeSettings';
 import type { SendShortcut } from './composerDraft';
@@ -51,6 +59,11 @@ export function Workbench({
   setOpen,
   narrow,
   sidebar,
+  heading,
+  headerActions,
+  sessions,
+  onSelect,
+  onNew,
   children,
   onMemory,
   label,
@@ -69,6 +82,11 @@ export function Workbench({
   setOpen: (open: boolean) => void;
   narrow: boolean;
   sidebar: ReactNode;
+  heading: ReactNode;
+  headerActions: ReactNode;
+  sessions: SessionSummary[];
+  onSelect: (id: string) => void;
+  onNew: () => void;
   children: ReactNode;
   onMemory: () => void;
   label: string;
@@ -85,13 +103,59 @@ export function Workbench({
   const activity = layout.showReviews ? selectedActivity : 'conversation';
   const settings = useRef<HTMLDialogElement>(null);
   const quota = useRef<HTMLDialogElement>(null);
-  const drag = useRef<{ origin: number; width: number } | null>(null);
+  const panel = usePanelRef();
+  const group = useRef<HTMLDivElement>(null);
+  const separator = useRef<HTMLDivElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  const sidebarSlot = useRef<HTMLDivElement>(null);
+  const [palette, setPalette] = useState(false);
+  const showSidebar = open && activity === 'conversation';
+  const docked = showSidebar && !narrow;
+  const right = layout.sidebarPosition === 'right';
+  const drawer = narrow && showSidebar;
   const layoutStyle = {
     '--sidebar-width': layout.sidebarWidth + 'px',
     '--content-width': layout.readingWidth + 'px',
   } as CSSProperties;
-  const showSidebar = open && activity === 'conversation';
-  const right = layout.sidebarPosition === 'right';
+
+  useLayoutEffect(() => {
+    if (docked) panel.current?.resize(layout.sidebarWidth);
+    else panel.current?.collapse();
+  }, [docked, layout.sidebarWidth, panel, right]);
+
+  useLayoutEffect(() => {
+    if (drawer) sidebarSlot.current?.querySelector('button')?.focus();
+    else if (returnFocus.current) {
+      returnFocus.current = false;
+      sidebarToggle.current?.focus();
+    }
+  }, [drawer]);
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        document.querySelector('dialog[open], [role="listbox"]')
+      )
+        return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        event.preventDefault();
+        setPalette(true);
+      } else if (drawer && event.key === 'Escape') {
+        returnFocus.current = true;
+        setOpen(false);
+      }
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [drawer, setOpen]);
 
   function resizeWidth(key: LayoutWidth, width: number) {
     setLayout((previous) => ({
@@ -100,181 +164,248 @@ export function Workbench({
     }));
   }
 
-  return (
-    <div
-      className={['workspace', showSidebar ? '' : 'sidebar-closed', right ? 'sidebar-right' : '']
-        .filter(Boolean)
-        .join(' ')}
-      style={layoutStyle}
-      data-activity={activity}
+  function conversation() {
+    setActivity('conversation');
+    if (narrow) setOpen(false);
+  }
+
+  function library() {
+    conversation();
+    onMemory();
+  }
+
+  const side = (
+    <Panel
+      key="sessions"
+      id="sessions"
+      panelRef={panel}
+      groupResizeBehavior="preserve-pixel-size"
+      collapsible
+      defaultSize={layout.sidebarWidth}
+      minSize={layoutWidthBounds.sidebarWidth.min}
+      maxSize={layoutWidthBounds.sidebarWidth.max}
     >
-      <nav
-        className={`activity-rail ${showSidebar ? 'rail-open' : ''}`}
-        aria-label={labels.navigation}
-      >
-        <button
-          type="button"
-          aria-current={activity === 'conversation' ? 'page' : undefined}
-          onClick={() => {
-            setActivity('conversation');
-            if (narrow) setOpen(false);
-          }}
-        >
-          <MessageSquare size={17} /> {labels.conversation}
-        </button>
-        {layout.showReviews && (
-          <button
-            type="button"
-            aria-current={activity === 'reviews' ? 'page' : undefined}
-            onClick={() => setActivity('reviews')}
-          >
-            <GitPullRequest size={17} /> {labels.reviews}
-          </button>
-        )}
-        {layout.showLibrary && (
-          <button
-            type="button"
-            onClick={() => {
-              setActivity('conversation');
-              if (narrow) setOpen(false);
-              onMemory();
-            }}
-          >
-            <FolderOpen size={17} /> {labels.library}
-          </button>
-        )}
-        <button
-          className="activity-layout"
-          type="button"
-          aria-label={labels.layout}
-          title={labels.layout}
-          onClick={() => settings.current?.showModal()}
-        >
-          <SlidersHorizontal size={17} />
-        </button>
-      </nav>
-      <div className="sidebar-slot" hidden={activity !== 'conversation'}>
+      <div ref={sidebarSlot} className="sidebar-slot" hidden={!showSidebar}>
         {sidebar}
       </div>
-      {showSidebar && (
-        <>
-          <input
-            className="sidebar-resizer"
-            type="range"
-            aria-label={labels.width}
-            min={layoutWidthBounds.sidebarWidth.min}
-            max={layoutWidthBounds.sidebarWidth.max}
-            step={1}
-            value={layout.sidebarWidth}
-            onChange={(event) => resizeWidth('sidebarWidth', event.target.valueAsNumber)}
-            onPointerDown={(event) => {
-              event.preventDefault();
-              event.currentTarget.focus();
-              event.currentTarget.setPointerCapture(event.pointerId);
-              drag.current = { origin: event.clientX, width: layout.sidebarWidth };
-            }}
-            onPointerMove={(event) => {
-              if (drag.current) {
-                const delta = (event.clientX - drag.current.origin) * (right ? -1 : 1);
-                resizeWidth('sidebarWidth', drag.current.width + delta);
-              }
-            }}
-            onLostPointerCapture={() => {
-              drag.current = null;
-            }}
-          />
-          <button
-            type="button"
-            className="sidebar-backdrop"
-            aria-label={labels.close + ' ' + labels.sidebar}
-            onClick={() => setOpen(false)}
-          />
-        </>
-      )}
-      <div className="workbench-center" inert={narrow && showSidebar}>
+    </Panel>
+  );
+  const center = (
+    <Panel key="content" id="content" minSize={0}>
+      <div className="workbench-center" data-workbench-content="" inert={drawer}>
         <div className="conversation-view" hidden={activity !== 'conversation'}>
           {children}
         </div>
         {activity === 'reviews' && (
           <section className="alternate-view">
-            <header className="main-header">
-              <h1>{labels.reviews}</h1>
-            </header>
             <p>{labels.reviewsUnavailable}</p>
           </section>
         )}
       </div>
-      <footer className="workbench-status" aria-label={labels.status}>
-        <span
-          role="status"
-          data-runtime-state={runtimeState}
-          className={['status-pill', statusClass].join(' ')}
+    </Panel>
+  );
+
+  return (
+    <div
+      className={right ? 'workspace sidebar-right' : 'workspace'}
+      style={layoutStyle}
+      data-activity={activity}
+    >
+      <header className="main-header" inert={drawer} aria-hidden={drawer}>
+        <div className="identity">
+          <BrandMark /> <span>omuvo</span>
+        </div>
+        {activity === 'conversation' && (
+          <IconButton
+            ref={sidebarToggle}
+            aria-label={showSidebar ? '收起侧栏' : '展开侧栏'}
+            aria-expanded={showSidebar}
+            aria-controls="sessions"
+            onClick={() => setOpen(!open)}
+          >
+            <PanelLeftOpen size={16} />
+          </IconButton>
+        )}
+        <div className="header-title">
+          {activity === 'conversation' ? heading : <h1>{labels.reviews}</h1>}
+        </div>
+        <Button
+          className="command-trigger"
+          aria-label={labels.commands}
+          aria-haspopup="dialog"
+          onClick={() => setPalette(true)}
         >
-          {label}
+          <Search size={14} />
+          <span>{labels.commands}</span>
+          <kbd>⌘K</kbd>
+        </Button>
+        {activity === 'conversation' && headerActions}
+      </header>
+      <nav
+        className="activity-rail"
+        aria-label={labels.navigation}
+        hidden={narrow && !drawer && activity === 'conversation'}
+      >
+        <IconButton
+          aria-label={labels.conversation}
+          title={labels.conversation}
+          aria-current={activity === 'conversation' ? 'page' : undefined}
+          onClick={conversation}
+        >
+          <MessageSquare size={18} />
+        </IconButton>
+        {layout.showReviews && (
+          <IconButton
+            aria-label={labels.reviews}
+            title={labels.reviews}
+            aria-current={activity === 'reviews' ? 'page' : undefined}
+            onClick={() => setActivity('reviews')}
+          >
+            <GitPullRequest size={18} />
+          </IconButton>
+        )}
+        {layout.showLibrary && (
+          <IconButton aria-label={labels.library} title={labels.library} onClick={library}>
+            <FolderOpen size={18} />
+          </IconButton>
+        )}
+        <IconButton
+          className="activity-layout"
+          aria-label={labels.layout}
+          title={labels.layout}
+          onClick={() => settings.current?.showModal()}
+        >
+          <Settings size={18} />
+        </IconButton>
+      </nav>
+      <Group
+        className="workbench-panels"
+        elementRef={group}
+        orientation="horizontal"
+        onLayoutChanged={(sizes, meta) => {
+          if (!docked || !meta.isUserInteraction || !group.current || !separator.current) return;
+          if (sizes.sessions === 0) {
+            setOpen(false);
+            return;
+          }
+          const available = group.current.clientWidth - separator.current.offsetWidth;
+          resizeWidth('sidebarWidth', (available * sizes.sessions) / 100);
+        }}
+      >
+        {right ? center : side}
+        {docked && (
+          <Separator
+            key="divider"
+            elementRef={separator}
+            aria-label={labels.width}
+            className="sidebar-resizer"
+          />
+        )}
+        {right ? side : center}
+      </Group>
+      {drawer && (
+        <Button
+          className="sidebar-backdrop"
+          aria-label={labels.close + ' ' + labels.sidebar}
+          onClick={() => {
+            returnFocus.current = true;
+            setOpen(false);
+          }}
+        />
+      )}
+      <footer className="workbench-status" aria-label={labels.status} inert={drawer}>
+        <span role="status" data-runtime-state={runtimeState}>
+          <StatusPill
+            tone={
+              statusClass === 'failed' ? 'error' : statusClass === 'online' ? 'success' : 'warning'
+            }
+          >
+            {label}
+          </StatusPill>
         </span>
         {onRetry && (
-          <button
-            type="button"
-            className="icon-button status-retry"
-            title="重试连接"
-            aria-label="重试连接"
-            onClick={onRetry}
-          >
+          <IconButton title="重试连接" aria-label="重试连接" onClick={onRetry}>
             <RefreshCw size={13} />
-          </button>
+          </IconButton>
         )}
         <div className="status-agent">
           <span>
             <Terminal size={13} /> {labels.agent} · {agentName}
           </span>
           {layout.showQuota && (
-            <button type="button" onClick={() => quota.current?.showModal()}>
-              {labels.quota}
-            </button>
+            <Button onClick={() => quota.current?.showModal()}>{labels.quota}</Button>
           )}
           {modelStatus && (
-            <span className="status-model" title={modelStatus + ' · ' + labels.modelSource}>
+            <span data-model-status="" title={modelStatus + ' · ' + labels.modelSource}>
               {modelStatus}
             </span>
           )}
         </div>
       </footer>
+      {palette && (
+        <CommandPalette
+          sessions={sessions}
+          onClose={() => setPalette(false)}
+          onSelect={(id) => {
+            conversation();
+            onSelect(id);
+          }}
+          commands={[
+            {
+              label: translate('session.new'),
+              run: () => {
+                conversation();
+                onNew();
+              },
+            },
+            {
+              label: showSidebar ? '收起侧栏' : '展开侧栏',
+              run: () => {
+                setActivity('conversation');
+                setOpen(!showSidebar);
+              },
+            },
+            { label: labels.layout, run: () => settings.current?.showModal() },
+            { label: labels.conversation, run: conversation },
+            ...(layout.showLibrary ? [{ label: labels.library, run: library }] : []),
+            ...(layout.showReviews
+              ? [{ label: labels.reviews, run: () => setActivity('reviews') }]
+              : []),
+          ]}
+        />
+      )}
       <dialog ref={settings} className="workbench-dialog" aria-label={labels.layout}>
         <header className="workbench-dialog-header">
           <h2>{labels.layout}</h2>
           <form method="dialog">
-            <button className="icon-button" aria-label={labels.close}>
+            <IconButton type="submit" aria-label={labels.close}>
               <X size={17} />
-            </button>
+            </IconButton>
           </form>
         </header>
         <div className="layout-controls">
           <ThemeSettings />
-          <label>
-            {labels.sendShortcut}
-            <select
+          <div className="shortcut-options">
+            <span>{labels.sendShortcut}</span>
+            <SegmentedTabs
+              aria-label={labels.sendShortcut}
               value={sendShortcut}
-              onChange={(event) =>
-                setSendShortcut(
-                  event.target.value === 'modifier-enter' ? 'modifier-enter' : 'enter',
-                )
+              options={[
+                { value: 'enter', label: labels.sendWithEnter },
+                { value: 'modifier-enter', label: labels.sendWithModifier },
+              ]}
+              onValueChange={(value) =>
+                setSendShortcut(value === 'modifier-enter' ? 'modifier-enter' : 'enter')
               }
-            >
-              <option value="enter">{labels.sendWithEnter}</option>
-              <option value="modifier-enter">{labels.sendWithModifier}</option>
-            </select>
-          </label>
+            />
+          </div>
           <label>
             {labels.sidebar}
-            <input
-              type="checkbox"
-              checked={open}
-              onChange={(event) => setOpen(event.target.checked)}
-            />
+            <Switch aria-label={labels.sidebar} checked={open} onCheckedChange={setOpen} />
           </label>
           <label>
             {labels.width}
-            <input
+            <Input
               type="range"
               min={layoutWidthBounds.sidebarWidth.min}
               max={layoutWidthBounds.sidebarWidth.max}
@@ -285,7 +416,7 @@ export function Workbench({
           </label>
           <label>
             {labels.readingWidth}
-            <input
+            <Input
               type="range"
               min={layoutWidthBounds.readingWidth.min}
               max={layoutWidthBounds.readingWidth.max}
@@ -294,36 +425,37 @@ export function Workbench({
               onChange={(event) => resizeWidth('readingWidth', event.target.valueAsNumber)}
             />
           </label>
-          <label>
+          <div className="layout-choice">
             {labels.sidebarPosition}
-            <select
+            <SegmentedTabs
+              aria-label={labels.sidebarPosition}
               value={layout.sidebarPosition}
-              onChange={(event) => {
-                const sidebarPosition = event.target.value === 'right' ? 'right' : 'left';
-                setLayout((previous) => ({ ...previous, sidebarPosition }));
-              }}
-            >
-              <option value="left">{labels.left}</option>
-              <option value="right">{labels.right}</option>
-            </select>
-          </label>
+              options={[
+                { value: 'left', label: labels.left },
+                { value: 'right', label: labels.right },
+              ]}
+              onValueChange={(value) =>
+                setLayout((previous) => ({
+                  ...previous,
+                  sidebarPosition: value === 'right' ? 'right' : 'left',
+                }))
+              }
+            />
+          </div>
           {(['showReviews', 'showLibrary', 'showQuota'] as const).map((option) => (
             <label key={option}>
               {labels[option]}
-              <input
-                type="checkbox"
+              <Switch
+                aria-label={labels[option]}
                 checked={layout[option]}
-                onChange={(event) => {
-                  const checked = event.target.checked;
+                onCheckedChange={(checked) => {
                   setLayout((previous) => ({ ...previous, [option]: checked }));
                   if (option === 'showReviews' && !checked) setActivity('conversation');
                 }}
               />
             </label>
           ))}
-          <button
-            type="button"
-            className="workbench-button"
+          <Button
             onClick={() => {
               setLayout(defaultLayout);
               setSendShortcut('enter');
@@ -331,7 +463,7 @@ export function Workbench({
             }}
           >
             {labels.reset}
-          </button>
+          </Button>
         </div>
         {continuitySettings}
       </dialog>
@@ -345,9 +477,9 @@ export function Workbench({
             {agentName} · {labels.quotaDetails}
           </h2>
           <form method="dialog">
-            <button className="icon-button" aria-label={labels.close}>
+            <IconButton type="submit" aria-label={labels.close}>
               <X size={17} />
-            </button>
+            </IconButton>
           </form>
         </header>
         <p>{labels.quotaUnavailable}</p>

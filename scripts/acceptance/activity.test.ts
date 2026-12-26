@@ -18,11 +18,11 @@ test(
     const input = page.getByRole('textbox', { name: '消息', exact: true });
     const submit = page.getByRole('button', { name: '发送消息' });
     const stop = page.getByRole('button', { name: '停止生成' });
-    const rows = page.locator('.organization-row');
+    const rows = page.locator('[data-session-row]');
     const codex = rows.getByRole('button', { name: 'Existing history', exact: true });
     const rowByAgent = (label: string) =>
-      rows.locator('.session-entry').filter({
-        has: page.locator('.session-agent').and(page.getByText(label, { exact: true })),
+      rows.locator('[aria-pressed]').filter({
+        has: page.locator('[data-session-agent]').and(page.getByText(label, { exact: true })),
       });
     const claude = rowByAgent('Claude Code');
     const pi = rowByAgent('Pi');
@@ -46,7 +46,7 @@ test(
     await input.fill('conformance wait');
     await submit.click();
     await stop.waitFor();
-    await pi.locator('.session-activity').filter({ hasText: '运行中' }).waitFor();
+    await pi.locator('[data-session-activity]').filter({ hasText: '运行中' }).waitFor();
 
     await claude.click();
     const draft = 'Keep this unsent Claude draft';
@@ -57,8 +57,8 @@ test(
       writeFile(join(piAgent, 'conformance-continue'), ''),
     ]);
 
-    await codex.locator('.session-activity').filter({ hasText: '待批准' }).waitFor();
-    await pi.locator('.session-unread[title="未读结果"]').waitFor();
+    await codex.locator('[data-session-activity]').filter({ hasText: '待批准' }).waitFor();
+    await pi.locator('[data-session-unread][title="未读结果"]').waitFor();
     assert.equal(await claude.getAttribute('aria-current'), 'page');
     assert.equal(await input.inputValue(), draft);
     assert.equal(
@@ -68,13 +68,13 @@ test(
     );
 
     await page
-      .locator('.session-attention')
+      .getByRole('region', { name: '待处理', exact: true })
       .getByRole('button', { name: /Existing history/u })
       .click();
     const approve = page.getByRole('button', { name: '允许此次操作' });
     await approve.click();
     await approve.waitFor({ state: 'detached' });
-    await codex.locator('.session-activity').filter({ hasText: '待批准' }).waitFor({
+    await codex.locator('[data-session-activity]').filter({ hasText: '待批准' }).waitFor({
       state: 'detached',
     });
     assert.match(await readFile(journal, 'utf8'), /^native\/approval:accept$/mu);
@@ -87,6 +87,6 @@ test(
       .getByRole('article', { name: 'Pi', exact: true })
       .getByText('fixture answer', { exact: true })
       .waitFor();
-    await pi.locator('.session-unread').waitFor({ state: 'detached' });
+    await pi.locator('[data-session-unread]').waitFor({ state: 'detached' });
   },
 );

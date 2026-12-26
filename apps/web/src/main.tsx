@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AlertCircle, GitCompare, PanelLeftOpen } from 'lucide-react';
+import { AlertCircle, GitCompare } from 'lucide-react';
+import { Button } from '@omuvo/ui';
 import { RuntimeClient } from '@omuvo/client';
 import { createPlatformActions } from '@omuvo/platform';
 import type {
@@ -206,20 +207,23 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const authorizedSessionId =
     view?.status === 'ready' && snapshot?.session.sessionId === currentId ? currentId : null;
 
-  function choose(id: string | null) {
-    selectionVersion.current++;
-    if (!id) setLastSessionId(undefined);
-    if (selected.current !== id) {
-      const url = new URL(location.href);
-      if (id) url.searchParams.set('session', id);
-      else url.searchParams.delete('session');
-      history.pushState(null, '', url);
-      selected.current = id;
-      setCurrentId(id);
-      setFocusVersion(0);
-    }
-    if (narrow) setOpen(false);
-  }
+  const choose = useCallback(
+    (id: string | null) => {
+      selectionVersion.current++;
+      if (!id) setLastSessionId(undefined);
+      if (selected.current !== id) {
+        const url = new URL(location.href);
+        if (id) url.searchParams.set('session', id);
+        else url.searchParams.delete('session');
+        history.pushState(null, '', url);
+        selected.current = id;
+        setCurrentId(id);
+        setFocusVersion(0);
+      }
+      if (narrow) setOpen(false);
+    },
+    [narrow],
+  );
 
   const {
     running,
@@ -515,8 +519,51 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
   const statusClass = unavailable ? 'failed' : connecting || reconnecting ? '' : 'online';
   const retryable = unavailable || reconnecting;
 
+  const newSession = useCallback(() => {
+    choose(null);
+    setFocusVersion((number) => number + 1);
+  }, [choose]);
+  const updateSidebarPreferences = useCallback(
+    (value: Partial<typeof sidebarPreferences>) =>
+      setSidebarPreferences((current) => ({ ...current, ...value })),
+    [],
+  );
+
   return (
     <Workbench
+      sessions={list.sessions}
+      onSelect={choose}
+      onNew={() => {
+        organization.setDraftLocation(null);
+        newSession();
+      }}
+      heading={
+        <>
+          {organization.path && (
+            <span className="header-breadcrumb" title={organization.path}>
+              {organization.path} /
+            </span>
+          )}
+          <h1 title={title}>{title}</h1>
+        </>
+      }
+      headerActions={
+        <div className="header-status">
+          {changes.length > 0 && (
+            <Button
+              aria-controls="session-changes"
+              aria-expanded={Boolean(activeChange)}
+              onClick={() => {
+                selectChange(
+                  activeChange ? undefined : { sessionId: currentId, itemId: changes[0].itemId },
+                );
+              }}
+            >
+              <GitCompare size={15} /> {labels.changes} <span>{changes.length}</span>
+            </Button>
+          )}
+        </div>
+      }
       agentName={agentName}
       modelStatus={modelStatus}
       open={open}
@@ -569,11 +616,9 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           badges={badges}
           currentId={currentId}
           open={open}
+          narrow={narrow}
           setOpen={setOpen}
-          onNew={() => {
-            choose(null);
-            setFocusVersion((number) => number + 1);
-          }}
+          onNew={newSession}
           onSelect={choose}
           listing={list.listing}
           canList={canList}
@@ -584,51 +629,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
           organization={organization}
           hasGroupDraft={hasGroupDraft}
           preferences={sidebarPreferences}
-          updatePreferences={(value) =>
-            setSidebarPreferences((current) => ({ ...current, ...value }))
-          }
+          updatePreferences={updateSidebarPreferences}
         />
       }
     >
       <main className="main-panel">
-        <header className="main-header">
-          <div className="header-title">
-            {!open && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="展开侧栏"
-                title="展开侧栏"
-                onClick={() => setOpen(true)}
-              >
-                <PanelLeftOpen size={18} />
-              </button>
-            )}
-            {organization.path && (
-              <span className="header-breadcrumb" title={organization.path}>
-                {organization.path} /
-              </span>
-            )}
-            <h1 title={title}>{title}</h1>
-          </div>
-          <div className="header-status">
-            {changes.length > 0 && (
-              <button
-                type="button"
-                className="workbench-button"
-                aria-controls="session-changes"
-                aria-expanded={Boolean(activeChange)}
-                onClick={() => {
-                  selectChange(
-                    activeChange ? undefined : { sessionId: currentId, itemId: changes[0].itemId },
-                  );
-                }}
-              >
-                <GitCompare size={15} /> {labels.changes} <span>{changes.length}</span>
-              </button>
-            )}
-          </div>
-        </header>
         <div className="conversation-region">
           <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
             {empty ? (

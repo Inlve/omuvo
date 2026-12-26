@@ -130,7 +130,7 @@ export async function bootstrap(
   await Promise.all([
     mkdir(codexHome, { recursive: true }),
     mkdir(workingDirectory),
-    mkdir(profile),
+    mkdir(profile, { mode: 0o700 }),
   ]);
   const env: NodeJS.ProcessEnv = {
     PATH: [

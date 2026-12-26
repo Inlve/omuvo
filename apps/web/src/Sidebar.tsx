@@ -1,9 +1,8 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   ChevronRight,
   Folder,
   Layers,
-  MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
   Plus,
@@ -12,7 +11,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type { SessionSummary } from '@omuvo/protocol/v1';
-import { BrandMark } from '@omuvo/ui';
+import { Badge, Button, IconButton, Input, Select, Switch, TreeRow } from '@omuvo/ui';
 import type { ActivityBadge } from './activity';
 import { describeAgent } from './agent';
 import { locale, translate } from './i18n';
@@ -29,6 +28,7 @@ interface SidebarProps {
   badges: ReadonlyMap<string, ActivityBadge>;
   currentId: string | null;
   open: boolean;
+  narrow: boolean;
   setOpen: (open: boolean) => void;
   onNew: () => void;
   onSelect: (id: string) => void;
@@ -45,17 +45,20 @@ interface SidebarProps {
 }
 
 function activityDate({ updatedAt, createdAt }: SessionSummary) {
-  if (updatedAt && Number.isFinite(Date.parse(updatedAt))) return updatedAt;
-  if (createdAt && Number.isFinite(Date.parse(createdAt))) return createdAt;
-  return undefined;
+  for (const value of [updatedAt, createdAt]) {
+    if (!value) continue;
+    const timestamp = Date.parse(value);
+    if (Number.isFinite(timestamp)) return { value, timestamp };
+  }
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   localModelFixture,
   sessions,
   badges,
   currentId,
   open,
+  narrow,
   setOpen,
   onNew,
   onSelect,
@@ -75,27 +78,32 @@ export function Sidebar({
   const [menu, setMenu] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const search = query.trim().toLocaleLowerCase();
-  const visible = sessions.filter((session) => {
-    const assigned = organization.assignments[session.sessionId];
-    const workspace = organization.workspaces.find(({ id }) => id === assigned?.workspaceId);
-    const project = workspace?.projects.find(({ id }) => id === assigned?.projectId);
-    return [session.title, workspace?.name, project?.name]
-      .join(' ')
-      .toLocaleLowerCase()
-      .includes(search);
-  });
-  if (order === 'title') {
-    visible.sort((first, second) => first.title.localeCompare(second.title));
-  } else {
-    visible.sort((first, second) => {
-      const firstDate = activityDate(first);
-      const secondDate = activityDate(second);
-      if (firstDate === secondDate) return 0;
-      if (!firstDate) return 1;
-      if (!secondDate) return -1;
-      return Date.parse(secondDate) - Date.parse(firstDate);
+  const { assignments, workspaces } = organization;
+  const dates = useMemo(
+    () => new Map(sessions.map((session) => [session.sessionId, activityDate(session)])),
+    [sessions],
+  );
+  const visible = useMemo(() => {
+    const filtered = sessions.filter((session) => {
+      if (!search) return true;
+      const assigned = assignments[session.sessionId];
+      const workspace = workspaces.find(({ id }) => id === assigned?.workspaceId);
+      const project = workspace?.projects.find(({ id }) => id === assigned?.projectId);
+      return [session.title, workspace?.name, project?.name]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(search);
     });
-  }
+    return filtered.sort((first, second) => {
+      if (order === 'title') return first.title.localeCompare(second.title);
+      const firstDate = dates.get(first.sessionId)?.timestamp;
+      const secondDate = dates.get(second.sessionId)?.timestamp;
+      if (firstDate === secondDate) return 0;
+      if (firstDate === undefined) return 1;
+      if (secondDate === undefined) return -1;
+      return secondDate - firstDate;
+    });
+  }, [sessions, search, assignments, workspaces, order, dates]);
 
   function start(destination: Destination | null) {
     organization.setDraftLocation(destination);
@@ -119,14 +127,19 @@ export function Sidebar({
   function row(session: SessionSummary) {
     const active = currentId === session.sessionId;
     const agent = describeAgent(session, localModelFixture);
-    const date = showDates ? activityDate(session) : undefined;
+    const date = showDates ? dates.get(session.sessionId)?.value : undefined;
     const badge = badges.get(session.sessionId);
     const status = badge?.kind && labels.sessionActivity[badge.kind];
     return (
-      <div className={`organization-row ${active ? 'current' : ''}`} key={session.sessionId}>
-        <button
-          type="button"
-          className={`session-entry ${active ? 'active' : ''}`}
+      <div
+        className="tree-entry"
+        data-session-row=""
+        data-activity={badge?.kind}
+        key={session.sessionId}
+      >
+        <TreeRow
+          selected={active}
+          aria-label={session.title}
           onClick={() => {
             setMenu('');
             onSelect(session.sessionId);
@@ -135,32 +148,30 @@ export function Sidebar({
           aria-description={[agent, status, badge?.unread && labels.unreadResult]
             .filter(Boolean)
             .join(' · ')}
-          title={session.title}
         >
-          <MessageSquare size={14} />
-          <span>{session.title}</span>
-          <small className="session-agent" title={agent} aria-hidden="true">
+          <span className="tree-label" title={session.title}>
+            {session.title}
+          </span>
+          <Badge data-session-agent="" title={agent} aria-hidden="true">
             {agent}
-          </small>
+          </Badge>
           {status && (
-            <small className="session-activity" title={status} aria-hidden="true">
+            <small data-session-activity="" title={status} aria-hidden="true">
               {status}
             </small>
           )}
           {badge?.unread && (
-            <span className="session-unread" title={labels.unreadResult} aria-hidden="true" />
+            <span data-session-unread="" title={labels.unreadResult} aria-hidden="true" />
           )}
           {date && <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>}
-        </button>
-        <button
-          type="button"
-          className="icon-button organization-action"
+        </TreeRow>
+        <IconButton
           title="移动会话"
           aria-label={`移动会话：${session.title}`}
           onClick={() => show({ kind: 'move', session })}
         >
           <MoreHorizontal size={15} />
-        </button>
+        </IconButton>
       </div>
     );
   }
@@ -174,69 +185,71 @@ export function Sidebar({
     const Icon = kind === 'workspace' ? Layers : Folder;
     return (
       <>
-        <div className="organization-row">
-          <button
-            type="button"
-            className="organization-branch"
-            aria-expanded={!collapsed.has(id)}
+        <div className="tree-entry" data-group-kind={kind}>
+          <TreeRow
+            data-group-toggle=""
+            aria-pressed={undefined}
+            aria-expanded={Boolean(search) || !collapsed.has(id)}
             onClick={() => setExpanded(id)}
           >
             <ChevronRight size={13} className="organization-chevron" />
             <Icon size={14} />
-            <span>{name}</span>
-          </button>
-          <button
-            type="button"
-            className="icon-button organization-action"
+            <span className="tree-label">{name}</span>
+          </TreeRow>
+          <IconButton
             aria-label={`${name} 操作`}
             title={`${name} 操作`}
             aria-expanded={menu === id}
             onClick={() => setMenu(menu === id ? '' : id)}
           >
             <MoreHorizontal size={15} />
-          </button>
+          </IconButton>
         </div>
         {menu === id && <div className="organization-menu">{actions}</div>}
       </>
     );
   }
 
-  const unassigned = visible.filter(({ sessionId }) => !organization.assignments[sessionId]);
-  const sessionTitles = new Map(sessions.map(({ sessionId, title }) => [sessionId, title]));
-  const waiting = [...badges].filter(
-    ([, badge]) => badge.kind === 'approval' || badge.kind === 'input',
+  const unassigned = useMemo(
+    () => visible.filter(({ sessionId }) => !assignments[sessionId]),
+    [visible, assignments],
+  );
+  const sessionTitles = useMemo(
+    () => new Map(sessions.map(({ sessionId, title }) => [sessionId, title])),
+    [sessions],
+  );
+  const waiting = useMemo(
+    () => [...badges].filter(([, badge]) => badge.kind === 'approval' || badge.kind === 'input'),
+    [badges],
   );
 
   return (
     <>
       <aside
-        className={`sidebar ${open ? 'open' : ''}`}
+        className="sidebar"
         aria-label="会话侧栏"
         inert={!open}
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && menu) setMenu('');
+          if (event.key === 'Escape' && menu) {
+            event.preventDefault();
+            setMenu('');
+          }
         }}
       >
-        <div className="brand-row">
-          <div className="identity">
-            <BrandMark /> <span>omuvo</span>
-          </div>
-          <button
-            type="button"
-            className="icon-button collapse-button"
-            onClick={() => setOpen(false)}
-            title="收起侧栏"
-            aria-label="收起侧栏"
-          >
-            <PanelLeftClose size={17} />
-          </button>
+        <div className="sidebar-tools">
+          <Button className="new-session" onClick={() => start(null)}>
+            <Plus size={15} />
+            {translate('session.new')}
+          </Button>
+          {narrow && (
+            <IconButton onClick={() => setOpen(false)} aria-label="收起侧栏">
+              <PanelLeftClose size={16} />
+            </IconButton>
+          )}
         </div>
-        <button type="button" className="new-session" onClick={() => start(null)}>
-          <Plus size={17} /> {translate('session.new')}
-        </button>
         <label className="search-box">
           <Search size={16} aria-hidden="true" />
-          <input
+          <Input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索会话"
@@ -245,20 +258,17 @@ export function Sidebar({
         </label>
         <nav className="session-nav" aria-label="会话">
           {waiting.length > 0 && (
-            <section className="organization-section session-attention">
+            <section className="organization-section" aria-label={labels.sessionAttention}>
               <h2>{labels.sessionAttention}</h2>
               {waiting.map(([id, badge]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className="session-entry"
-                  onClick={() => onSelect(id)}
-                >
-                  <span>{sessionTitles.get(id) ?? labels.backgroundSession}</span>
-                  <small className="session-activity">
+                <TreeRow key={id} selected={currentId === id} onClick={() => onSelect(id)}>
+                  <span className="tree-label">
+                    {sessionTitles.get(id) ?? labels.backgroundSession}
+                  </span>
+                  <small data-session-activity="">
                     {labels.sessionActivity[badge.kind === 'approval' ? 'approval' : 'input']}
                   </small>
-                </button>
+                </TreeRow>
               ))}
             </section>
           )}
@@ -272,70 +282,62 @@ export function Sidebar({
             <div className="organization-heading">
               <h2>工作区</h2>
               {canList && (
-                <button
-                  type="button"
-                  className="icon-button organization-action"
+                <IconButton
                   aria-label={labels.refreshHistory}
                   title={labels.refreshHistory}
                   disabled={listing}
                   onClick={() => onMore(null)}
                 >
                   <RefreshCw size={15} aria-hidden="true" />
-                </button>
+                </IconButton>
               )}
-              <button
-                type="button"
-                className="icon-button organization-action"
+              <IconButton
                 aria-label="新建工作区"
                 title="新建工作区"
                 onClick={() => show({ kind: 'workspace' })}
               >
                 <Plus size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-button organization-action"
+              </IconButton>
+              <IconButton
                 aria-label="会话列表设置"
                 title="会话列表设置"
                 aria-expanded={menu === 'settings'}
                 onClick={() => setMenu(menu === 'settings' ? '' : 'settings')}
               >
                 <SlidersHorizontal size={15} />
-              </button>
+              </IconButton>
             </div>
             {menu === 'settings' && (
               <div className="organization-menu organization-settings">
-                <label>
+                <div className="layout-choice">
                   排序
-                  <select
+                  <Select
+                    aria-label="排序"
                     value={order}
-                    onChange={(event) =>
-                      updatePreferences({
-                        order: event.target.value === 'title' ? 'title' : 'recent',
-                      })
-                    }
-                  >
-                    <option value="recent">最近活动</option>
-                    <option value="title">标题</option>
-                  </select>
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={showUnassigned}
-                    onChange={(event) =>
-                      updatePreferences({ showUnassigned: event.target.checked })
+                    options={[
+                      { value: 'recent', label: '最近活动' },
+                      { value: 'title', label: '标题' },
+                    ]}
+                    onValueChange={(value) =>
+                      updatePreferences({ order: value === 'title' ? 'title' : 'recent' })
                     }
                   />
+                </div>
+                <label>
                   显示未归类会话
+                  <Switch
+                    aria-label="显示未归类会话"
+                    checked={showUnassigned}
+                    onCheckedChange={(checked) => updatePreferences({ showUnassigned: checked })}
+                  />
                 </label>
                 <label>
-                  <input
-                    type="checkbox"
-                    checked={showDates}
-                    onChange={(event) => updatePreferences({ showDates: event.target.checked })}
-                  />
                   显示会话日期
+                  <Switch
+                    aria-label="显示会话日期"
+                    checked={showDates}
+                    onCheckedChange={(checked) => updatePreferences({ showDates: checked })}
+                  />
                 </label>
               </div>
             )}
@@ -358,16 +360,16 @@ export function Sidebar({
                     workspace.name,
                     'workspace',
                     <>
-                      <button type="button" onClick={() => start({ workspaceId })}>
+                      <Button type="button" onClick={() => start({ workspaceId })}>
                         在这里新建对话
-                      </button>
-                      <button type="button" onClick={() => show({ kind: 'project', workspace })}>
+                      </Button>
+                      <Button type="button" onClick={() => show({ kind: 'project', workspace })}>
                         新建项目
-                      </button>
-                      <button type="button" onClick={() => show({ kind: 'promote', workspace })}>
+                      </Button>
+                      <Button type="button" onClick={() => show({ kind: 'promote', workspace })}>
                         转为项目
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
                         onClick={() =>
                           show({
@@ -378,9 +380,9 @@ export function Sidebar({
                         }
                       >
                         {labels.removeWorkspaceGroup}
-                      </button>
+                      </Button>
                       {organizationNameIssue(workspace.name) && (
-                        <button
+                        <Button
                           type="button"
                           onClick={() =>
                             show({
@@ -391,7 +393,7 @@ export function Sidebar({
                           }
                         >
                           {labels.renameWorkspace}
-                        </button>
+                        </Button>
                       )}
                     </>,
                   )}
@@ -416,21 +418,21 @@ export function Sidebar({
                               project.name,
                               'project',
                               <>
-                                <button
+                                <Button
                                   type="button"
                                   onClick={() => start({ workspaceId, projectId })}
                                 >
                                   在这里新建对话
-                                </button>
-                                <button
+                                </Button>
+                                <Button
                                   type="button"
                                   onClick={() =>
                                     show({ kind: 'directory', title: `${project.name} · 绑定目录` })
                                   }
                                 >
                                   查看绑定目录
-                                </button>
-                                <button
+                                </Button>
+                                <Button
                                   type="button"
                                   onClick={() =>
                                     show({
@@ -441,9 +443,9 @@ export function Sidebar({
                                   }
                                 >
                                   {labels.removeProjectGroup}
-                                </button>
+                                </Button>
                                 {organizationNameIssue(project.name) && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={() =>
                                       show({
@@ -454,7 +456,7 @@ export function Sidebar({
                                     }
                                   >
                                     {labels.renameProject}
-                                  </button>
+                                  </Button>
                                 )}
                               </>,
                             )}
@@ -489,30 +491,30 @@ export function Sidebar({
             </p>
           )}
           {(listError || unavailableHistory.length > 0) && (
-            <button
+            <Button
               className="load-more"
               type="button"
               disabled={listing}
               onClick={() => onMore(null)}
             >
               {labels.retryHistory}
-            </button>
+            </Button>
           )}
           {cursor && (
-            <button
+            <Button
               className="load-more"
               type="button"
               disabled={listing}
               onClick={() => onMore(cursor)}
             >
               {listing ? '正在加载…' : '加载更多'}
-            </button>
+            </Button>
           )}
         </nav>
         {organization.removedArchives.length > 0 && (
-          <button className="load-more" type="button" onClick={() => show({ kind: 'archive' })}>
+          <Button className="load-more" type="button" onClick={() => show({ kind: 'archive' })}>
             {labels.removedGroupArchives}
-          </button>
+          </Button>
         )}
         {organization.workspaces.length > 0 && (
           <p className="organization-session-notice">归类与工作区记忆仅保留在此窗口。</p>
@@ -528,4 +530,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});

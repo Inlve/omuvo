@@ -245,7 +245,10 @@ test(
 
     let dialog = await settings(web);
     await dialog.getByText('工作台接续已关闭', { exact: true }).waitFor();
-    await dialog.getByRole('combobox', { name: '侧栏位置', exact: true }).selectOption('right');
+    await dialog
+      .getByRole('tablist', { name: '侧栏位置', exact: true })
+      .getByRole('tab', { name: '右侧', exact: true })
+      .click();
     await button(web, '开启工作台接续').click();
     await dialog.getByText('工作台接续已开启', { exact: true }).waitFor();
     await button(web, '允许手动保存文本草稿').click();
@@ -257,8 +260,11 @@ test(
     await button(desktop, '刷新设置').click();
     await dialog.getByText('工作台接续已开启', { exact: true }).waitFor();
     assert.equal(
-      await dialog.getByRole('combobox', { name: '侧栏位置', exact: true }).inputValue(),
-      'right',
+      await dialog
+        .getByRole('tablist', { name: '侧栏位置', exact: true })
+        .getByRole('tab', { name: '右侧', exact: true })
+        .getAttribute('aria-selected'),
+      'true',
     );
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
     await desktop.getByRole('heading', { name: 'Other history', exact: true }).waitFor();
@@ -317,7 +323,10 @@ test(
     await desktopDialog.getByText('工作台接续已开启', { exact: true }).waitFor();
 
     hold = true;
-    await webDialog.getByRole('combobox', { name: '侧栏位置', exact: true }).selectOption('right');
+    await webDialog
+      .getByRole('tablist', { name: '侧栏位置', exact: true })
+      .getByRole('tab', { name: '右侧', exact: true })
+      .click();
     const release = await Promise.race([
       heldSave.promise,
       delay(7000, undefined, { ref: false }).then(() => assert.fail('Save was never issued')),

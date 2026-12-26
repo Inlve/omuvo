@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import type { WebSocketRoute } from 'playwright-core';
 import type { Message } from '@omuvo/protocol/v1';
@@ -13,6 +15,104 @@ const fixtureImage = {
     'base64',
   ),
 };
+
+test(
+  'workbench shell supports command search, resizing and a narrow drawer with fixture sessions',
+  { timeout: 60_000, skip: process.platform === 'win32' },
+  async (context) => {
+    const { runtime, chromePage: page, journal } = await bootstrap(context, 'reading');
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.name));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, runtime.ready.controlUrls[0]);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const sidebar = page.getByRole('complementary', { name: '会话侧栏' });
+    const divider = page.getByRole('separator', { name: '侧栏宽度' });
+    const row = button('Existing history');
+    await row.waitFor();
+    assert.equal((await row.boundingBox())?.height, 28);
+    assert.equal((await page.getByRole('banner').boundingBox())?.height, 36);
+    assert.equal(
+      (await page.getByRole('navigation', { name: '功能导航' }).boundingBox())?.width,
+      44,
+    );
+    assert.equal((await page.getByRole('contentinfo').boundingBox())?.height, 24);
+    assert.equal((await sidebar.boundingBox())?.width, 292);
+    const screenshots = await mkdtemp(join(tmpdir(), 'omuvo-shell-'));
+    context.diagnostic('Fixture screenshots: ' + screenshots);
+    const capture = async (name: string) => {
+      await page
+        .locator('html')
+        .evaluate((element) => element.ownerDocument.fonts.ready.then(() => true));
+      await page.screenshot({ path: join(screenshots, name + '.png'), animations: 'disabled' });
+    };
+    const draft = page.getByRole('textbox', { name: '消息', exact: true });
+    await draft.fill('Fixture draft');
+    await page.keyboard.press('Meta+k');
+    const palette = page.getByRole('dialog', { name: '搜索命令或会话' });
+    await palette.getByRole('combobox').fill('Existing history');
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: 'Existing history', exact: true }).waitFor();
+    await page.getByRole('article').first().waitFor();
+    await page.keyboard.press('Control+k');
+    await palette.waitFor();
+    await page.keyboard.press('Escape');
+    await palette.waitFor({ state: 'hidden' });
+    assert.equal(await row.getAttribute('aria-current'), 'page');
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    await capture('dark');
+    const color = () =>
+      divider.evaluate(
+        (node) => node.ownerDocument.defaultView?.getComputedStyle(node).backgroundColor,
+      );
+    const idle = await color();
+    const bounds = await divider.boundingBox();
+    assert.ok(bounds);
+    const start = bounds.x + bounds.width / 2;
+    await page.mouse.move(start, 200);
+    assert.notEqual(await color(), idle);
+    await page.mouse.down();
+    await page.mouse.move(start + 48, 200, { steps: 6 });
+    assert.equal(await divider.getAttribute('data-separator'), 'active');
+    await page.mouse.up();
+    await page.mouse.move(100, 20);
+    assert.equal(await sidebar.evaluate((element) => element.clientWidth), 340);
+    await divider.press('ArrowRight');
+    assert.ok(((await sidebar.boundingBox())?.width ?? 0) > 340);
+    const resized = await sidebar.evaluate((element) => element.clientWidth);
+    await button('布局设置').click();
+    assert.equal(
+      await page.getByRole('slider', { name: '侧栏宽度' }).inputValue(),
+      String(resized),
+    );
+    await page.getByRole('tab', { name: '浅色', exact: true }).click();
+    await button('关闭').click();
+    await button('收起侧栏').click();
+    await button('展开侧栏').click();
+    await sidebar.waitFor();
+    assert.equal(await sidebar.evaluate((element) => element.clientWidth), resized);
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+    await capture('light');
+    await page.setViewportSize({ width: 390, height: 800 });
+    await button('展开侧栏').click();
+    await sidebar.waitFor();
+    assert.equal((await sidebar.boundingBox())?.x, 44);
+    await capture('narrow');
+    await page.keyboard.press('Escape');
+    await sidebar.waitFor({ state: 'hidden' });
+    assert.equal(
+      await button('展开侧栏').evaluate(
+        (element) => element === element.ownerDocument.activeElement,
+      ),
+      true,
+    );
+    await button('展开侧栏').click();
+    await button('新建会话').click();
+    assert.equal(await draft.inputValue(), 'Fixture draft');
+    assert.doesNotMatch(await readFile(journal, 'utf8'), /^turn\/start$/mu);
+    assert.deepEqual(errors, []);
+  },
+);
 
 test(
   'workbench inspects a Profile on demand and requires a fresh catalog for its model override',
@@ -30,7 +130,7 @@ test(
     const nativeLog = () => readFile(journal, 'utf8');
     await button('Existing history').click();
     await page
-      .locator('.status-model')
+      .locator('[data-model-status]')
       .filter({ hasText: '会话配置: fixture-configured' })
       .waitFor();
     await draft.press('/');
@@ -40,7 +140,10 @@ test(
     await agent.getByText('已读取模型目录。', { exact: true }).waitFor();
     await actions.getByText('当前 Profile 未提供可查阅的原生命令。').waitFor();
     await model.selectOption('fixture-text');
-    assert.equal(await page.locator('.status-model').textContent(), '会话配置: fixture-configured');
+    assert.equal(
+      await page.locator('[data-model-status]').textContent(),
+      '会话配置: fixture-configured',
+    );
     await effort.selectOption('high');
     await draft.fill('Keep my explicit model and effort');
 
@@ -67,13 +170,19 @@ test(
     await button('发送消息').click();
     await page.getByRole('article', { name: 'Codex' }).getByText('Fixture turn 1').waitFor();
     assert.match(await nativeLog(), /^native\/model:fixture-text:high$/mu);
-    await page.locator('.status-model').filter({ hasText: '本轮模型: fixture-routed' }).waitFor();
+    await page
+      .locator('[data-model-status]')
+      .filter({ hasText: '本轮模型: fixture-routed' })
+      .waitFor();
     await button('停止生成').click();
-    await page.locator('.status-model').filter({ hasText: '上轮模型: fixture-routed' }).waitFor();
+    await page
+      .locator('[data-model-status]')
+      .filter({ hasText: '上轮模型: fixture-routed' })
+      .waitFor();
 
     await button('新建会话').click();
     await page.getByRole('combobox', { name: '新会话 Agent' }).selectOption({ value: 'pi' });
-    assert.equal(await page.locator('.status-model').count(), 0);
+    assert.equal(await page.locator('[data-model-status]').count(), 0);
     await button('当前 Agent 能力').click();
     await agent.getByText('当前集成沿用原生模型配置。', { exact: true }).waitFor();
     assert.equal(await model.count(), 0);
@@ -141,7 +250,10 @@ test(
     assert.equal(await countStarts(), 0);
 
     await button('布局设置').click();
-    await page.getByLabel('发送快捷键').selectOption('modifier-enter');
+    await page
+      .getByRole('tablist', { name: '发送快捷键' })
+      .getByRole('tab', { name: /Ctrl\/⌘\+Enter/u })
+      .click();
     await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
     await draft.press('Enter');
     assert.equal(await draft.inputValue(), 'approval\n');
@@ -577,7 +689,7 @@ test(
     assert.equal(await dialog.getByRole('button', { name: '确认转为项目' }).isDisabled(), true);
     await dialog.getByLabel('项目文件夹').selectOption('local');
     await dialog.getByRole('button', { name: '确认转为项目' }).click();
-    await page.locator('.organization-branch').filter({ hasText: '个人' }).waitFor();
+    await page.locator('[data-group-toggle]').filter({ hasText: '个人' }).waitFor();
     await button('资料空间').click();
     await dialog.getByText('个人 · 原工作区归档', { exact: true }).click();
     assert.equal(await dialog.getByRole('button', { name: '附加到这轮' }).count(), 0);
@@ -595,16 +707,19 @@ test(
     await page.locator('.composer-memory[data-attached="false"]').waitFor();
     await page.reload();
     await ready(page);
-    assert.equal(await page.locator('.organization-branch').count(), 0);
+    assert.equal(await page.locator('[data-group-toggle]').count(), 0);
 
-    const center = page.locator('.workbench-center');
+    const center = page.locator('[data-workbench-content]');
     const sidebar = page.getByRole('complementary', { name: '会话侧栏' });
     const expandSidebar = button('展开侧栏');
     const narrowViewport = { width: 390, height: 800 };
     for (const position of ['right', 'left']) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await button('布局设置').click();
-      await dialog.getByLabel('侧栏位置').selectOption(position);
+      await dialog
+        .getByRole('tablist', { name: '侧栏位置' })
+        .getByRole('tab', { name: position === 'right' ? '右侧' : '左侧' })
+        .click();
       await close();
 
       await page.setViewportSize(narrowViewport);
@@ -615,7 +730,7 @@ test(
       const bounds = await sidebar.boundingBox();
       assert.ok(bounds);
       if (position === 'right') assert.equal(bounds.x + bounds.width, narrowViewport.width);
-      else assert.equal(bounds.x, 48);
+      else assert.equal(bounds.x, 44);
 
       await button('收起侧栏').click();
       await sidebar.waitFor({ state: 'hidden' });
