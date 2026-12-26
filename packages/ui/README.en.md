@@ -12,4 +12,13 @@ Use semantic properties such as `--bg-canvas`, `--text-primary` and `--border-fo
 
 `font-ui` and `font-code` use local Latin variable WOFF2 files from `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` 6.0.0, with system fallbacks for Chinese, Japanese and Korean. Both SIL OFL 1.1 licenses ship alongside the fonts in `src/fonts/`.
 
-Run `pnpm --filter @omuvo/ui test` to verify locale fallback, themes and fonts, and `pnpm --filter @omuvo/ui typecheck` to type-check both source and test files.
+## UI primitives
+
+Import `@omuvo/ui/primitives.css` after the theme. Use named exports from `@omuvo/ui`. The components follow shadcn/ui composition patterns around Radix primitives. Portals inherit the HTML theme.
+
+- `Button` and `IconButton` default to non-submit buttons. Supply an `aria-label` for the latter. `Input`, `Badge` and `ContextChip` pass native attributes through.
+- Control `Switch` with `checked` and `onCheckedChange`. Give `Select` and `SegmentedTabs` a `value`, an `onValueChange` handler and `options` with unique nonempty values, labels and optional `disabled` flags. All three require an `aria-label`. Update the controlled value only after accepting a change.
+- Give each `DropdownMenu` item a unique `label`, an `onSelect` handler and optionally `disabled`. Pass a focusable element forwarding props and refs as the `trigger` for menus, `Dialog` and `Popover`. Supply a `title` for dialogs. Wrap the same kind of element in `Tooltip` and pass the hint as `content`.
+- `TreeRow` accepts `selected`, `onClick` and children such as an Agent `Badge`. Pair `StatusPill` text with a `tone` of `neutral`, `success`, `warning` or `error`. `ContextRing` clamps finite percentages to 0–100 and shows unknown for missing or non-finite values. Constrain the height of `ScrollArea` via `className`.
+
+Run `pnpm --filter @omuvo/ui test` to verify locale fallback, themes, fonts and keyboard interactions. Tests build an offline page in memory and use local Chrome or the executable at `OMUVO_TEST_CHROME`. Run `pnpm --filter @omuvo/ui typecheck` to type-check source and tests.

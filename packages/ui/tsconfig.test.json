@@ -3,7 +3,7 @@
   "compilerOptions": {
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2024"],
+    "lib": ["ES2024", "DOM"],
     "types": ["node"],
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true

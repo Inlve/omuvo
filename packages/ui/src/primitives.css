@@ -1,0 +1,235 @@
+.omu-button,
+.omu-input,
+.omu-surface,
+.omu-tabs,
+.omu-switch,
+.omu-chip,
+.omu-badge,
+.omu-status {
+  box-sizing: border-box;
+  font: 13px/20px var(--font-sans);
+  color: var(--text-primary);
+}
+.omu-button,
+.omu-item,
+.omu-chip,
+.omu-status,
+.omu-badge,
+.omu-tabs,
+.omu-dialog header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.omu-button,
+.omu-input,
+.omu-item {
+  min-height: var(--row-height-compact);
+  padding: 4px 8px;
+}
+.omu-button,
+.omu-switch,
+.omu-item,
+.omu-tabs,
+.omu-chip,
+.omu-status,
+.omu-badge {
+  border: 0;
+  border-radius: 5px;
+  background: var(--bg-hover);
+}
+.omu-button {
+  justify-content: center;
+}
+.omu-button:not(:disabled):hover,
+.omu-item[data-highlighted] {
+  background: var(--bg-active);
+}
+.omu-button:active,
+.omu-tabs [data-state='active'],
+.omu-tree[aria-pressed='true'],
+.omu-item[data-state='checked'] {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.omu-button:disabled,
+.omu-switch:disabled,
+.omu-input:disabled,
+.omu-item[data-disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+:is(.omu-button, .omu-input, .omu-switch, .omu-viewport):focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 1px;
+}
+.omu-icon {
+  width: var(--row-height-compact);
+  height: var(--row-height-compact);
+  padding: 0;
+}
+.omu-input {
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-input);
+  padding-block: 3px;
+}
+.omu-input[aria-invalid='true'] {
+  border-color: var(--accent-error);
+}
+.omu-chip,
+.omu-badge,
+.omu-status {
+  font-size: 12px;
+  padding: 0 6px;
+  color: var(--text-secondary);
+}
+.omu-badge {
+  font-family: var(--font-mono);
+}
+.omu-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.omu-status[data-tone='success'] .omu-dot {
+  background: var(--accent-running);
+}
+.omu-status[data-tone='warning'] .omu-dot {
+  background: var(--accent-pending);
+}
+.omu-status[data-tone='error'] .omu-dot {
+  background: var(--accent-error);
+}
+.omu-tree {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: var(--row-height-compact);
+  padding-left: 16px;
+  justify-content: flex-start;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.omu-tree::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 6px;
+  width: 1px;
+  background: var(--border-subtle);
+}
+.omu-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.omu-tabs {
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg-input);
+}
+.omu-tabs [data-state='inactive'] {
+  background: transparent;
+  color: var(--text-secondary);
+}
+.omu-switch {
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 18px;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--border-focus);
+}
+.omu-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-primary);
+}
+.omu-switch[data-state='checked'] {
+  background: var(--btn-contrast-bg);
+}
+.omu-switch[data-state='checked'] .omu-thumb {
+  background: var(--btn-contrast-fg);
+  transform: translateX(12px);
+}
+.omu-surface {
+  z-index: 51;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-elevated);
+}
+.omu-item {
+  display: flex;
+  justify-content: space-between;
+  box-sizing: border-box;
+  background: transparent;
+  cursor: default;
+}
+.omu-item[data-highlighted] {
+  outline: 1px solid var(--border-focus);
+  outline-offset: -1px;
+}
+.omu-surface[role='listbox'] {
+  min-width: var(--radix-select-trigger-width);
+  max-height: var(--radix-select-content-available-height);
+}
+.omu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--bg-canvas);
+  opacity: 0.7;
+}
+.omu-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: 400px;
+  padding: 16px;
+}
+.omu-dialog header {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.omu-dialog h2 {
+  font-size: 15px;
+  margin: 0;
+}
+.omu-popover {
+  padding: 12px;
+}
+.omu-tip {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.omu-scroll {
+  position: relative;
+  overflow: hidden;
+}
+.omu-viewport {
+  width: 100%;
+  height: 100%;
+}
+.omu-viewport:focus-visible {
+  outline-offset: -2px;
+}
+.omu-scrollbar {
+  display: flex;
+  width: 6px;
+  padding: 2px;
+}
+.omu-scroll-thumb {
+  flex: 1;
+  border-radius: 4px;
+  background: var(--scrollbar-thumb);
+}

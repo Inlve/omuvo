@@ -8,5 +8,5 @@
     "allowImportingTsExtensions": true,
     "types": []
   },
-  "include": ["src"]
+  "include": ["src", "test/fixture.tsx"]
 }
