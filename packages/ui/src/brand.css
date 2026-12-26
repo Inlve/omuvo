@@ -1,3 +1,5 @@
+@import './tokens.css';
+
 .brand-mark {
   position: relative;
   display: inline-grid;
@@ -13,7 +15,7 @@
 .brand-mark > span {
   display: block;
   border-radius: 60% 60% 21% 60%;
-  background: var(--accent);
+  background: var(--accent, var(--accent-memory));
 }
 .brand-mark > span:nth-child(2) {
   transform: rotate(90deg);
@@ -39,10 +41,10 @@
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(#eeeaf8 1px, transparent 1px),
-    linear-gradient(90deg, #eeeaf8 1px, transparent 1px);
+    linear-gradient(var(--border-hairline) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border-hairline) 1px, transparent 1px);
   background-size: 13px 13px;
-  mask-image: radial-gradient(ellipse, #000 10%, transparent 70%);
+  mask-image: radial-gradient(ellipse, var(--text-primary) 10%, transparent 70%);
 }
 .signal-core {
   display: grid;
@@ -50,10 +52,10 @@
   width: 65px;
   height: 65px;
   border-radius: 21px;
-  background: #f8f6ff;
+  background: var(--bg-elevated);
   box-shadow:
-    0 7px 26px #5446aa26,
-    inset 0 0 0 1px #e3ddfb;
+    var(--shadow-elevated),
+    inset 0 0 0 1px var(--border-default);
   transform: rotate(11deg);
 }
 .signal-core .brand-mark {
@@ -66,7 +68,7 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  border: 1px solid #ddd6f5;
+  border: 1px solid var(--border-default);
   border-radius: 50%;
   transform: translate(-50%, -50%) rotate(-15deg);
 }
@@ -84,15 +86,15 @@
   width: 147px;
   height: 110px;
   transform: translate(-50%, -50%) rotate(-48deg);
-  border-color: #eeeafb;
+  border-color: var(--border-hairline);
 }
 .signal-point {
   position: absolute;
   border-radius: 50%;
-  box-shadow: 0 0 0 3px #f5f2ff;
+  box-shadow: 0 0 0 3px var(--bg-canvas);
   width: 5px;
   height: 5px;
-  background: #8c7bda;
+  background: var(--accent-memory);
 }
 .point-a {
   top: 46px;
@@ -105,12 +107,12 @@
 .point-c {
   top: 25px;
   left: 64px;
-  background: #c0b3ec;
+  background: var(--text-secondary);
 }
 .signal-plus {
   position: absolute;
   right: 39px;
   bottom: 13px;
   font-size: 13px;
-  color: #8772ce;
+  color: var(--accent-memory);
 }

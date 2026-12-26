@@ -28,7 +28,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: #f3f1f7;
+  background: var(--bg-chrome);
   border-right: 1px solid var(--line);
   padding: 9px 5px;
 }
@@ -43,7 +43,7 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 8px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 9px;
   white-space: nowrap;
 }
@@ -53,7 +53,7 @@
   color: var(--accent-dark);
 }
 .activity-rail button[aria-current='page'] {
-  border-color: #dfd8f7;
+  border-color: var(--border-default);
 }
 .activity-rail .activity-layout {
   margin-top: auto;
@@ -100,7 +100,7 @@
 }
 .sidebar-resizer:hover,
 .sidebar-resizer:focus-visible {
-  background: #dcd4f8;
+  background: var(--border-focus);
   outline-offset: -1px;
 }
 .sidebar-backdrop {
@@ -128,7 +128,7 @@
 .alternate-view > p {
   margin: 24px;
   font-size: 13px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .workbench-status {
   grid-area: 2 / 1 / 3 / -1;
@@ -137,7 +137,7 @@
   gap: 6px;
   min-width: 0;
   padding: 0 9px env(safe-area-inset-bottom);
-  background: #f8f7fa;
+  background: var(--bg-chrome);
   border-top: 1px solid var(--line);
   white-space: nowrap;
 }
@@ -149,7 +149,7 @@
   padding-inline-start: 6px;
   border-inline-start: 1px solid var(--line);
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .status-agent > span:first-child {
   display: inline-flex;
@@ -190,10 +190,10 @@
   width: min(430px, calc(100% - 24px));
   color: inherit;
   padding: 0;
-  box-shadow: 0 20px 60px #26213d29;
+  box-shadow: var(--shadow-elevated);
 }
 .workbench-dialog::backdrop {
-  background: #26213d42;
+  background: color-mix(in srgb, var(--bg-chrome) 65%, transparent);
 }
 .workbench-dialog-header {
   display: flex;
@@ -213,7 +213,7 @@
 .workbench-dialog > p {
   margin: 0;
   padding: 18px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 .continue-unknown-actions {
@@ -277,7 +277,7 @@
 .workbench-button:hover,
 .workbench-button[aria-expanded='true'] {
   background: var(--accent-soft);
-  border-color: #dfd8f7;
+  border-color: var(--border-default);
 }
 .workbench-button span,
 .workbench-button svg {
@@ -320,11 +320,11 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .icon-button:hover {
-  background: #ebebf3;
-  color: #27273a;
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .new-session {
   display: flex;
@@ -334,7 +334,7 @@
   padding: 0 12px;
   margin-top: 15px;
   background: var(--accent-soft);
-  border: 1px solid #e1d9fc;
+  border: 1px solid var(--border-default);
   color: var(--accent-dark);
   border-radius: 9px;
   font-size: 14px;
@@ -356,7 +356,7 @@
   gap: 9px;
   padding: 0 10px;
   min-height: 36px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .search-box input {
   background: transparent;
@@ -367,7 +367,7 @@
   padding: 5px 0;
 }
 .search-box input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .session-nav {
   flex: 1;
@@ -380,12 +380,12 @@
   padding: 0 10px 9px;
   font-size: 12px;
   font-weight: 650;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .sidebar-empty {
   margin: 6px 10px;
   font-size: 13px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 .session-entry {
@@ -401,7 +401,7 @@
   font-size: 13px;
 }
 .session-entry:hover {
-  background: #eeeef4;
+  background: var(--bg-hover);
 }
 .session-entry span {
   overflow: hidden;
@@ -415,7 +415,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .session-entry.active {
   background: var(--accent-soft);
@@ -438,8 +438,8 @@
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: #eceaf8;
-  color: #5447a8;
+  background: var(--bg-active);
+  color: var(--text-primary);
   font-size: 13px;
 }
 
@@ -480,7 +480,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .header-status {
@@ -492,7 +492,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   padding: 4px 3px;
   font-size: 11px;
   white-space: nowrap;
@@ -502,13 +502,13 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #997022;
+  background: var(--accent-pending);
 }
 .status-pill.online::before {
-  background: #36785a;
+  background: var(--accent-running);
 }
 .status-pill.failed::before {
-  background: #a34358;
+  background: var(--accent-error);
 }
 
 .body-panel {
@@ -530,7 +530,7 @@
   width: clamp(240px, 34%, 365px);
   min-width: 0;
   border-left: 1px solid var(--line);
-  background: #faf9fc;
+  background: var(--bg-sidebar);
 }
 .changes-panel > :not(header) {
   margin: 10px 12px;
@@ -554,12 +554,12 @@
   min-width: 100%;
 }
 .changes-patch .added {
-  background: #e8f5ea;
-  color: #235d37;
+  background: var(--accent-diff-add-bg);
+  color: var(--accent-running);
 }
 .changes-patch .removed {
-  background: #fae9ed;
-  color: #833047;
+  background: var(--accent-diff-del-bg);
+  color: var(--accent-error);
 }
 .body-panel.empty-body {
   overflow: auto;
@@ -589,7 +589,7 @@
   font-weight: 720;
 }
 .welcome p {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   margin: 0;
   font-size: 14px;
   line-height: 1.65;
@@ -607,8 +607,8 @@
   gap: 7px;
   padding: 8px 10px;
   font-size: 12px;
-  color: #504f68;
-  background: #f7f7fa;
+  color: var(--text-primary);
+  background: var(--bg-input);
   border: 1px solid transparent;
   border-radius: 7px;
   transition:
@@ -620,7 +620,7 @@
 }
 .suggestions button:hover {
   background: var(--accent-soft);
-  border-color: #e1dbfb;
+  border-color: var(--border-default);
 }
 
 .compose-area {
@@ -632,19 +632,19 @@
   margin: 19px auto auto;
 }
 .composer {
-  border: 1px solid #dddde8;
+  border: 1px solid var(--border-default);
   border-radius: 17px;
   padding: 11px 12px 8px;
-  background: var(--surface);
+  background: var(--bg-input);
   box-shadow:
-    0 3px 9px #211b470d,
-    0 12px 26px #211b4712;
+    0 3px 9px var(--border-subtle),
+    0 12px 26px var(--border-subtle);
 }
 .composer:focus-within {
-  border-color: #aea3ec;
+  border-color: var(--border-focus);
   box-shadow:
-    0 4px 13px #211b4710,
-    0 0 0 2px #ebe7ff;
+    0 4px 13px var(--border-subtle),
+    0 0 0 2px var(--bg-selected);
 }
 .composer textarea {
   width: 100%;
@@ -659,7 +659,7 @@
   display: block;
 }
 .composer textarea::placeholder {
-  color: #747489;
+  color: var(--text-secondary);
 }
 .composer-footer,
 .composer-actions {
@@ -669,7 +669,7 @@
   gap: 9px;
 }
 .provider {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -698,7 +698,7 @@
 .composer-directory {
   border-left: 1px solid var(--line);
   padding-inline-start: 7px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .composer-directory span {
@@ -718,14 +718,14 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-block: 5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 .agent-controls {
   padding: 7px 9px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   max-height: 210px;
   overflow: auto;
@@ -775,19 +775,19 @@
   border: 0;
   border-radius: 8px;
   background: var(--accent);
-  color: white;
+  color: var(--bg-canvas);
   transition: background 120ms;
 }
 .send-button:hover {
   background: var(--accent-dark);
 }
 .send-button:disabled {
-  background: #efedf7;
-  color: #78718e;
+  background: var(--bg-active);
+  color: var(--text-secondary);
 }
 .compose-hint {
   margin: 10px 0 0;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 11px;
   text-align: center;
   line-height: 1.45;
@@ -796,9 +796,9 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  color: #8d3044;
-  background: #fff3f5;
-  border: 1px solid #fadce3;
+  color: var(--accent-error);
+  background: var(--accent-diff-del-bg);
+  border: 1px solid var(--accent-error);
   border-radius: 8px;
   padding: 8px 10px;
   margin: 0 0 8px;

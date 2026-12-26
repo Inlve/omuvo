@@ -1,9 +1,11 @@
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session } from 'electron';
 import type { IpcMainInvokeEvent, Session } from 'electron';
 import type { PlatformActionResult } from '@omuvo/platform';
 import { saveCodeToSelectedFile } from './save-code.js';
 import { isAllowedNavigation, isAllowedRequest, validateDesktopProfile } from './security.js';
+import { isTheme, readTheme, saveTheme } from './theme.js';
 
 const saveCodeChannel = 'omuvo:local-files:save-code';
 const copyTextChannel = 'omuvo:clipboard:write-text';
@@ -25,6 +27,7 @@ if (
 
 const configuredProfile = process.env.OMUVO_DESKTOP_PROFILE;
 const profile: string = validateDesktopProfile(configuredProfile);
+const appearanceDirectory = join(app.getPath('appData'), 'omuvo');
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 for (const option of [
@@ -71,8 +74,9 @@ async function showWorkbench(url: string, workbenchSession: Session) {
     minWidth: 900,
     minHeight: 620,
     show: false,
-    backgroundColor: '#f7f7fa',
+    backgroundColor: '#09090b',
     webPreferences: {
+      additionalArguments: ['--omuvo-theme=' + nativeTheme.themeSource],
       session: workbenchSession,
       sandbox: true,
       contextIsolation: true,
@@ -88,12 +92,16 @@ async function showWorkbench(url: string, workbenchSession: Session) {
     console.error('omuvo renderer exited:', details.reason);
     app.exit(1);
   });
-  await window.loadURL(url);
+  await Promise.all([
+    new Promise<void>((resolve) => window.once('ready-to-show', () => resolve())),
+    window.loadURL(url),
+  ]);
   window.show();
   return window;
 }
 
 async function startWorkbench() {
+  nativeTheme.themeSource = readTheme(appearanceDirectory);
   const workbenchSession = configureSession();
   registerPlatformActions(workbenchSession);
   await showWorkbench(endpoint.href, workbenchSession);
@@ -120,6 +128,16 @@ function workbenchWindow(event: IpcMainInvokeEvent, workbenchSession: Session) {
 }
 
 function registerPlatformActions(workbenchSession: Session) {
+  ipcMain.handle('omuvo:theme:set', (event, value: unknown) => {
+    if (!workbenchWindow(event, workbenchSession) || !isTheme(value)) return;
+    nativeTheme.themeSource = value;
+    try {
+      saveTheme(appearanceDirectory, value);
+    } catch {
+      console.warn('omuvo desktop: theme preference not saved');
+    }
+  });
+
   ipcMain.handle(copyTextChannel, (event, text: unknown): PlatformActionResult => {
     if (!workbenchWindow(event, workbenchSession)) return 'unavailable';
     if (typeof text !== 'string' || !text.length || text.length > maxClipboardBytes)

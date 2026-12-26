@@ -15,7 +15,6 @@ import { ChevronRight, ListChecks, type LucideIcon, Quote, Sparkles, Terminal } 
 import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import 'highlight.js/styles/github.css';
 import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
 import { CodeBlockActions, MessageCopyAction } from './CodeBlockActions';
 import { ConversationFind } from './ConversationFind';

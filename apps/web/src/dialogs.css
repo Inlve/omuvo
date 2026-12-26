@@ -1,8 +1,8 @@
 .request-card {
   padding: 12px;
-  border: 1px solid #e9decb;
+  border: 1px solid var(--border-default);
   border-radius: 9px;
-  background: #fdfbf8;
+  background: var(--bg-input);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -11,7 +11,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  color: #4c3c29;
+  color: var(--text-primary);
   font-size: 14px;
 }
 .request-card p {
@@ -41,13 +41,13 @@
 .request-option small {
   display: block;
   margin-top: 3px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 .request-text {
   box-sizing: border-box;
   width: 100%;
   display: block;
-  border: 1px solid #d8d5e5;
+  border: 1px solid var(--border-default);
   background: var(--surface);
   border-radius: 6px;
   padding: 7px 8px;
@@ -60,7 +60,7 @@
   margin-top: 10px;
 }
 .request-actions button {
-  border: 1px solid #ded9ee;
+  border: 1px solid var(--border-default);
   border-radius: 7px;
   background: var(--surface);
   padding: 6px 8px;
@@ -70,7 +70,7 @@
 }
 .request-actions .primary-action {
   background: var(--accent);
-  color: white;
+  color: var(--bg-canvas);
   border-color: var(--accent);
 }
 .request-actions .primary-action:not(:disabled):hover {
@@ -86,7 +86,7 @@
     inset: 0 0 0 auto;
     z-index: 1;
     width: min(365px, 91%);
-    box-shadow: -7px 0 23px #211b4718;
+    box-shadow: -7px 0 23px var(--border-subtle);
   }
 }
 @media (max-width: 680px) {
@@ -138,7 +138,7 @@
     inset: 0 0 var(--status-height) 0;
     z-index: 2;
     border: 0;
-    background: #26213e55;
+    background: color-mix(in srgb, var(--bg-chrome) 65%, transparent);
   }
   .main-header {
     min-height: 54px;

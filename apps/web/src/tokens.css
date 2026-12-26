@@ -1,25 +1,28 @@
+@theme {
+  --color-*: initial;
+}
+
 :root {
-  font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    'PingFang SC',
-    'Microsoft YaHei',
-    sans-serif;
-  color: #242435;
-  background: #fafafd;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: var(--bg-chrome);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --surface: #fff;
-  --sidebar: #f6f5f9;
-  --line: #e8e8f0;
-  --text-muted: #68687a;
-  --accent: #5648cc;
-  --accent-dark: #483ab6;
-  --accent-soft: #eeecff;
+  --surface: var(--bg-canvas);
+  --sidebar: var(--bg-sidebar);
+  --line: var(--border-subtle);
+  --accent: var(--text-primary);
+  --accent-dark: var(--text-primary);
+  --accent-soft: var(--bg-selected);
   --content-width: 760px;
+}
+
+code,
+pre,
+.workbench-status {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 * {
@@ -44,7 +47,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text-primary);
   outline-offset: 3px;
 }
 svg {
