@@ -4,6 +4,8 @@
 
 在仓库根目录运行 `pnpm --filter @omuvo/web exec vite --host 127.0.0.1 --port 5173 --strictPort`，打开 `http://127.0.0.1:5173/?preview=design-system` 查看 16 个原语并切换深浅主题。该开发页不连接 Runtime，生产构建不包含橱窗。运行 `pnpm test:design-system` 使用本机 Chrome（可用 `OMUVO_TEST_CHROME` 指定路径）检查键盘、焦点和入口隔离；两张 1440×900 截图保存在测试输出指明的临时目录。
 
+按 **⌘K** 或 **Ctrl+K** 搜索本地命令和已加载的会话。用方向键和回车选择，按 Esc 取消。选择会话不会发送消息。拖动侧栏分隔条或聚焦后用方向键调整宽度。窗口宽度不超过 680px 时，侧栏改用抽屉。布局设置位于活动栏底部。`pnpm test:workbench` 的工作台外框用例会输出深色、浅色和窄屏夹具截图的临时目录。
+
 布局设置中的外观可选深色、浅色或跟随系统，首次默认深色。浏览器按来源保存偏好，存储受限时仅在当前页面生效。主题独立于运行层工作台接续，加载 React 前由同源脚本将解析后的主题写入 `html[data-theme]`。
 
 先读 [DESIGN.md](../../DESIGN.md)。Tailwind v4 通过 Vite 接入；`@omuvo/ui/tokens.css` 提供双主题与离线字体，令牌入口的 `@theme inline` 映射语义类（如 `bg-canvas`、`text-primary`）。`pnpm ui:check` 随 `pnpm check` 校验主题键对称、裸色、调色板类、远程字体和原生选择框。迁移控件时同步缩减四份旧样式的别名及存量选择框基线。

@@ -91,61 +91,53 @@
 }
 @media (max-width: 680px) {
   .workspace {
-    --rail-width: 48px;
-    --status-height: calc(36px + env(safe-area-inset-bottom));
+    grid-template-columns: minmax(0, 1fr);
   }
-  .sidebar-resizer,
-  .activity-rail:not(.rail-open) {
-    display: none;
+  .workbench-panels {
+    grid-area: 2/1;
   }
-  .workspace[data-activity='reviews'] .activity-rail {
-    display: flex;
-    position: absolute;
-    inset: 0 auto var(--status-height) 0;
-    z-index: 3;
-    width: var(--rail-width);
+  .workspace[data-activity='reviews'] .workbench-panels {
+    margin-left: var(--rail-width);
   }
-  .workspace[data-activity='reviews'] .workbench-center {
-    margin-inline-start: var(--rail-width);
-  }
-  .activity-rail.rail-open {
-    position: absolute;
-    inset: 0 auto var(--status-height) 0;
+  .activity-rail {
     z-index: 3;
     width: var(--rail-width);
   }
   .workspace .sidebar-slot {
-    position: absolute;
-    grid-area: auto;
-    inset: 0 auto var(--status-height) var(--rail-width);
+    position: fixed;
+    inset: 36px auto var(--status-height) var(--rail-width);
+    height: auto;
     width: min(var(--sidebar-width), calc(100% - var(--rail-width) - 16px));
     z-index: 3;
   }
   .workspace.sidebar-right .sidebar-slot {
-    grid-column: auto;
-    inset: 0 0 var(--status-height) auto;
+    left: auto;
+    right: 0;
   }
-  .workspace.sidebar-closed .sidebar-slot {
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .workspace .workbench-center {
-    grid-area: 1 / 1;
-  }
-  .sidebar-backdrop {
-    display: block;
-    position: absolute;
-    inset: 0 0 var(--status-height) 0;
+  .workspace .sidebar-backdrop,
+  .workspace .sidebar-backdrop:not(:disabled):hover {
+    position: fixed;
+    inset: 36px 0 var(--status-height);
     z-index: 2;
-    border: 0;
+    border-radius: 0;
     background: color-mix(in srgb, var(--bg-chrome) 65%, transparent);
   }
-  .main-header {
-    min-height: 54px;
-    padding-inline: 12px;
-  }
-  .header-breadcrumb {
+  .header-breadcrumb,
+  .identity span,
+  .command-trigger span,
+  .command-trigger kbd {
     display: none;
+  }
+  .identity {
+    margin-right: 0;
+  }
+  .main-header {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .workbench-status,
+  .status-agent {
+    gap: 3px;
   }
   .welcome,
   .compose-area,

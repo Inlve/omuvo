@@ -3,6 +3,7 @@
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
 @import './tokens.css';
 @import '@omuvo/ui/tokens.css';
+@import '@omuvo/ui/primitives.css';
 @import './workbench.css';
 @import './conversation.css';
 @import './dialogs.css';

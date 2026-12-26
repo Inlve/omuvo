@@ -4,6 +4,8 @@
 
 From the repository root, run `pnpm --filter @omuvo/web exec vite --host 127.0.0.1 --port 5173 --strictPort` and open `http://127.0.0.1:5173/?preview=design-system` to explore the 16 primitives and toggle themes. The gallery never connects to the Runtime and is excluded from production builds. Run `pnpm test:design-system` with local Chrome (optionally set `OMUVO_TEST_CHROME`) to check keyboard interaction, focus and entry isolation. The test prints the temporary directory containing both 1440×900 screenshots.
 
+Press **⌘K** or **Ctrl+K** to search local commands and loaded sessions. Use the arrow keys and Enter to choose, or Escape to cancel. Choosing a session does not send a message. Drag the sidebar separator or focus it and use the arrow keys. At 680 px and below, the sidebar opens as a drawer. Layout settings sit at the bottom of the activity rail. The shell case in `pnpm test:workbench` prints the temporary directory for dark, light and narrow fixture screenshots.
+
 Layout settings offer Dark (first visit), Light and System. Browsers store the preference per origin, or for this page only if storage is blocked. Appearance is independent of Runtime continuity. A same-origin script resolves `html[data-theme]` before React loads.
 
 Read [DESIGN.md](../../DESIGN.md) first. Vite runs Tailwind v4; `@omuvo/ui/tokens.css` supplies both themes and offline fonts. The `@theme inline` block in the token entry maps semantic utilities such as `bg-canvas` and `text-primary`. As part of `pnpm check`, `pnpm ui:check` checks theme key parity, literal colors, palette classes, remote fonts and native selects. Reduce the alias budgets for the four legacy stylesheets and the existing select baseline as controls migrate.

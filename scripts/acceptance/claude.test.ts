@@ -51,7 +51,7 @@ test(
     await picker.selectOption({ label: 'Claude Code' });
     await send(desktopPage, firstPrompt, 1);
     await desktopPage
-      .locator('.status-model')
+      .locator('[data-model-status]')
       .filter({ hasText: '上轮模型: claude-sonnet-4-5' })
       .waitFor();
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
@@ -81,11 +81,11 @@ test(
       });
     });
     await open(chromePage, next.ready.controlUrls[0]);
-    const row = chromePage.locator('.organization-row').filter({ hasText: firstPrompt });
+    const row = chromePage.locator('[data-session-row]').filter({ hasText: firstPrompt });
     await row.getByRole('button').first().click();
     await chromePage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
     await chromePage
-      .locator('.status-model')
+      .locator('[data-model-status]')
       .filter({ hasText: '上轮模型: claude-sonnet-4-5' })
       .waitFor();
     for (const prompt of [firstPrompt, secondPrompt]) {
@@ -187,7 +187,7 @@ test(
         .first();
     const reopen = (page: Page) =>
       page
-        .locator('.organization-row')
+        .locator('[data-session-row]')
         .filter({ hasText: firstPrompt })
         .getByRole('button')
         .first()

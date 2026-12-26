@@ -5,9 +5,9 @@ import { relative, resolve, sep } from 'node:path';
 import { parse } from 'postcss';
 
 const legacyAliases = new Map([
-  ['apps/web/src/workbench.css', 42],
+  ['apps/web/src/workbench.css', 22],
   ['apps/web/src/conversation.css', 16],
-  ['apps/web/src/sidebar.css', 16],
+  ['apps/web/src/sidebar.css', 11],
   ['apps/web/src/dialogs.css', 8],
 ]);
 
@@ -16,8 +16,6 @@ const legacySelects = new Map([
   ['apps/web/src/ChangesPanel.tsx', ['f6bab68939f83d63']],
   ['apps/web/src/Composer.tsx', ['26d3b234616ca4f3']],
   ['apps/web/src/OrganizationDialog.tsx', ['39f676075f974d92', 'faf62c3a932f3a17']],
-  ['apps/web/src/Sidebar.tsx', ['5cdebb6cb1ae6575']],
-  ['apps/web/src/Workbench.tsx', ['7aef4233dac5c771', '6dfe416f4772289f']],
 ]);
 
 const literal =
