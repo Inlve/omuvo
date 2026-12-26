@@ -282,41 +282,50 @@ export function OrganizationActionDialog({
             </>
           )}
           {(moving || promoting) && (
-            <label>
-              {promoting ? '目标工作区' : '目标位置'}
-              <select
-                required={promoting}
-                value={target}
-                onChange={(event) => setTarget(event.target.value)}
-              >
-                <option value="">{promoting ? '选择工作区' : '未归类'}</option>
-                {targets.map((group) => (
-                  <optgroup key={group.id} label={group.name}>
-                    <option value={group.id}>{group.name}</option>
-                    {moving &&
-                      group.projects.map((project) => (
-                        <option value={project.id} key={project.id}>
-                          {group.name} / {project.name}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
+            <fieldset className="organization-choices">
+              <legend>{promoting ? labels.targetWorkspace : labels.targetLocation}</legend>
+              {[
+                ...(!promoting ? [{ id: '', name: labels.unassignedTarget }] : []),
+                ...targets.flatMap((group) => [
+                  { id: group.id, name: group.name },
+                  ...(moving
+                    ? group.projects.map((project) => ({
+                        id: project.id,
+                        name: group.name + ' / ' + project.name,
+                      }))
+                    : []),
+                ]),
+              ].map(({ id, name }) => (
+                <label key={id}>
+                  <input
+                    type="radio"
+                    name="target"
+                    value={id}
+                    required={promoting}
+                    checked={target === id}
+                    onChange={() => setTarget(id)}
+                  />
+                  {name}
+                </label>
+              ))}
+            </fieldset>
           )}
           {needsDirectory && (
-            <label>
-              项目文件夹
-              <select
-                required
-                value={directory}
-                onChange={(event) => setDirectory(event.target.value)}
-              >
-                <option value="">选择文件夹</option>
-                <option value="local">{localDirectory}</option>
-              </select>
-              <span className="organization-muted">当前仅支持运行层配置的目录。</span>
-            </label>
+            <fieldset className="organization-choices">
+              <legend>{labels.projectFolder}</legend>
+              <label>
+                <input
+                  type="radio"
+                  name="directory"
+                  value="local"
+                  required
+                  checked={directory === 'local'}
+                  onChange={() => setDirectory('local')}
+                />
+                {localDirectory}
+              </label>
+              <span className="organization-muted">{labels.directoryHint}</span>
+            </fieldset>
           )}
           {promoting && (
             <p className="organization-muted">

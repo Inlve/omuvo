@@ -15,7 +15,7 @@ import { ChevronRight, ListChecks, type LucideIcon, Quote, Sparkles, Terminal } 
 import Markdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import type { Earlier, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
+import type { Earlier, Interaction, TimelineItem as TimelineEntry } from '@omuvo/protocol/v1';
 import { CodeBlockActions, MessageCopyAction } from './CodeBlockActions';
 import { ConversationFind } from './ConversationFind';
 import { workbenchLabels as labels } from './workbenchLabels';
@@ -32,7 +32,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   return (
     <div className="code-block">
       <div className="code-tools">
-        <span>{language || '代码'}</span>
+        <span>{language || labels.codeLabel}</span>
         <CodeBlockActions getText={() => pre.current?.textContent || ''} />
       </div>
       <pre ref={pre}>{children}</pre>
@@ -43,7 +43,11 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 const components: Components = {
   pre: CodeBlock,
   a: ({ children }) => <span className="markdown-link">{children}</span>,
-  img: ({ alt }) => <span className="markdown-image">{alt ? `[图片：${alt}]` : '[图片]'}</span>,
+  img: ({ alt }) => (
+    <span className="markdown-image">
+      {alt ? `[${labels.imageLabel}：${alt}]` : `[${labels.imageLabel}]`}
+    </span>
+  ),
   table: ({ children }) => (
     <div className="table-scroll">
       <table>{children}</table>
@@ -52,6 +56,10 @@ const components: Components = {
 };
 
 const MathMarkdown = lazy(() => import('./MathMarkdown'));
+
+const remarkPlugins = [remarkGfm];
+const streamingRehypePlugins: never[] = [];
+const rehypePlugins = [rehypeHighlight];
 
 const RenderMarkdown = memo(function RenderMarkdown({
   text,
@@ -63,8 +71,8 @@ const RenderMarkdown = memo(function RenderMarkdown({
   const content = (
     <Markdown
       skipHtml
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={streaming ? [] : [rehypeHighlight]}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={streaming ? streamingRehypePlugins : rehypePlugins}
       components={components}
     >
       {text}
@@ -87,29 +95,116 @@ const activity: Record<
   Exclude<TimelineEntry['kind'], 'user' | 'assistant'>,
   readonly [string, LucideIcon]
 > = {
-  reasoning_summary: ['推理摘要', Sparkles],
-  plan: ['执行计划', ListChecks],
-  tool: ['工具调用', Terminal],
-  diff: ['代码改动', ListChecks],
-  attachment: ['附件', Terminal],
-  unknown: ['事件', Terminal],
+  reasoning_summary: [labels.reasoningSummary, Sparkles],
+  plan: [labels.planTitle, ListChecks],
+  tool: [labels.toolCall, Terminal],
+  diff: [labels.codeChanges, ListChecks],
+  attachment: [labels.attachmentTitle, Terminal],
+  unknown: [labels.eventTitle, Terminal],
 };
 
 const entryStatus: Partial<Record<TimelineEntry['status'], string>> = {
-  streaming: '进行中',
-  failed: '失败',
-  cancelled: '已取消',
+  streaming: labels.stepRunning,
+  failed: labels.sessionActivity.failed,
+  cancelled: labels.cancelled,
 };
 
 const stepStatus = {
-  pending: '待处理',
-  running: '进行中',
-  completed: '已完成',
-  unknown: '未知',
+  pending: labels.stepPending,
+  running: labels.stepRunning,
+  completed: labels.stepCompleted,
+  unknown: labels.stepUnknown,
 };
 
 function Truncation({ truncated }: { truncated: boolean }) {
-  return truncated ? <small className="timeline-note">输出已截断</small> : null;
+  return truncated ? <small className="timeline-note">{labels.truncated}</small> : null;
+}
+
+type Plan = Extract<TimelineEntry, { kind: 'plan' }>;
+
+export function PlanStepsTray({ plan }: { plan: Plan }) {
+  const steps = plan.steps;
+  const current =
+    steps?.find((step) => step.status === 'running') ??
+    steps?.find((step) => step.status === 'pending');
+  return (
+    <details className="plan-tray">
+      <summary>
+        <ChevronRight size={14} />
+        <span className="plan-dot" />
+        {labels.planTitle}
+        {steps?.length ? (
+          <>
+            {' '}
+            · {steps.filter((step) => step.status === 'completed').length}/{steps.length}
+          </>
+        ) : null}
+        <span className="plan-current">{current?.text ?? plan.text}</span>
+      </summary>
+      {plan.text && <RenderMarkdown text={plan.text} streaming={plan.status === 'streaming'} />}
+      {steps?.length ? (
+        <ol className="plan-steps">
+          {steps.map((step, index) => (
+            <li key={index}>
+              <span aria-label={stepStatus[step.status]} role="img">
+                {{ completed: '✓', running: '●', pending: '○', unknown: '?' }[step.status]}
+              </span>{' '}
+              {step.text}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      <Truncation truncated={plan.truncated} />
+    </details>
+  );
+}
+
+function ToolCallBlock({
+  item,
+  located,
+}: {
+  item: Extract<TimelineEntry, { kind: 'tool' }>;
+  located: boolean;
+}) {
+  return (
+    <details className="activity tool-call" open={located || undefined}>
+      <summary>
+        <ChevronRight size={14} />
+        <Terminal size={15} />
+        <span title={item.title}>{item.title || activity.tool[0]}</span>
+        <small>{entryStatus[item.status]}</small>
+      </summary>
+      <p className="tool-kind">{item.toolKind}</p>
+      <pre>
+        {item.text || labels.emptyTool}
+        {item.exitCode !== undefined && '\n' + labels.exitCode + ' ' + item.exitCode}
+      </pre>
+      <Truncation truncated={item.truncated} />
+    </details>
+  );
+}
+
+function TurnAnchorRail({
+  items,
+  onSelect,
+}: {
+  items: TimelineEntry[];
+  onSelect: (itemId: string) => void;
+}) {
+  const turns = new Map<string, string>();
+  for (const item of items) if (!turns.has(item.turnId)) turns.set(item.turnId, item.itemId);
+  return (
+    <nav aria-label={labels.turnNavigation} className="turn-anchor-rail">
+      {Array.from(turns, ([turnId, itemId], index) => (
+        <button
+          key={turnId}
+          type="button"
+          aria-label={labels.locateTurn(index + 1)}
+          onClick={() => onSelect(itemId)}
+        />
+      ))}
+    </nav>
+  );
 }
 
 const foldLength = 3500;
@@ -138,7 +233,7 @@ const TimelineItem = memo(function TimelineItem({
     const text = folded ? item.text.slice(0, previewLength).toWellFormed() + '…' : item.text;
     return (
       <article
-        aria-label={assistant ? agentName : '你'}
+        aria-label={assistant ? agentName : labels.you}
         className={assistant ? 'assistant-message' : 'user-message'}
       >
         {assistant && (
@@ -185,13 +280,9 @@ const TimelineItem = memo(function TimelineItem({
     );
   }
 
+  if (item.kind === 'tool') return <ToolCallBlock item={item} located={located} />;
   const [label, Icon] = activity[item.kind];
-  const title =
-    item.kind === 'tool'
-      ? item.title
-      : item.kind === 'attachment' || item.kind === 'unknown'
-        ? item.label
-        : undefined;
+  const title = item.kind === 'attachment' || item.kind === 'unknown' ? item.label : undefined;
   return (
     <details className="activity" open={located || undefined}>
       <summary>
@@ -211,15 +302,6 @@ const TimelineItem = memo(function TimelineItem({
             </li>
           ))}
         </ol>
-      )}
-      {item.kind === 'tool' && (
-        <>
-          <p className="tool-kind">{item.toolKind}</p>
-          <pre>
-            {item.text || '暂无输出'}
-            {item.exitCode !== undefined && '\n退出码 ' + item.exitCode}
-          </pre>
-        </>
       )}
       {item.kind === 'attachment' && item.mediaType && <pre>{item.mediaType}</pre>}
       <Truncation truncated={item.truncated} />
@@ -261,7 +343,9 @@ export function Conversation({
   liveItems,
   history,
   running,
-  requestCount,
+  requests,
+  synchronized,
+  activePlanId,
   onChangeSelect,
   onQuote,
   onEdit,
@@ -277,12 +361,38 @@ export function Conversation({
   liveItems: TimelineEntry[];
   history: HistoryStatus;
   running: boolean;
-  requestCount: number;
+  requests: Interaction[];
+  synchronized: boolean;
+  activePlanId?: string;
   onChangeSelect: (itemId: string) => void;
   onQuote: (text: string) => void;
   onEdit?: (text: string) => void;
   children?: ReactNode;
 }) {
+  const requestCount = requests.length;
+  const previous = useRef(requests);
+  const [closed, setClosed] = useState<Pick<Interaction, 'interactionId' | 'kind' | 'turnId'>[]>(
+    [],
+  );
+  useEffect(() => {
+    if (!synchronized) return;
+    const finished = previous.current.filter(
+      (old) => !requests.some((next) => next.interactionId === old.interactionId),
+    );
+    previous.current = requests;
+    if (finished.length)
+      setClosed((history) =>
+        [
+          ...history,
+          ...finished.map(({ interactionId, kind, turnId }) => ({ interactionId, kind, turnId })),
+        ].slice(-128),
+      );
+  }, [requests, synchronized]);
+  const visibleItems = useMemo(
+    () => (activePlanId ? items.filter((item) => item.itemId !== activePlanId) : items),
+    [activePlanId, items],
+  );
+  const scrollFrame = useRef<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const restoredScrollTop = useRef<number | undefined>(undefined);
@@ -425,6 +535,10 @@ export function Conversation({
     document.addEventListener('visibilitychange', restore);
     window.addEventListener('focus', restore);
     return () => {
+      if (scrollFrame.current !== null) {
+        cancelAnimationFrame(scrollFrame.current);
+        scrollFrame.current = null;
+      }
       resize.disconnect();
       document.removeEventListener('visibilitychange', restore);
       window.removeEventListener('focus', restore);
@@ -445,7 +559,7 @@ export function Conversation({
 
   return (
     <div className="conversation-shell">
-      <ConversationFind items={items} resultId={resultId} onSelect={locate} />
+      <ConversationFind items={visibleItems} resultId={resultId} onSelect={locate} />
       <div
         ref={viewport}
         className="conversation"
@@ -455,9 +569,14 @@ export function Conversation({
           const restored = restoredScrollTop.current === node.scrollTop;
           restoredScrollTop.current = undefined;
           if (restored) return;
-          const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
-          remember(node, follow);
-          if (follow) onReadLatest();
+          if (scrollFrame.current !== null) return;
+          scrollFrame.current = requestAnimationFrame(() => {
+            scrollFrame.current = null;
+            if (!whenVisible(node)) return;
+            const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+            remember(node, follow);
+            if (follow) onReadLatest();
+          });
         }}
       >
         <div ref={timeline} className="timeline">
@@ -484,7 +603,7 @@ export function Conversation({
               </p>
             </div>
           )}
-          {items.map((item) => (
+          {visibleItems.map((item, index) => (
             <div
               key={item.itemId}
               data-timeline-item={item.itemId}
@@ -498,16 +617,25 @@ export function Conversation({
                 onEdit={onEdit}
                 located={item.itemId === resultId}
               />
+              {visibleItems[index + 1]?.turnId !== item.turnId &&
+                closed
+                  .filter((record) => record.turnId === item.turnId)
+                  .map((record) => (
+                    <small className="interaction-record" key={record.interactionId}>
+                      {record.kind === 'approval' ? labels.approvalClosed : labels.questionClosed}
+                    </small>
+                  ))}
             </div>
           ))}
           {children}
           {running && (
             <div className="thinking" role="status">
-              <span /> {agentName} 正在处理
+              <span /> {labels.agentThinking(agentName)}
             </div>
           )}
         </div>
       </div>
+      <TurnAnchorRail items={visibleItems} onSelect={restoreLocatedItem} />
       {newOutput && (
         <button
           className="workbench-button jump-to-latest"

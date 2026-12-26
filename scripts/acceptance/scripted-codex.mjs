@@ -43,6 +43,7 @@ const threads = [
 let turnCount = 0;
 let active;
 let pendingApproval;
+let pendingQuestion;
 let rejectedFirstMemoryTurn = false;
 let deferredStop;
 
@@ -106,6 +107,18 @@ async function continueEarlierItem(threadId, turn, itemId) {
 input.on('line', (line) => {
   const request = JSON.parse(line);
   if (request.method) record(request.method);
+  if (request.result && pendingQuestion && request.id === pendingQuestion.id) {
+    const { scope, note } = request.result.answers;
+    if (scope.answers[0] !== 'Local' || note.answers[0] !== 'Check the fixture')
+      throw new Error('Unexpected fixture answer');
+    record('native/answered');
+    notify('serverRequest/resolved', {
+      threadId: pendingQuestion.threadId,
+      requestId: pendingQuestion.id,
+    });
+    pendingQuestion = undefined;
+    return;
+  }
   if (request.result) {
     record('native/approval');
     record(`native/approval:${request.result.decision}`);
@@ -213,6 +226,24 @@ input.on('line', (line) => {
           },
         });
       }
+      if (composer && text === 'Dock review') {
+        notify('item/completed', {
+          threadId,
+          turnId: turn.id,
+          item: { id: 'fixture-plan', type: 'plan', text: 'Review the fixture before continuing' },
+        });
+        notify('item/completed', {
+          threadId,
+          turnId: turn.id,
+          item: {
+            id: 'fixture-tool',
+            type: 'commandExecution',
+            command: 'Fixture tool',
+            aggregatedOutput: 'Local tool output',
+            exitCode: 0,
+          },
+        });
+      }
       if (deferredStop) {
         const previous = deferredStop;
         deferredStop = undefined;
@@ -262,6 +293,27 @@ input.on('line', (line) => {
         }
       }
       reply({ turn });
+      if (composer && text === 'Dock review') void requestApproval(threadId, turn, false);
+      if (composer && text === 'Dock question') {
+        pendingQuestion = { id: 10000 + turnCount, threadId };
+        emit({
+          id: pendingQuestion.id,
+          method: 'item/tool/requestUserInput',
+          params: {
+            threadId,
+            turnId: turn.id,
+            itemId: 'fixture-question',
+            questions: [
+              {
+                id: 'scope',
+                question: 'Which scope?',
+                options: [{ label: 'Local' }, { label: 'Other' }],
+              },
+              { id: 'note', question: 'What should we check?' },
+            ],
+          },
+        });
+      }
       if (text === 'Reading position with approval') {
         void continueEarlierItem(threadId, turn, itemId);
       }

@@ -46,7 +46,7 @@ test('remote fonts are rejected even in the token entry and legacy CSS', () => {
 });
 
 test('legacy aliases cannot spread to other files or grow in place', () => {
-  const file = 'apps/web/src/dialogs.css';
+  const file = 'apps/web/src/sidebar.css';
   const original = readFileSync(file, 'utf8');
   assert.deepEqual(checkSource(file, original), []);
   assert.match(checkSource(file, original + 'var(--accent)').join(), /new legacy/);
@@ -55,17 +55,18 @@ test('legacy aliases cannot spread to other files or grow in place', () => {
   assert.match(checkSource(file, original + '@import "//fonts.example.org";').join(), /remote/);
 });
 
-test('native select exceptions are tied to the exact control, file and multiplicity', () => {
-  const file = 'apps/web/src/Composer.tsx';
-  const original = readFileSync(file, 'utf8');
-  assert.deepEqual(checkSource(file, original), []);
-  assert.match(checkSource(file, original + original).join(), /new native/);
-  assert.match(
-    checkSource(file, original.replace('className="agent-select"', 'id="new"')).join(),
-    /new native/,
-  );
-  assert.match(checkSource('other.tsx', original).join(), /new native/);
-  assert.match(checkSource(file, '').join(), /reduce/);
+test('native selects have no exceptions, including previously allowed files', () => {
+  for (const name of ['Composer', 'ChangesPanel', 'OrganizationDialog', 'AgentControls']) {
+    const file = 'apps/web/src/' + name + '.tsx';
+    const original = readFileSync(file, 'utf8');
+    assert.deepEqual(checkSource(file, original), []);
+    const control = '<select className="agent-select"></select>';
+    assert.match(checkSource(file, original + control).join(), /new native/);
+    assert.equal(checkSource(file, control + control).length, 2);
+    assert.match(checkSource(file, control.replace('className', 'id')).join(), /new native/);
+    assert.match(checkSource('other.tsx', control).join(), /new native/);
+    assert.deepEqual(checkSource(file, ''), []);
+  }
   assert.match(checkSource('a.tsx', '<select\n/>').join(), /new native/);
   assert.match(checkSource('a.html', '<SELECT></SELECT>').join(), /new native/);
   assert.match(checkSource('a.tsx', "React.createElement('select')").join(), /new native/);

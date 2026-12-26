@@ -222,8 +222,7 @@
 }
 
 .organization-dialog input,
-.organization-dialog textarea,
-.organization-dialog select {
+.organization-dialog textarea {
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 8px;
@@ -234,6 +233,23 @@
 
 .organization-dialog textarea {
   resize: vertical;
+}
+
+.organization-choices {
+  min-width: 0;
+  max-height: 30vh;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+}
+.organization-choices label {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+}
+.organization-choices input {
+  accent-color: var(--text-primary);
 }
 
 .organization-dialog footer {

@@ -8,7 +8,9 @@
 
 布局设置中的外观可选深色、浅色或跟随系统，首次默认深色。浏览器按来源保存偏好，存储受限时仅在当前页面生效。主题独立于运行层工作台接续，加载 React 前由同源脚本将解析后的主题写入 `html[data-theme]`。
 
-先读 [DESIGN.md](../../DESIGN.md)。Tailwind v4 通过 Vite 接入；`@omuvo/ui/tokens.css` 提供双主题与离线字体，令牌入口的 `@theme inline` 映射语义类（如 `bg-canvas`、`text-primary`）。`pnpm ui:check` 随 `pnpm check` 校验主题键对称、裸色、调色板类、远程字体和原生选择框。迁移控件时同步缩减四份旧样式的别名及存量选择框基线。
+先读 [DESIGN.md](../../DESIGN.md)。Tailwind v4 通过 Vite 接入；`@omuvo/ui/tokens.css` 提供双主题与离线字体，令牌入口的 `@theme inline` 映射语义类（如 `bg-canvas`、`text-primary`）。`pnpm ui:check` 随 `pnpm check` 校验主题键对称、裸色、调色板类、远程字体和原生选择框。原生选择框不再有例外；仅侧栏仍保留旧样式别名基线。
+
+右缘圆点可用键盘定位已加载的轮次。时间线保留分页与阅读锚点，不采用虚拟化。当前计划、待审批或提问、结果未确认的写入提示依次停靠在输入框上方；窄屏可单独滚动。没有结构化步骤时只显示计划原文。当前视图只记录实际观察到的交互结束，不推断决定，也不持久化。输入框下方列出本机、Agent、模型和推理强度，虚线环表示 v1 未提供上下文用量。选择建议只填入草稿。
 
 桌面窗口和浏览器使用同一份 React 与 TypeScript 界面。Vite 将交互层构建到 `apps/web/dist`。构建和类型检查命令见[开发指南](../../docs/development.md)。
 

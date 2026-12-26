@@ -24,11 +24,11 @@ import {
 } from './composerDraft';
 import { normalizeImage } from './composerImage';
 import { CodeActionProvider } from './CodeBlockActions';
-import { Conversation } from './Conversation';
+import { Conversation, PlanStepsTray } from './Conversation';
 import { finishedWithoutReply, quoteMessage } from './conversationReading';
 import { ChangesPanel } from './ChangesPanel';
 import { MemoryDialog } from './MemoryDialog';
-import { RequestCard } from './RequestCard';
+import { RequestCard, UnknownWriteCard } from './RequestCard';
 import { Sidebar } from './Sidebar';
 import { Welcome } from './Welcome';
 import { Workbench, useNarrowWorkbench } from './Workbench';
@@ -275,6 +275,15 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
     isCurrentConnection,
   });
 
+  const activePlan = running
+    ? items.findLast(
+        (item): item is Extract<TimelineItem, { kind: 'plan' }> =>
+          item.kind === 'plan' &&
+          item.turnId === turn?.turnId &&
+          item.status !== 'cancelled' &&
+          item.status !== 'failed',
+      )
+    : undefined;
   const empty = !currentId || (snapshot && items.length === 0 && !running && requests.length === 0);
   const agentName = currentId
     ? describeAgent(currentSession, localModelFixture)
@@ -634,6 +643,11 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
       }
     >
       <main className="main-panel">
+        {retryable && (
+          <div role="status" className="reconnect-banner">
+            {label}
+          </div>
+        )}
         <div className="conversation-region">
           <div className={empty ? 'body-panel empty-body' : 'body-panel'}>
             {empty ? (
@@ -665,30 +679,13 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 liveItems={items}
                 history={historyView.status}
                 running={running && requests.length === 0}
-                requestCount={requests.length}
+                requests={requests}
+                synchronized={view?.status === 'ready'}
+                activePlanId={activePlan?.itemId}
                 onChangeSelect={showChange}
                 onQuote={quoteIntoDraft}
                 onEdit={maySend && !running && !pending.has(key) ? editMessage : undefined}
               >
-                {requests.map((prompt) => (
-                  <RequestCard
-                    key={prompt.interactionId}
-                    request={prompt}
-                    busy={pending.has(key) || !mayRespond}
-                    onRespond={(response: InteractionResponse) => {
-                      if (mayRespond && currentId) {
-                        relay(() =>
-                          client.respond({
-                            sessionId: currentId,
-                            turnId: prompt.turnId,
-                            interactionId: prompt.interactionId,
-                            response,
-                          }),
-                        );
-                      }
-                    }}
-                  />
-                ))}
                 {finishedWithoutReply(turn, historyView.items, requests.length) && (
                   <p className="timeline-note" role="status">
                     {labels.noPublicReply}
@@ -696,58 +693,89 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 )}
               </Conversation>
             )}
-            <div className="compose-area">
-              {(failure || turn?.status === 'unknown') && (
-                <div className="message-error" role="alert">
-                  <AlertCircle size={16} />
-                  <div>
-                    {failure && <div>{failure}</div>}
-                    {turn?.status === 'unknown' && <div>{labels.unknownTurn}</div>}
-                    {recovery && (
-                      <>
-                        <small>操作 ID {recovery.operationId}</small>
-                        <div className="message-error-actions">
-                          <button
-                            type="button"
-                            disabled={!mayQueryReceipt || pending.has(key)}
-                            onClick={recover}
-                          >
-                            查询操作
-                          </button>
-                          {mayRelease && (
+            <div className="compose-area" role="region" aria-label={labels.dockName}>
+              {activePlan && (
+                <PlanStepsTray
+                  key={JSON.stringify([currentId, activePlan.itemId])}
+                  plan={activePlan}
+                />
+              )}
+              <div className="active-interactions">
+                {snapshot &&
+                  currentId &&
+                  requests.map((prompt) => (
+                    <RequestCard
+                      key={JSON.stringify([currentId, prompt.turnId, prompt.interactionId])}
+                      request={prompt}
+                      busy={pending.has(key) || !mayRespond}
+                      onRespond={(response: InteractionResponse) => {
+                        if (mayRespond && currentId) {
+                          relay(() =>
+                            client.respond({
+                              sessionId: currentId,
+                              turnId: prompt.turnId,
+                              interactionId: prompt.interactionId,
+                              response,
+                            }),
+                          );
+                        }
+                      }}
+                    />
+                  ))}
+                {(failure || turn?.status === 'unknown') && (
+                  <UnknownWriteCard uncertain={Boolean(recovery || turn?.status === 'unknown')}>
+                    <AlertCircle size={16} />
+                    <div>
+                      {failure && <div>{failure}</div>}
+                      {turn?.status === 'unknown' && <div>{labels.unknownTurn}</div>}
+                      {recovery && (
+                        <>
+                          <small>
+                            {labels.operationId} {recovery.operationId}
+                          </small>
+                          <div className="message-error-actions">
                             <button
                               type="button"
-                              disabled={pending.has(key)}
-                              onClick={() =>
-                                setNotice(key, {
-                                  text: '原操作结果仍未确认。草稿已保留，继续操作需要重新提交。',
-                                  recovery: { ...recovery, released: true },
-                                })
-                              }
+                              disabled={!mayQueryReceipt || pending.has(key)}
+                              onClick={recover}
                             >
-                              已核对，解除界面限制
+                              {labels.queryOperation}
                             </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                    {mayContinueAfterUnknown && (
-                      <>
-                        <small>{labels.continueUnknownRequirements}</small>
-                        <div className="message-error-actions">
-                          <button
-                            type="button"
-                            disabled={!canConfirmContinuation}
-                            onClick={proposeContinuation}
-                          >
-                            {labels.continueUnknown}
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
+                            {mayRelease && (
+                              <button
+                                type="button"
+                                disabled={pending.has(key)}
+                                onClick={() =>
+                                  setNotice(key, {
+                                    text: labels.releaseNotice,
+                                    recovery: { ...recovery, released: true },
+                                  })
+                                }
+                              >
+                                {labels.releaseOperation}
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                      {mayContinueAfterUnknown && (
+                        <>
+                          <small>{labels.continueUnknownRequirements}</small>
+                          <div className="message-error-actions">
+                            <button
+                              type="button"
+                              disabled={!canConfirmContinuation}
+                              onClick={proposeContinuation}
+                            >
+                              {labels.continueUnknown}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </UnknownWriteCard>
+                )}
+              </div>
               <dialog
                 ref={continueDialog}
                 className="workbench-dialog"
@@ -843,7 +871,8 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
                 onDiscard={clearQueued}
                 editing={Boolean(draft.editing)}
                 onEndEdit={() => updateDraft(key, (previous) => ({ ...previous, editing: false }))}
-                modelLabel={selection?.model}
+                modelLabel={selection ? labels.selectedModel + ': ' + selection.model : modelStatus}
+                effort={selection?.effort}
                 nativeCommands={catalog?.commands}
                 onAgentControls={() => {
                   setAgentControlsKey(key);

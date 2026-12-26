@@ -17,11 +17,11 @@ async function send(page: Page, text: string, expectedTurns: number) {
   const answer = answers.nth(expectedTurns - 1).locator('.markdown');
   await answer.locator(':scope > *').first().waitFor({ timeout: 60_000 });
   await submit.waitFor({ timeout: 60_000 });
-  await page.locator('.composer textarea:placeholder-shown').waitFor();
+  await page.locator('form[aria-label="消息输入"] textarea:placeholder-shown').waitFor();
   assert.ok((await answer.innerText()).trim().length);
   assert.equal(await answers.count(), expectedTurns);
   assert.equal(await page.locator('.message-error').count(), 0);
-  assert.equal(await page.locator('.agent-select').count(), 0);
+  assert.equal(await page.getByRole('combobox', { name: '新会话 Agent' }).count(), 0);
   assert.equal(await input.inputValue(), '');
 }
 
@@ -47,8 +47,14 @@ test(
     const thirdPrompt = '分析意图：我想整理旅行计划。';
     const picker = desktopPage.getByRole('combobox', { name: '新会话 Agent' });
     await picker.waitFor();
-    assert.equal(await picker.inputValue(), 'codex');
-    await picker.selectOption({ label: 'Claude Code' });
+    assert.equal(
+      await desktopPage
+        .locator('[data-session-agent-name]')
+        .getAttribute('data-session-agent-name'),
+      'codex',
+    );
+    await picker.click();
+    await desktopPage.getByRole('option', { name: 'Claude Code', exact: true }).click();
     await send(desktopPage, firstPrompt, 1);
     await desktopPage
       .locator('[data-model-status]')
@@ -63,14 +69,17 @@ test(
     await desktopPage.reload();
     await ready(desktopPage);
     await desktopPage.getByRole('article', { name: 'Claude Code' }).waitFor();
-    await desktopPage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
+    await desktopPage
+      .locator('[data-session-agent-name]')
+      .filter({ hasText: 'Claude Code' })
+      .waitFor();
     assert.equal(new URL(desktopPage.url()).searchParams.get('session'), publicId);
     await send(desktopPage, secondPrompt, 2);
     assert.deepEqual(await readPids(claudePids), [firstPid]);
     assert.equal(alive(firstPid), true);
     assert.equal(await transcript(claudeHome), original);
     await desktopPage.getByRole('button', { name: 'Existing history', exact: true }).click();
-    await desktopPage.locator('.composer .provider').filter({ hasText: 'Codex' }).waitFor();
+    await desktopPage.locator('[data-session-agent-name]').filter({ hasText: 'Codex' }).waitFor();
 
     const next = await restart();
     await waitForExit(firstPid);
@@ -83,7 +92,10 @@ test(
     await open(chromePage, next.ready.controlUrls[0]);
     const row = chromePage.locator('[data-session-row]').filter({ hasText: firstPrompt });
     await row.getByRole('button').first().click();
-    await chromePage.locator('.composer .provider').filter({ hasText: 'Claude Code' }).waitFor();
+    await chromePage
+      .locator('[data-session-agent-name]')
+      .filter({ hasText: 'Claude Code' })
+      .waitFor();
     await chromePage
       .locator('[data-model-status]')
       .filter({ hasText: '上轮模型: claude-sonnet-4-5' })
@@ -128,9 +140,8 @@ test(
     const { desktopPage, claudeHome, claudePids } = await bootstrap(context, 'claude');
     const firstPrompt = '分析意图：请帮我总结文档。';
     const nextPrompt = '分析意图：我想知道时间。';
-    await desktopPage
-      .getByRole('combobox', { name: '新会话 Agent' })
-      .selectOption({ label: 'Claude Code' });
+    await desktopPage.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await desktopPage.getByRole('option', { name: 'Claude Code', exact: true }).click();
     await send(desktopPage, firstPrompt, 1);
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
     assert.ok(publicId);
@@ -192,9 +203,8 @@ test(
         .getByRole('button')
         .first()
         .click();
-    await desktopPage
-      .getByRole('combobox', { name: '新会话 Agent' })
-      .selectOption({ label: 'Claude Code' });
+    await desktopPage.getByRole('combobox', { name: '新会话 Agent' }).click();
+    await desktopPage.getByRole('option', { name: 'Claude Code', exact: true }).click();
     await send(desktopPage, firstPrompt, 1);
     const publicId = new URL(desktopPage.url()).searchParams.get('session');
     assert.ok(publicId);
@@ -268,7 +278,7 @@ test(
     await continuation.click();
     await confirmation.getByRole('button', { name: '确认并发送新消息' }).click();
     await assistant(recovered).nth(1).getByText(fixtureAnswer, { exact: true }).waitFor();
-    await recovered.locator('.composer textarea:placeholder-shown').waitFor();
+    await recovered.locator('form[aria-label="消息输入"] textarea:placeholder-shown').waitFor();
     await observerPage.locator('.message-error').waitFor({ state: 'hidden' });
     await otherConfirmation.getByRole('button', { name: '确认并发送新消息' }).click();
     await observerPage.getByText('会话或草稿已变化。请核对后重新确认，草稿已保留。').waitFor();
