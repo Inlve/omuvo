@@ -891,12 +891,20 @@ function App({ localModelFixture }: { localModelFixture: boolean }) {
 
 const legacyProfiles = [{ agentKind: 'codex', profileId: 'codex', label: 'Codex' }] as const;
 const localModelFixture = import.meta.env.VITE_OMUVO_DEV_AGENT === 'ollama';
-const platformActions = createPlatformActions();
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing workbench mount element');
-document.documentElement.lang = locale;
-createRoot(root).render(
-  <CodeActionProvider actions={platformActions}>
-    <App localModelFixture={localModelFixture} />
-  </CodeActionProvider>,
-);
+const mount = createRoot(root);
+if (
+  import.meta.env.DEV &&
+  new URLSearchParams(location.search).get('preview') === 'design-system'
+) {
+  const { DesignSystem } = await import('../preview/DesignSystem');
+  mount.render(<DesignSystem />);
+} else {
+  document.documentElement.lang = locale;
+  mount.render(
+    <CodeActionProvider actions={createPlatformActions()}>
+      <App localModelFixture={localModelFixture} />
+    </CodeActionProvider>,
+  );
+}

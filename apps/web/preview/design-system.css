@@ -1,0 +1,116 @@
+.ds-preview {
+  min-height: 100dvh;
+  display: grid;
+  grid-template: 36px 1fr 24px / 252px minmax(0, 1fr);
+  background: var(--bg-canvas);
+  font: 13px/1.5 var(--font-sans);
+  color: var(--text-primary);
+}
+
+.ds-preview > header,
+.ds-preview > footer {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  background: var(--bg-chrome);
+}
+
+.ds-preview h1,
+.ds-preview h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ds-preview h1 {
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ds-preview > aside {
+  padding: 24px 16px;
+  background: var(--bg-sidebar);
+}
+
+.ds-sessions {
+  margin-top: 16px;
+  height: 224px;
+}
+
+.ds-preview > main {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  padding: 24px 32px;
+  align-content: start;
+}
+
+.ds-preview section:last-child {
+  grid-column: 1 / -1;
+}
+
+.ds-preview section h2 {
+  margin-bottom: 12px;
+}
+
+.ds-sample {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  min-height: 48px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.ds-sample > div,
+.ds-meter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ds-preview code,
+.ds-meter,
+.ds-preview > footer {
+  font: 12px/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.ds-preview > footer {
+  justify-content: space-between;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ds-preview > footer span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (width < 1120px) {
+  .ds-preview > main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (width < 720px) {
+  .ds-preview {
+    grid-template: 36px auto 1fr 24px / minmax(0, 1fr);
+  }
+  .ds-preview > main {
+    padding: 20px 16px;
+  }
+  .ds-sessions {
+    height: 112px;
+  }
+  .ds-sample {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px 0;
+  }
+}
