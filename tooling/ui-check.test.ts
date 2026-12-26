@@ -29,8 +29,19 @@ test('blocks literal colors and Tailwind palettes, including variants and arbitr
   ])
     assert.ok(checkSource('a.tsx', value).length, value);
   assert.deepEqual(checkSource('a.tsx', 'bg-canvas text-primary border-focus text-error'), []);
-  assert.deepEqual(checkSource('apps/desktop/main.ts', "backgroundColor: '#09090b',"), []);
+  assert.ok(checkSource('apps/desktop/main.ts', "backgroundColor: '#09090b',").length);
   assert.ok(checkSource('a.tsx', "backgroundColor: '#09090b',").length);
+});
+
+test('Desktop uses the dark startup token without a source color exemption', () => {
+  const css = readFileSync('packages/ui/src/tokens.css', 'utf8');
+  const theme = JSON.parse(readFileSync('apps/desktop/startup-theme.json', 'utf8'));
+  assert.deepEqual(theme, { backgroundColor: '#09090b' });
+  assert.deepEqual(checkTokens(css, theme), []);
+  assert.match(checkTokens(css, { backgroundColor: '#fff' }).join(), /startup/);
+  assert.match(checkTokens(css, { ...theme, extra: '#fff' }).join(), /startup/);
+  const file = 'apps/desktop/main.ts';
+  assert.deepEqual(checkSource(file, readFileSync(file, 'utf8')), []);
 });
 
 test('remote fonts are rejected even in the token entry and legacy CSS', () => {
@@ -45,14 +56,16 @@ test('remote fonts are rejected even in the token entry and legacy CSS', () => {
   assert.deepEqual(checkSource('a.css', 'src: url(./font.woff2)'), []);
 });
 
-test('legacy aliases cannot spread to other files or grow in place', () => {
-  const file = 'apps/web/src/sidebar.css';
-  const original = readFileSync(file, 'utf8');
-  assert.deepEqual(checkSource(file, original), []);
-  assert.match(checkSource(file, original + 'var(--accent)').join(), /new legacy/);
-  assert.match(checkSource('new.css', original).join(), /new legacy/);
-  assert.match(checkSource(file, original + 'color:#ccc').join(), /literal/);
-  assert.match(checkSource(file, original + '@import "//fonts.example.org";').join(), /remote/);
+test('legacy aliases have no exceptions, even in previously allowed sources', () => {
+  for (const file of ['apps/web/src/sidebar.css', 'new.css']) {
+    assert.deepEqual(checkSource(file, 'color: var(--accent-running)'), []);
+    for (const alias of ['accent', 'accent-soft', 'accent-dark', 'line', 'surface', 'sidebar']) {
+      assert.match(checkSource(file, 'var(--' + alias + ')').join(), /legacy/);
+      assert.match(checkSource(file, '--' + alias + ': var(--bg-canvas)').join(), /legacy/);
+    }
+    assert.match(checkSource(file, 'color:#ccc').join(), /literal/);
+    assert.match(checkSource(file, '@import "//fonts.example.org";').join(), /remote/);
+  }
 });
 
 test('native selects have no exceptions, including previously allowed files', () => {

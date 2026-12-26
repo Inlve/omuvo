@@ -1,14 +1,220 @@
 @layer theme, base, components, utilities;
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
-@import './tokens.css';
+@import './tokens.css' layer(base);
 @import '@omuvo/ui/tokens.css';
-@import '@omuvo/ui/primitives.css';
-@import './workbench.css';
-@import './conversation.css';
-@import './dialogs.css';
+@import '@omuvo/ui/primitives.css' layer(components);
 
 @source './';
 @source '../../../packages/ui/src';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@layer base {
+  dialog::backdrop {
+    @apply bg-chrome/65;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .note-details {
+    @apply rounded-md bg-input p-2;
+    > summary {
+      @apply cursor-pointer font-medium;
+    }
+    > * + * {
+      @apply mt-2;
+    }
+    > p {
+      @apply whitespace-pre-wrap;
+    }
+  }
+
+  .destination-options {
+    @apply grid min-w-0 gap-2 rounded-md border border-solid border-default p-3;
+    label {
+      @apply flex items-center gap-2;
+    }
+    input {
+      @apply accent-primary;
+    }
+  }
+
+  .primary-action {
+    @apply bg-btn-contrast-bg text-btn-contrast-fg;
+    &:not(:disabled):hover {
+      @apply bg-secondary;
+    }
+  }
+
+  .omu-select {
+    @apply min-w-0 max-w-full;
+    > span:first-child {
+      @apply truncate;
+    }
+  }
+  .omu-item {
+    @apply wrap-anywhere;
+  }
+
+  .workspace {
+    > header .omu-icon,
+    > nav .omu-icon,
+    [data-session-sidebar] .omu-icon {
+      @apply flex-none bg-transparent text-secondary;
+    }
+    > nav .omu-icon {
+      @apply size-8;
+      &[aria-current='page'] {
+        @apply bg-selected text-primary;
+      }
+    }
+    > footer :is(.omu-status, .omu-button) {
+      @apply h-5 min-h-5 bg-transparent px-1 py-0;
+      font: inherit;
+    }
+    @media (max-width: 680px) {
+      &[data-activity='reviews'] [data-panels] {
+        margin-inline-start: var(--rail-width);
+      }
+      [data-sidebar-slot] {
+        @apply fixed top-(--topbar-height) left-(--rail-width) z-30 h-auto;
+        bottom: calc(var(--statusbar-height) + env(safe-area-inset-bottom));
+        width: min(var(--sidebar-width), 100% - var(--rail-width) - 16px);
+      }
+      &[data-sidebar-position='right'] [data-sidebar-slot] {
+        @apply right-0 left-auto;
+      }
+    }
+  }
+
+  [data-session-sidebar] {
+    .omu-tree {
+      @apply min-w-0 flex-1 pr-1 text-xs;
+    }
+    .omu-title {
+      @apply flex min-w-0 flex-1 items-center gap-1;
+    }
+    [data-group-kind] .omu-tree {
+      @apply pl-1 font-medium text-primary;
+      &::before,
+      .omu-dot {
+        @apply hidden;
+      }
+    }
+    [data-session-row] .omu-dot {
+      @apply bg-muted;
+    }
+    [data-activity='running'] .omu-dot {
+      @apply bg-accent-running;
+    }
+    :is([data-activity='input'], [data-activity='approval']) .omu-dot {
+      @apply bg-accent-pending;
+    }
+    [data-session-row]:has([data-session-unread]) .omu-dot {
+      @apply bg-primary;
+    }
+  }
+
+  [cmdk-empty],
+  [cmdk-group-heading] {
+    @apply p-2 text-xs text-secondary;
+  }
+  [cmdk-item] {
+    @apply cursor-pointer truncate rounded-md px-2 py-1.5 aria-selected:bg-selected;
+  }
+
+  .session-options button {
+    @apply min-h-5 gap-1 rounded-sm bg-transparent px-0.5 py-0 text-inherit focus-visible:-outline-offset-2;
+    font: inherit;
+    span {
+      @apply max-w-[min(28vw,320px)] truncate max-[481px]:max-w-[22vw];
+    }
+  }
+
+  .message-actions button,
+  [data-code-actions] button {
+    @apply min-h-0 gap-1 bg-transparent px-1 py-0.5 text-xs text-secondary hover:text-primary;
+  }
+  .timeline-activity {
+    @apply min-w-0 rounded-md bg-sidebar px-2 text-[13px];
+    summary {
+      @apply flex h-(--row-height-compact) cursor-pointer list-none items-center gap-1.5 text-secondary;
+      span {
+        @apply truncate;
+      }
+      small {
+        @apply flex-none;
+      }
+      &::-webkit-details-marker {
+        @apply hidden;
+      }
+    }
+    &[open] summary > svg:first-child {
+      @apply rotate-90;
+    }
+    > .markdown {
+      @apply pb-2;
+    }
+  }
+
+  .markdown {
+    > :first-child {
+      @apply mt-0;
+    }
+    > :last-child {
+      @apply mb-0;
+    }
+    :is(h1, h2, h3) {
+      @apply leading-snug;
+    }
+    .katex-display {
+      @apply overflow-x-auto overflow-y-hidden;
+    }
+    pre {
+      @apply m-0 overflow-auto;
+    }
+    :not(pre) > code {
+      @apply rounded-sm bg-terminal px-1 py-0.5;
+    }
+    blockquote {
+      @apply mx-0 border-l-2 border-solid border-focus pl-3 text-secondary;
+    }
+    table {
+      @apply border-collapse;
+    }
+    :is(th, td) {
+      @apply border border-solid border-default px-2 py-1.5;
+    }
+    th {
+      @apply bg-sidebar;
+    }
+  }
+  .hljs {
+    @apply block text-primary;
+    :is(.hljs-comment, .hljs-quote, .hljs-meta) {
+      @apply text-secondary;
+    }
+    :is(.hljs-keyword, .hljs-tag, .hljs-type, .hljs-title, .hljs-selector-class) {
+      @apply text-accent-memory;
+    }
+    :is(.hljs-attr, .hljs-number, .hljs-literal, .hljs-built_in) {
+      @apply text-accent-pending;
+    }
+    :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+      @apply text-accent-running;
+    }
+    .hljs-deletion {
+      @apply text-accent-error;
+    }
+  }
+}

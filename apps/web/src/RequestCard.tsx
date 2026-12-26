@@ -30,11 +30,14 @@ function PromptQuestion({
   const multiple = question.mode === 'multiple_choice';
 
   return (
-    <fieldset disabled={disabled}>
-      <legend>{question.prompt}</legend>
+    <fieldset
+      className="mx-0 my-3 min-w-0 rounded-md border border-solid border-default px-2 py-1.5"
+      disabled={disabled}
+    >
+      <legend className="px-1 font-semibold">{question.prompt}</legend>
       {question.mode === 'free_text' ? (
         <Input
-          className="request-text"
+          className="block w-full"
           aria-label={question.prompt}
           value={values[0] ?? ''}
           onChange={(event) => onChange([event.target.value])}
@@ -42,8 +45,9 @@ function PromptQuestion({
         />
       ) : (
         question.options.map((option) => (
-          <label key={option.value} className="request-option">
+          <label key={option.value} className="flex cursor-pointer items-start gap-2 py-1">
             <input
+              className="accent-primary"
               type={multiple ? 'checkbox' : 'radio'}
               name={group}
               checked={values.includes(option.value)}
@@ -55,7 +59,9 @@ function PromptQuestion({
             />
             <span>
               {option.label}
-              {option.description && <small>{option.description}</small>}
+              {option.description && (
+                <small className="mt-1 block text-secondary">{option.description}</small>
+              )}
             </span>
           </label>
         ))
@@ -72,7 +78,11 @@ export function UnknownWriteCard({
   children: ReactNode;
 }) {
   return (
-    <div className="message-error" data-uncertain={uncertain || undefined} role="alert">
+    <div
+      className="message-error flex items-start gap-2 rounded-lg border border-solid border-accent-error bg-accent-diff-del-bg p-2 text-[13px] wrap-anywhere text-accent-error data-uncertain:border-accent-pending/30 data-uncertain:bg-accent-pending/10 data-uncertain:text-primary"
+      data-uncertain={uncertain || undefined}
+      role="alert"
+    >
       {children}
     </div>
   );
@@ -109,13 +119,17 @@ export function RequestCard({
   }
 
   return (
-    <section className="request-card" data-request-kind={request.kind} aria-label={title}>
-      <h2>
+    <section
+      className="rounded-md border border-l-2 border-solid border-default border-l-focus bg-input p-3 text-[13px] wrap-anywhere data-[request-kind=approval]:border-l-accent-pending"
+      data-request-kind={request.kind}
+      aria-label={title}
+    >
+      <h2 className="m-0 flex items-center gap-2 text-sm">
         <Icon size={17} /> {request.title || title}
       </h2>
-      {request.reason && <p>{request.reason}</p>}
+      {request.reason && <p className="mt-2 mb-0 whitespace-pre-wrap">{request.reason}</p>}
       {request.kind === 'approval' ? (
-        <div className="request-actions">
+        <div className="mt-2.5 flex flex-wrap justify-end gap-2">
           {approvalActions
             .filter(({ decision }) => request.allowedDecisions.includes(decision))
             .map(({ decision, label }) => (
@@ -143,7 +157,7 @@ export function RequestCard({
               }
             />
           ))}
-          <div className="request-actions">
+          <div className="mt-2.5 flex flex-wrap justify-end gap-2">
             <Button type="submit" className="primary-action" disabled={!canSubmit}>
               {labels.submitAnswers}
             </Button>

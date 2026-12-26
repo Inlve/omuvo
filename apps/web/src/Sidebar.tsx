@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Folder,
@@ -20,7 +20,6 @@ import { organizationNameIssue } from './organizationName';
 import type { Destination, Organization } from './organization';
 import type { SidebarPreferences } from './workbenchPreferences';
 import { workbenchLabels as labels } from './workbenchLabels';
-import './sidebar.css';
 
 interface SidebarProps {
   localModelFixture: boolean;
@@ -75,6 +74,7 @@ export const Sidebar = memo(function Sidebar({
 }: SidebarProps) {
   const [query, setQuery] = useState('');
   const [action, setAction] = useState<OrganizationAction | null>(null);
+  const groupTrigger = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const search = query.trim().toLocaleLowerCase();
@@ -112,6 +112,7 @@ export const Sidebar = memo(function Sidebar({
   }
 
   function show(next: OrganizationAction) {
+    if (document.activeElement?.closest('[data-group-menu]')) groupTrigger.current?.focus();
     setMenu('');
     setAction(next);
   }
@@ -132,7 +133,7 @@ export const Sidebar = memo(function Sidebar({
     const status = badge?.kind && labels.sessionActivity[badge.kind];
     return (
       <div
-        className="tree-entry"
+        className="flex h-(--row-height-compact) min-w-0 items-center"
         data-session-row=""
         data-activity={badge?.kind}
         key={session.sessionId}
@@ -149,21 +150,40 @@ export const Sidebar = memo(function Sidebar({
             .filter(Boolean)
             .join(' · ')}
         >
-          <span className="tree-label" title={session.title}>
+          <span className="flex-1 truncate text-left" title={session.title}>
             {session.title}
           </span>
-          <Badge data-session-agent="" title={agent} aria-hidden="true">
+          <Badge
+            className="max-w-[45%] overflow-hidden px-1 text-[10px] leading-[17px]"
+            data-session-agent=""
+            title={agent}
+            aria-hidden="true"
+          >
             {agent}
           </Badge>
           {status && (
-            <small data-session-activity="" title={status} aria-hidden="true">
+            <small
+              className="flex-none text-[10px] text-secondary"
+              data-session-activity=""
+              title={status}
+              aria-hidden="true"
+            >
               {status}
             </small>
           )}
           {badge?.unread && (
-            <span data-session-unread="" title={labels.unreadResult} aria-hidden="true" />
+            <span
+              className="size-1.5 flex-none rounded-full bg-current"
+              data-session-unread=""
+              title={labels.unreadResult}
+              aria-hidden="true"
+            />
           )}
-          {date && <time dateTime={date}>{new Date(date).toLocaleDateString()}</time>}
+          {date && (
+            <time className="flex-none text-[10px] text-secondary" dateTime={date}>
+              {new Date(date).toLocaleDateString()}
+            </time>
+          )}
         </TreeRow>
         <IconButton
           title="移动会话"
@@ -185,27 +205,37 @@ export const Sidebar = memo(function Sidebar({
     const Icon = kind === 'workspace' ? Layers : Folder;
     return (
       <>
-        <div className="tree-entry" data-group-kind={kind}>
+        <div className="flex h-(--row-height-compact) min-w-0 items-center" data-group-kind={kind}>
           <TreeRow
             data-group-toggle=""
             aria-pressed={undefined}
             aria-expanded={Boolean(search) || !collapsed.has(id)}
             onClick={() => setExpanded(id)}
           >
-            <ChevronRight size={13} className="organization-chevron" />
+            <ChevronRight size={13} className="[[aria-expanded=true]_&]:rotate-90" />
             <Icon size={14} />
-            <span className="tree-label">{name}</span>
+            <span className="flex-1 truncate text-left">{name}</span>
           </TreeRow>
           <IconButton
             aria-label={`${name} 操作`}
             title={`${name} 操作`}
             aria-expanded={menu === id}
-            onClick={() => setMenu(menu === id ? '' : id)}
+            onClick={(event) => {
+              groupTrigger.current = event.currentTarget;
+              setMenu(menu === id ? '' : id);
+            }}
           >
             <MoreHorizontal size={15} />
           </IconButton>
         </div>
-        {menu === id && <div className="organization-menu">{actions}</div>}
+        {menu === id && (
+          <div
+            data-group-menu=""
+            className="mx-0.5 mt-0.5 mb-1.5 grid gap-0.5 rounded-md bg-elevated p-1 text-xs *:justify-start *:bg-transparent *:text-left"
+          >
+            {actions}
+          </div>
+        )}
       </>
     );
   }
@@ -226,8 +256,9 @@ export const Sidebar = memo(function Sidebar({
   return (
     <>
       <aside
-        className="sidebar"
-        aria-label="会话侧栏"
+        data-session-sidebar=""
+        className="flex h-full min-w-0 flex-col gap-2 bg-sidebar px-2 py-2.5 text-[13px]"
+        aria-label={labels.sidebar}
         inert={!open}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && menu) {
@@ -236,8 +267,8 @@ export const Sidebar = memo(function Sidebar({
           }
         }}
       >
-        <div className="sidebar-tools">
-          <Button className="new-session" onClick={() => start(null)}>
+        <div className="flex min-w-0 items-center gap-1">
+          <Button className="flex-1 justify-start font-medium" onClick={() => start(null)}>
             <Plus size={15} />
             {translate('session.new')}
           </Button>
@@ -247,25 +278,29 @@ export const Sidebar = memo(function Sidebar({
             </IconButton>
           )}
         </div>
-        <label className="search-box">
-          <Search size={16} aria-hidden="true" />
+        <label className="relative flex items-center">
+          <Search className="absolute left-2 text-muted" size={16} aria-hidden="true" />
           <Input
+            className="min-w-0 w-full pl-8"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索会话"
             aria-label="搜索会话"
           />
         </label>
-        <nav className="session-nav" aria-label="会话">
+        <nav
+          className="min-h-0 flex-1 overflow-auto p-0.5 [&_h2]:m-0 [&_h2]:flex-1 [&_h2]:p-1 [&_h2]:text-[11px] [&_h2]:font-medium [&_h2]:text-muted"
+          aria-label="会话"
+        >
           {waiting.length > 0 && (
-            <section className="organization-section" aria-label={labels.sessionAttention}>
+            <section className="not-first:mt-3.5" aria-label={labels.sessionAttention}>
               <h2>{labels.sessionAttention}</h2>
               {waiting.map(([id, badge]) => (
                 <TreeRow key={id} selected={currentId === id} onClick={() => onSelect(id)}>
-                  <span className="tree-label">
+                  <span className="flex-1 truncate text-left">
                     {sessionTitles.get(id) ?? labels.backgroundSession}
                   </span>
-                  <small data-session-activity="">
+                  <small className="flex-none text-[10px] text-secondary" data-session-activity="">
                     {labels.sessionActivity[badge.kind === 'approval' ? 'approval' : 'input']}
                   </small>
                 </TreeRow>
@@ -273,13 +308,13 @@ export const Sidebar = memo(function Sidebar({
             </section>
           )}
           {showUnassigned && unassigned.length > 0 && (
-            <section className="organization-section">
+            <section className="not-first:mt-3.5">
               <h2>未归类</h2>
               {unassigned.map(row)}
             </section>
           )}
-          <section className="organization-section">
-            <div className="organization-heading">
+          <section className="not-first:mt-3.5">
+            <div className="flex min-w-0 items-center">
               <h2>工作区</h2>
               {canList && (
                 <IconButton
@@ -292,8 +327,8 @@ export const Sidebar = memo(function Sidebar({
                 </IconButton>
               )}
               <IconButton
-                aria-label="新建工作区"
-                title="新建工作区"
+                aria-label={labels.newWorkspace}
+                title={labels.newWorkspace}
                 onClick={() => show({ kind: 'workspace' })}
               >
                 <Plus size={15} />
@@ -308,8 +343,8 @@ export const Sidebar = memo(function Sidebar({
               </IconButton>
             </div>
             {menu === 'settings' && (
-              <div className="organization-menu organization-settings">
-                <div className="layout-choice">
+              <div className="mx-0.5 mt-0.5 mb-1.5 grid gap-2 rounded-md bg-elevated p-2 text-xs *:flex *:items-center *:justify-between">
+                <div className="gap-2">
                   排序
                   <Select
                     aria-label="排序"
@@ -398,7 +433,7 @@ export const Sidebar = memo(function Sidebar({
                     </>,
                   )}
                   {(!collapsed.has(workspaceId) || search) && (
-                    <div className="organization-children">
+                    <div className="ml-2.5">
                       {workspace.projects.map((project) => {
                         const projectId = project.id;
                         const entries = matching.filter(
@@ -461,7 +496,7 @@ export const Sidebar = memo(function Sidebar({
                               </>,
                             )}
                             {(!collapsed.has(projectId) || search) && (
-                              <div className="organization-children">{entries.map(row)}</div>
+                              <div className="ml-2.5">{entries.map(row)}</div>
                             )}
                           </div>
                         );
@@ -476,23 +511,23 @@ export const Sidebar = memo(function Sidebar({
             })}
           </section>
           {!visible.length && (
-            <p className="sidebar-empty">
+            <p className="mx-1 my-2 text-xs wrap-anywhere text-secondary">
               {listing ? '正在读取会话…' : query ? '没有匹配的会话' : '暂无会话'}
             </p>
           )}
           {listError && (
-            <p className="sidebar-empty" role="alert">
+            <p className="mx-1 my-2 text-xs wrap-anywhere text-secondary" role="alert">
               {listError}
             </p>
           )}
           {unavailableHistory.length > 0 && (
-            <p className="sidebar-empty" role="status">
+            <p className="mx-1 my-2 text-xs wrap-anywhere text-secondary" role="status">
               {labels.historyUnavailable(new Intl.ListFormat(locale).format(unavailableHistory))}
             </p>
           )}
           {(listError || unavailableHistory.length > 0) && (
             <Button
-              className="load-more"
+              className="my-1.5 block bg-transparent"
               type="button"
               disabled={listing}
               onClick={() => onMore(null)}
@@ -502,7 +537,7 @@ export const Sidebar = memo(function Sidebar({
           )}
           {cursor && (
             <Button
-              className="load-more"
+              className="my-1.5 block bg-transparent"
               type="button"
               disabled={listing}
               onClick={() => onMore(cursor)}
@@ -512,12 +547,18 @@ export const Sidebar = memo(function Sidebar({
           )}
         </nav>
         {organization.removedArchives.length > 0 && (
-          <Button className="load-more" type="button" onClick={() => show({ kind: 'archive' })}>
+          <Button
+            className="my-1.5 block bg-transparent"
+            type="button"
+            onClick={() => show({ kind: 'archive' })}
+          >
             {labels.removedGroupArchives}
           </Button>
         )}
         {organization.workspaces.length > 0 && (
-          <p className="organization-session-notice">归类与工作区记忆仅保留在此窗口。</p>
+          <p className="mx-1 mt-1.5 mb-0 text-[11px] text-secondary">
+            归类与工作区记忆仅保留在此窗口。
+          </p>
         )}
       </aside>
       {action && (

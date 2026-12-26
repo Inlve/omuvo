@@ -17,12 +17,23 @@ export function Welcome({
   localModelFixture: boolean;
 }) {
   return (
-    <section className="welcome" aria-label={translate('welcome.label')}>
-      <h2>{translate('welcome.title')}</h2>
-      {localModelFixture && <p>{labels.localModelWelcome}</p>}
-      <div className="suggestions">
+    <section
+      className="mx-auto mt-auto w-full max-w-(--content-width) px-4 pt-6 text-center"
+      aria-label={translate('welcome.label')}
+    >
+      <h2 className="my-2 text-[clamp(23px,4vw,33px)] font-bold tracking-tight">
+        {translate('welcome.title')}
+      </h2>
+      {localModelFixture && (
+        <p className="m-0 text-sm text-secondary">{labels.localModelWelcome}</p>
+      )}
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
         {suggestions.map(([Icon, label, prompt]) => (
-          <Button onClick={() => onSuggest(translate(prompt))} key={label}>
+          <Button
+            className="bg-input px-2.5 py-2 text-xs"
+            onClick={() => onSuggest(translate(prompt))}
+            key={label}
+          >
             <Icon size={15} />
             {translate(label)}
           </Button>

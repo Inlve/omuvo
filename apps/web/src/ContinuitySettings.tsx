@@ -1,3 +1,4 @@
+import { Button } from '@omuvo/ui';
 import { useState } from 'react';
 import { validPrompt } from './composerDraft';
 import { locale } from './i18n';
@@ -94,7 +95,10 @@ export function ContinuitySettings({
   }
 
   return (
-    <section className="continuity-settings" aria-label={labels.continuity}>
+    <section
+      className="grid gap-2.5 rounded-lg bg-canvas p-3 text-[13px] leading-relaxed [&_h3]:m-0 [&_h4]:m-0 [&_p]:m-0 [&_p]:text-secondary [&_[role=alert]]:text-accent-error"
+      aria-label={labels.continuity}
+    >
       <h3>{labels.continuity}</h3>
       <p>{labels.continuityDisclosure}</p>
       {!available && <p>{labels.continuityUnavailable}</p>}
@@ -112,24 +116,17 @@ export function ContinuitySettings({
           {conflict && (
             <>
               <p role="alert">{labels.continuityConflict}</p>
-              <div className="composer-secondary">
-                <button
-                  type="button"
-                  className="workbench-button"
-                  disabled={busy || Boolean(applyBlock)}
-                  onClick={continuity.useRuntimeState}
-                >
+              <div className="flex flex-wrap items-center gap-2">
+                <Button disabled={busy || Boolean(applyBlock)} onClick={continuity.useRuntimeState}>
                   {labels.continuityUseRuntime}
-                </button>
+                </Button>
                 {conflict.state && (
-                  <button
-                    type="button"
-                    className="workbench-button"
+                  <Button
                     disabled={busy || Boolean(capacityIssue)}
                     onClick={continuity.saveLocalPreferences}
                   >
                     {labels.continuityUseLocal}
-                  </button>
+                  </Button>
                 )}
               </div>
               {applyBlock && (
@@ -143,77 +140,54 @@ export function ContinuitySettings({
               )}
             </>
           )}
-          <div className="composer-secondary">
-            <button
-              type="button"
-              className="workbench-button"
-              disabled={busy}
-              onClick={() => void continuity.refresh()}
-            >
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabled={busy} onClick={() => void continuity.refresh()}>
               {labels.continuityRefresh}
-            </button>
+            </Button>
             {effectiveState && (
-              <button
-                type="button"
-                className="workbench-button"
-                disabled={!clearRevision}
-                onClick={() => requestClear('all')}
-              >
+              <Button disabled={!clearRevision} onClick={() => requestClear('all')}>
                 {labels.continuityDisable}
-              </button>
+              </Button>
             )}
             {!conflict &&
               (saved ? (
                 issue === 'write' && (
-                  <button
-                    type="button"
-                    className="workbench-button"
+                  <Button
                     disabled={!editable || Boolean(capacityIssue)}
                     onClick={continuity.saveLocalPreferences}
                   >
                     {labels.continuityUseLocal}
-                  </button>
+                  </Button>
                 )
               ) : (
-                <button
-                  type="button"
-                  className="workbench-button"
+                <Button
                   disabled={!editable || !ready || Boolean(capacityIssue)}
                   onClick={() => continuity.setState(preferences)}
                 >
                   {labels.continuityEnable}
-                </button>
+                </Button>
               ))}
           </div>
           {saved && !conflict && (
             <>
-              <h4>{labels.savedDrafts}</h4>
+              <h4 className="pt-2">{labels.savedDrafts}</h4>
               <p>{labels.savedDraftDisclosure}</p>
-              <div className="composer-secondary">
+              <div className="flex flex-wrap items-center gap-2">
                 {drafts ? (
-                  <button
-                    type="button"
-                    className="workbench-button"
-                    disabled={!editable}
-                    onClick={() => requestClear('drafts')}
-                  >
+                  <Button disabled={!editable} onClick={() => requestClear('drafts')}>
                     {labels.savedDraftDisable}
-                  </button>
+                  </Button>
                 ) : (
-                  <button
-                    type="button"
-                    className="workbench-button"
+                  <Button
                     disabled={!editable || Boolean(capacityIssue)}
                     onClick={() => continuity.setState(withSavedDrafts(preferences, []))}
                   >
                     {labels.savedDraftEnable}
-                  </button>
+                  </Button>
                 )}
                 {drafts && sessionId && (
                   <>
-                    <button
-                      type="button"
-                      className="workbench-button"
+                    <Button
                       disabled={!editable || !nextDraftState || Boolean(draftCapacityIssue)}
                       onClick={() => {
                         if (nextDraftState && !draftCapacityIssue)
@@ -221,20 +195,16 @@ export function ContinuitySettings({
                       }}
                     >
                       {archivedDraft ? labels.savedDraftReplace : labels.savedDraftSave}
-                    </button>
+                    </Button>
                     {archivedDraft && (
                       <>
-                        <button
-                          type="button"
-                          className="workbench-button"
+                        <Button
                           disabled={!editable || !canRestore}
                           onClick={() => onRestore(archivedDraft.text)}
                         >
                           {labels.savedDraftRestore}
-                        </button>
-                        <button
-                          type="button"
-                          className="workbench-button"
+                        </Button>
+                        <Button
                           disabled={!editable}
                           onClick={() =>
                             continuity.setState(
@@ -246,7 +216,7 @@ export function ContinuitySettings({
                           }
                         >
                           {labels.savedDraftRemove}
-                        </button>
+                        </Button>
                       </>
                     )}
                   </>
@@ -260,27 +230,20 @@ export function ContinuitySettings({
             </>
           )}
           {confirmClear && (
-            <div className="composer-secondary">
+            <div className="flex flex-wrap items-center gap-2">
               <p>
                 {confirmClear === 'drafts'
                   ? labels.savedDraftConfirmClear
                   : labels.continuityConfirmClear}
               </p>
-              <button
-                type="button"
-                className="workbench-button"
+              <Button
                 disabled={confirmClear === 'all' ? !clearRevision : !editable}
+                className="primary-action"
                 onClick={clear}
               >
                 {labels.continuityConfirm}
-              </button>
-              <button
-                type="button"
-                className="workbench-button"
-                onClick={() => setConfirmation(undefined)}
-              >
-                {labels.close}
-              </button>
+              </Button>
+              <Button onClick={() => setConfirmation(undefined)}>{labels.close}</Button>
             </div>
           )}
         </>

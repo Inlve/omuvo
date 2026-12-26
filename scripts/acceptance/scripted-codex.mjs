@@ -226,6 +226,43 @@ input.on('line', (line) => {
           },
         });
       }
+      if (composer && text === 'Inspect local output') {
+        for (const item of [
+          {
+            id: 'local-patch',
+            type: 'fileChange',
+            changes: [{ path: 'src/local.ts', diff: '@@ -1 +1 @@\n-before\n+local patch' }],
+          },
+          {
+            id: 'missing-patch',
+            type: 'fileChange',
+            changes: [{ path: 'missing.txt' }],
+          },
+          {
+            id: 'long-command',
+            type: 'commandExecution',
+            command: 'Truncated command',
+            aggregatedOutput: 'Fixture log '.repeat(360) + 'hidden tail',
+            status: 'cancelled',
+          },
+          {
+            id: 'empty-command',
+            type: 'commandExecution',
+            command: 'Empty command',
+            exitCode: 0,
+          },
+          {
+            id: 'failed-command',
+            type: 'commandExecution',
+            command: 'Failed command',
+            aggregatedOutput: 'Local error output',
+            exitCode: 7,
+            status: 'failed',
+          },
+        ]) {
+          notify('item/completed', { threadId, turnId: turn.id, item });
+        }
+      }
       if (composer && text === 'Dock review') {
         notify('item/completed', {
           threadId,

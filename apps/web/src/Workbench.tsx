@@ -170,6 +170,7 @@ export function Workbench({
   }
 
   function library() {
+    if (drawer) returnFocus.current = true;
     conversation();
     onMemory();
   }
@@ -185,19 +186,19 @@ export function Workbench({
       minSize={layoutWidthBounds.sidebarWidth.min}
       maxSize={layoutWidthBounds.sidebarWidth.max}
     >
-      <div ref={sidebarSlot} className="sidebar-slot" hidden={!showSidebar}>
+      <div ref={sidebarSlot} data-sidebar-slot="" className="h-full" hidden={!showSidebar}>
         {sidebar}
       </div>
     </Panel>
   );
   const center = (
     <Panel key="content" id="content" minSize={0}>
-      <div className="workbench-center" data-workbench-content="" inert={drawer}>
-        <div className="conversation-view" hidden={activity !== 'conversation'}>
+      <div className="h-full" data-workbench-content="" inert={drawer}>
+        <div className="h-full" hidden={activity !== 'conversation'}>
           {children}
         </div>
         {activity === 'reviews' && (
-          <section className="alternate-view">
+          <section className="h-full p-6 text-[13px] text-secondary">
             <p>{labels.reviewsUnavailable}</p>
           </section>
         )}
@@ -207,13 +208,18 @@ export function Workbench({
 
   return (
     <div
-      className={right ? 'workspace sidebar-right' : 'workspace'}
+      className="workspace relative isolate grid h-dvh w-full grid-cols-[var(--rail-width)_minmax(0,1fr)] grid-rows-[var(--topbar-height)_minmax(0,1fr)_calc(var(--statusbar-height)+env(safe-area-inset-bottom))] overflow-hidden bg-chrome max-[681px]:grid-cols-1"
+      data-sidebar-position={layout.sidebarPosition}
       style={layoutStyle}
       data-activity={activity}
     >
-      <header className="main-header" inert={drawer} aria-hidden={drawer}>
-        <div className="identity">
-          <BrandMark /> <span>omuvo</span>
+      <header
+        className="col-span-full flex min-w-0 items-center gap-2 px-2.5 max-[681px]:gap-1 max-[681px]:px-1.5"
+        inert={drawer}
+        aria-hidden={drawer}
+      >
+        <div className="mr-2 flex flex-none items-center gap-2 text-sm font-semibold tracking-tight max-[681px]:mr-0">
+          <BrandMark /> <span className="max-[681px]:hidden">omuvo</span>
         </div>
         {activity === 'conversation' && (
           <IconButton
@@ -226,23 +232,23 @@ export function Workbench({
             <PanelLeftOpen size={16} />
           </IconButton>
         )}
-        <div className="header-title">
+        <div className="flex min-w-0 flex-1 items-center gap-2 [&_h1]:m-0 [&_h1]:truncate [&_h1]:text-[13px] [&_h1]:font-medium">
           {activity === 'conversation' ? heading : <h1>{labels.reviews}</h1>}
         </div>
         <Button
-          className="command-trigger"
+          className="min-h-[26px] shrink-0 py-0 text-xs whitespace-nowrap text-secondary"
           aria-label={labels.commands}
           aria-haspopup="dialog"
           onClick={() => setPalette(true)}
         >
           <Search size={14} />
-          <span>{labels.commands}</span>
-          <kbd>⌘K</kbd>
+          <span className="max-[681px]:hidden">{labels.commands}</span>
+          <kbd className="ml-3 font-code text-[11px] text-muted max-[681px]:hidden">⌘K</kbd>
         </Button>
         {activity === 'conversation' && headerActions}
       </header>
       <nav
-        className="activity-rail"
+        className="col-start-1 row-start-2 z-30 flex w-(--rail-width) flex-col items-center gap-1 bg-chrome py-1.5 [&[hidden]]:hidden"
         aria-label={labels.navigation}
         hidden={narrow && !drawer && activity === 'conversation'}
       >
@@ -270,7 +276,7 @@ export function Workbench({
           </IconButton>
         )}
         <IconButton
-          className="activity-layout"
+          className="mt-auto"
           aria-label={labels.layout}
           title={labels.layout}
           onClick={() => settings.current?.showModal()}
@@ -279,7 +285,8 @@ export function Workbench({
         </IconButton>
       </nav>
       <Group
-        className="workbench-panels"
+        data-panels=""
+        className="col-start-2 row-start-2 min-h-0 min-w-0 bg-canvas max-[681px]:col-start-1"
         elementRef={group}
         orientation="horizontal"
         onLayoutChanged={(sizes, meta) => {
@@ -298,14 +305,14 @@ export function Workbench({
             key="divider"
             elementRef={separator}
             aria-label={labels.width}
-            className="sidebar-resizer"
+            className="w-0.5 bg-transparent outline-none hover:bg-focus focus-visible:bg-focus data-[separator=hover]:bg-focus data-[separator=active]:bg-focus"
           />
         )}
         {right ? side : center}
       </Group>
       {drawer && (
         <Button
-          className="sidebar-backdrop"
+          className="fixed inset-x-0 top-(--topbar-height) bottom-[calc(var(--statusbar-height)+env(safe-area-inset-bottom))] z-20 rounded-none bg-chrome/65 enabled:hover:bg-chrome/65"
           aria-label={labels.close + ' ' + labels.sidebar}
           onClick={() => {
             returnFocus.current = true;
@@ -313,7 +320,11 @@ export function Workbench({
           }}
         />
       )}
-      <footer className="workbench-status" aria-label={labels.status} inert={drawer}>
+      <footer
+        className="col-span-full row-start-3 flex min-w-0 items-center gap-2 px-2.5 pb-[env(safe-area-inset-bottom)] font-code text-[11px] whitespace-nowrap text-secondary tabular-nums max-[681px]:gap-1"
+        aria-label={labels.status}
+        inert={drawer}
+      >
         <span role="status" data-runtime-state={runtimeState}>
           <StatusPill
             tone={
@@ -328,15 +339,19 @@ export function Workbench({
             <RefreshCw size={13} />
           </IconButton>
         )}
-        <div className="status-agent">
-          <span>
+        <div className="ml-auto flex min-w-0 items-center gap-2 overflow-hidden max-[681px]:gap-1">
+          <span className="flex shrink-0 items-center gap-1">
             <Terminal size={13} /> {labels.agent} · {agentName}
           </span>
           {layout.showQuota && (
             <Button onClick={() => quota.current?.showModal()}>{labels.quota}</Button>
           )}
           {modelStatus && (
-            <span data-model-status="" title={modelStatus + ' · ' + labels.modelSource}>
+            <span
+              className="truncate"
+              data-model-status=""
+              title={modelStatus + ' · ' + labels.modelSource}
+            >
               {modelStatus}
             </span>
           )}
@@ -374,18 +389,22 @@ export function Workbench({
           ]}
         />
       )}
-      <dialog ref={settings} className="workbench-dialog" aria-label={labels.layout}>
-        <header className="workbench-dialog-header">
-          <h2>{labels.layout}</h2>
+      <dialog
+        ref={settings}
+        className="omu-surface w-[430px] border-none p-4"
+        aria-label={labels.layout}
+      >
+        <header className="flex items-center justify-between gap-2">
+          <h2 className="m-0 text-sm">{labels.layout}</h2>
           <form method="dialog">
             <IconButton type="submit" aria-label={labels.close}>
               <X size={17} />
             </IconButton>
           </form>
         </header>
-        <div className="layout-controls">
+        <div className="my-4 grid min-w-0 grid-cols-1 gap-3 [&_input]:max-w-1/2 [&_input]:accent-primary [&_label]:flex [&_label]:items-center [&_label]:justify-between [&_.omu-tabs]:max-w-full [&_.omu-tabs]:flex-wrap">
           <ThemeSettings />
-          <div className="shortcut-options">
+          <div className="grid gap-1.5 [&_.omu-tabs]:grid [&_button]:justify-start [&_button]:text-left">
             <span>{labels.sendShortcut}</span>
             <SegmentedTabs
               aria-label={labels.sendShortcut}
@@ -425,7 +444,7 @@ export function Workbench({
               onChange={(event) => resizeWidth('readingWidth', event.target.valueAsNumber)}
             />
           </label>
-          <div className="layout-choice">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             {labels.sidebarPosition}
             <SegmentedTabs
               aria-label={labels.sidebarPosition}
@@ -469,11 +488,11 @@ export function Workbench({
       </dialog>
       <dialog
         ref={quota}
-        className="workbench-dialog"
+        className="omu-surface w-[430px] border-none p-4"
         aria-label={agentName + ' · ' + labels.quotaDetails}
       >
-        <header className="workbench-dialog-header">
-          <h2>
+        <header className="flex items-center justify-between gap-2">
+          <h2 className="m-0 text-sm">
             {agentName} · {labels.quotaDetails}
           </h2>
           <form method="dialog">
@@ -482,7 +501,7 @@ export function Workbench({
             </IconButton>
           </form>
         </header>
-        <p>{labels.quotaUnavailable}</p>
+        <p className="text-secondary">{labels.quotaUnavailable}</p>
       </dialog>
     </div>
   );

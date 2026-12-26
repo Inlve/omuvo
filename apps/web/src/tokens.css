@@ -9,18 +9,11 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --surface: var(--bg-canvas);
-  --sidebar: var(--bg-sidebar);
-  --line: var(--border-subtle);
-  --accent: var(--text-primary);
-  --accent-dark: var(--text-primary);
-  --accent-soft: var(--bg-selected);
   --content-width: 760px;
 }
 
 code,
-pre,
-.workbench-status {
+pre {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }

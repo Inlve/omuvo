@@ -1,3 +1,4 @@
+import { Button } from '@omuvo/ui';
 import {
   isValidElement,
   lazy,
@@ -30,26 +31,28 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     typeof className === 'string' ? className.match(/(?:^| )language-(\S+)/)?.[1] : undefined;
 
   return (
-    <div className="code-block">
-      <div className="code-tools">
+    <div className="code-block my-3 overflow-hidden rounded-lg border border-solid border-default">
+      <div className="flex items-center justify-between gap-1 bg-sidebar py-1 pr-2 pl-3 font-code text-xs text-secondary tabular-nums">
         <span>{language || labels.codeLabel}</span>
         <CodeBlockActions getText={() => pre.current?.textContent || ''} />
       </div>
-      <pre ref={pre}>{children}</pre>
+      <pre ref={pre} className="bg-terminal p-3 text-[13px]">
+        {children}
+      </pre>
     </div>
   );
 }
 
 const components: Components = {
   pre: CodeBlock,
-  a: ({ children }) => <span className="markdown-link">{children}</span>,
+  a: ({ children }) => <span className="text-primary underline">{children}</span>,
   img: ({ alt }) => (
-    <span className="markdown-image">
+    <span className="text-secondary">
       {alt ? `[${labels.imageLabel}：${alt}]` : `[${labels.imageLabel}]`}
     </span>
   ),
   table: ({ children }) => (
-    <div className="table-scroll">
+    <div className="overflow-auto">
       <table>{children}</table>
     </div>
   ),
@@ -79,7 +82,7 @@ const RenderMarkdown = memo(function RenderMarkdown({
     </Markdown>
   );
   return (
-    <div className="markdown">
+    <div className="markdown text-sm leading-[1.65] wrap-anywhere">
       {!streaming && text.includes('$') ? (
         <Suspense fallback={content}>
           <MathMarkdown text={text} components={components} />
@@ -117,7 +120,9 @@ const stepStatus = {
 };
 
 function Truncation({ truncated }: { truncated: boolean }) {
-  return truncated ? <small className="timeline-note">{labels.truncated}</small> : null;
+  return truncated ? (
+    <small className="my-1 block text-xs text-secondary">{labels.truncated}</small>
+  ) : null;
 }
 
 type Plan = Extract<TimelineEntry, { kind: 'plan' }>;
@@ -128,10 +133,10 @@ export function PlanStepsTray({ plan }: { plan: Plan }) {
     steps?.find((step) => step.status === 'running') ??
     steps?.find((step) => step.status === 'pending');
   return (
-    <details className="plan-tray">
-      <summary>
+    <details className="group/plan max-h-[20vh] overflow-auto rounded-md border border-solid border-subtle bg-elevated px-2 font-code text-xs leading-[22px] wrap-anywhere">
+      <summary className="flex h-[26px] cursor-pointer items-center gap-2 whitespace-nowrap group-open/plan:[&_svg]:rotate-90">
         <ChevronRight size={14} />
-        <span className="plan-dot" />
+        <span className="size-1.5 flex-none rounded-full bg-accent-running" />
         {labels.planTitle}
         {steps?.length ? (
           <>
@@ -139,11 +144,11 @@ export function PlanStepsTray({ plan }: { plan: Plan }) {
             · {steps.filter((step) => step.status === 'completed').length}/{steps.length}
           </>
         ) : null}
-        <span className="plan-current">{current?.text ?? plan.text}</span>
+        <span className="truncate text-secondary">{current?.text ?? plan.text}</span>
       </summary>
       {plan.text && <RenderMarkdown text={plan.text} streaming={plan.status === 'streaming'} />}
       {steps?.length ? (
-        <ol className="plan-steps">
+        <ol className="mt-1 mb-2 pl-6 group-open/plan:list-none [&_small]:text-secondary">
           {steps.map((step, index) => (
             <li key={index}>
               <span aria-label={stepStatus[step.status]} role="img">
@@ -167,15 +172,15 @@ function ToolCallBlock({
   located: boolean;
 }) {
   return (
-    <details className="activity tool-call" open={located || undefined}>
+    <details className="timeline-activity font-code tabular-nums" open={located || undefined}>
       <summary>
         <ChevronRight size={14} />
         <Terminal size={15} />
         <span title={item.title}>{item.title || activity.tool[0]}</span>
         <small>{entryStatus[item.status]}</small>
       </summary>
-      <p className="tool-kind">{item.toolKind}</p>
-      <pre>
+      <p className="my-1 text-xs wrap-anywhere text-secondary">{item.toolKind}</p>
+      <pre className="my-2 max-h-60 overflow-auto rounded-md bg-terminal p-2 wrap-anywhere whitespace-pre-wrap">
         {item.text || labels.emptyTool}
         {item.exitCode !== undefined && '\n' + labels.exitCode + ' ' + item.exitCode}
       </pre>
@@ -194,10 +199,14 @@ function TurnAnchorRail({
   const turns = new Map<string, string>();
   for (const item of items) if (!turns.has(item.turnId)) turns.set(item.turnId, item.itemId);
   return (
-    <nav aria-label={labels.turnNavigation} className="turn-anchor-rail">
+    <nav
+      aria-label={labels.turnNavigation}
+      className="absolute top-1/2 right-2 grid max-h-[60%] -translate-y-1/2 overflow-auto [scrollbar-width:none]"
+    >
       {Array.from(turns, ([turnId, itemId], index) => (
-        <button
+        <Button
           key={turnId}
+          className="size-5 min-h-0 bg-transparent p-0 text-muted after:size-[5px] after:rounded-full after:bg-current hover:text-primary focus-visible:-outline-offset-2"
           type="button"
           aria-label={labels.locateTurn(index + 1)}
           onClick={() => onSelect(itemId)}
@@ -220,7 +229,7 @@ const TimelineItem = memo(function TimelineItem({
 }: {
   agentName: string;
   item: TimelineEntry;
-  onChangeSelect: (itemId: string) => void;
+  onChangeSelect: (opener: HTMLButtonElement, itemId: string) => void;
   onQuote: (text: string) => void;
   onEdit?: (text: string) => void;
   located: boolean;
@@ -234,10 +243,14 @@ const TimelineItem = memo(function TimelineItem({
     return (
       <article
         aria-label={assistant ? agentName : labels.you}
-        className={assistant ? 'assistant-message' : 'user-message'}
+        className={
+          assistant
+            ? 'assistant-message min-w-0'
+            : 'ml-auto w-fit max-w-[min(88%,620px)] rounded-lg bg-user-bubble px-3 py-2 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap'
+        }
       >
         {assistant && (
-          <div className="assistant-label">
+          <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold [&_svg]:text-secondary">
             <Sparkles size={15} /> {agentName}
           </div>
         )}
@@ -248,20 +261,23 @@ const TimelineItem = memo(function TimelineItem({
         )}
         <Truncation truncated={item.truncated} />
         {item.text && item.status !== 'streaming' && (
-          <div className="message-actions" aria-label={labels.messageActions}>
+          <div
+            className="message-actions mt-1.5 flex flex-wrap gap-1"
+            aria-label={labels.messageActions}
+          >
             {mayFold && !located && (
-              <button type="button" aria-expanded={!folded} onClick={() => setExpanded(folded)}>
+              <Button type="button" aria-expanded={!folded} onClick={() => setExpanded(folded)}>
                 {folded ? labels.expandMessage : labels.collapseMessage}
-              </button>
+              </Button>
             )}
             <MessageCopyAction text={item.text} />
-            <button type="button" onClick={() => onQuote(item.text)}>
+            <Button type="button" onClick={() => onQuote(item.text)}>
               <Quote size={14} aria-hidden="true" /> {labels.quoteMessage}
-            </button>
+            </Button>
             {!assistant && !item.truncated && onEdit && (
-              <button type="button" onClick={() => onEdit(item.text)}>
+              <Button type="button" onClick={() => onEdit(item.text)}>
                 {labels.editMessage}
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -270,13 +286,13 @@ const TimelineItem = memo(function TimelineItem({
   }
   if (item.kind === 'diff') {
     return (
-      <button
+      <Button
         type="button"
-        className="workbench-button timeline-change"
-        onClick={() => onChangeSelect(item.itemId)}
+        className="max-w-full wrap-anywhere"
+        onClick={(event) => onChangeSelect(event.currentTarget, item.itemId)}
       >
         <ListChecks size={15} /> {labels.showChanges} {item.pathLabel}
-      </button>
+      </Button>
     );
   }
 
@@ -284,7 +300,7 @@ const TimelineItem = memo(function TimelineItem({
   const [label, Icon] = activity[item.kind];
   const title = item.kind === 'attachment' || item.kind === 'unknown' ? item.label : undefined;
   return (
-    <details className="activity" open={located || undefined}>
+    <details className="timeline-activity" open={located || undefined}>
       <summary>
         <ChevronRight size={14} />
         <Icon size={15} />
@@ -295,7 +311,7 @@ const TimelineItem = memo(function TimelineItem({
         <RenderMarkdown text={item.text} />
       )}
       {item.kind === 'plan' && Boolean(item.steps?.length) && (
-        <ol className="plan-steps">
+        <ol className="mt-1 mb-2 pl-6 group-open/plan:list-none [&_small]:text-secondary">
           {item.steps?.map((step, index) => (
             <li key={index}>
               {step.text} <small>{stepStatus[step.status]}</small>
@@ -364,7 +380,7 @@ export function Conversation({
   requests: Interaction[];
   synchronized: boolean;
   activePlanId?: string;
-  onChangeSelect: (itemId: string) => void;
+  onChangeSelect: (opener: HTMLButtonElement, itemId: string) => void;
   onQuote: (text: string) => void;
   onEdit?: (text: string) => void;
   children?: ReactNode;
@@ -558,11 +574,12 @@ export function Conversation({
   }
 
   return (
-    <div className="conversation-shell">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <ConversationFind items={visibleItems} resultId={resultId} onSelect={locate} />
       <div
         ref={viewport}
-        className="conversation"
+        data-reading-viewport=""
+        className="min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none]"
         onScroll={(event) => {
           const node = event.currentTarget;
           if (!whenVisible(node)) return;
@@ -579,20 +596,26 @@ export function Conversation({
           });
         }}
       >
-        <div ref={timeline} className="timeline">
+        <div
+          ref={timeline}
+          className="mx-auto flex max-w-(--content-width) flex-col gap-[18px] pt-3 pr-8 pb-4 pl-4"
+        >
           {history.earlier !== 'none' && (
-            <div className="earlier-history">
+            <div className="flex flex-wrap items-center gap-2">
               {history.mayLoad && (
-                <button
+                <Button
                   type="button"
-                  className="workbench-button"
+                  className="text-xs"
                   onClick={loadEarlier}
                   disabled={history.loading}
                 >
                   {history.loading ? labels.loadingEarlier : labels.loadEarlier}
-                </button>
+                </Button>
               )}
-              <p className="timeline-note" role={history.failed ? 'alert' : undefined}>
+              <p
+                className="my-1 block text-xs text-secondary"
+                role={history.failed ? 'alert' : undefined}
+              >
                 {history.failed
                   ? labels.earlierError
                   : history.shifted
@@ -607,6 +630,7 @@ export function Conversation({
             <div
               key={item.itemId}
               data-timeline-item={item.itemId}
+              className="min-w-0 data-located:rounded-md data-located:outline-2 data-located:outline-offset-4 data-located:outline-focus"
               data-located={item.itemId === resultId || undefined}
             >
               <TimelineItem
@@ -621,7 +645,10 @@ export function Conversation({
                 closed
                   .filter((record) => record.turnId === item.turnId)
                   .map((record) => (
-                    <small className="interaction-record" key={record.interactionId}>
+                    <small
+                      className="block font-code text-[11px] leading-6 text-secondary tabular-nums"
+                      key={record.interactionId}
+                    >
                       {record.kind === 'approval' ? labels.approvalClosed : labels.questionClosed}
                     </small>
                   ))}
@@ -629,16 +656,17 @@ export function Conversation({
           ))}
           {children}
           {running && (
-            <div className="thinking" role="status">
-              <span /> {labels.agentThinking(agentName)}
+            <div className="flex items-center gap-2 text-[13px] text-secondary" role="status">
+              <span className="size-1.5 animate-pulse rounded-full bg-focus" />{' '}
+              {labels.agentThinking(agentName)}
             </div>
           )}
         </div>
       </div>
       <TurnAnchorRail items={visibleItems} onSelect={restoreLocatedItem} />
       {newOutput && (
-        <button
-          className="workbench-button jump-to-latest"
+        <Button
+          className="absolute right-5 bottom-3 z-1 bg-elevated shadow-overlay"
           type="button"
           onClick={() => {
             const node = viewport.current;
@@ -649,7 +677,7 @@ export function Conversation({
           }}
         >
           {labels.newOutput}
-        </button>
+        </Button>
       )}
     </div>
   );

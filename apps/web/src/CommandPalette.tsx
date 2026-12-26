@@ -24,14 +24,22 @@ export function CommandPalette({
     action();
   }
   return (
-    <dialog className="command-palette" ref={dialog} aria-label={labels.commands} onClose={onClose}>
+    <dialog
+      className="omu-surface mt-[min(14vh,100px)] w-[510px] border-none p-1.5"
+      ref={dialog}
+      aria-label={labels.commands}
+      onClose={onClose}
+    >
       <Command label={labels.commands}>
-        <div className="command-search">
+        <div className="flex min-w-0 items-center gap-2 p-2 focus-within:inset-ring-1 focus-within:inset-ring-focus">
           <Search size={16} />
-          <Command.Input placeholder={labels.commands} />
-          <kbd>Esc</kbd>
+          <Command.Input
+            className="min-w-0 flex-1 border-none bg-transparent outline-none!"
+            placeholder={labels.commands}
+          />
+          <kbd className="font-code text-[11px] text-muted">Esc</kbd>
         </div>
-        <Command.List>
+        <Command.List className="max-h-[min(380px,55dvh)] overflow-auto">
           <Command.Empty>{labels.noCommands}</Command.Empty>
           {commands.map(({ label, run: action }) => (
             <Command.Item key={label} value={label} onSelect={() => run(action)}>

@@ -1,3 +1,4 @@
+import { Button, Input } from '@omuvo/ui';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search } from 'lucide-react';
 import type { TimelineItem } from '@omuvo/protocol/v1';
@@ -41,10 +42,10 @@ export function ConversationFind({
   }
 
   return (
-    <div className="conversation-tools">
+    <div className="flex justify-end px-3 py-1">
       {finding ? (
         <form
-          className="conversation-find"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-secondary"
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
@@ -54,7 +55,8 @@ export function ConversationFind({
             if (event.key === 'Escape' && !event.nativeEvent.isComposing) close();
           }}
         >
-          <input
+          <Input
+            className="min-w-0 flex-1"
             type="search"
             aria-label={labels.findMessages}
             placeholder={labels.findLoadedMessages}
@@ -69,30 +71,25 @@ export function ConversationFind({
           <output aria-live="polite">
             {query.trim() && labels.findCount(index + 1, matches.length)}
           </output>
-          <button
+          <Button
             type="button"
             aria-label={labels.previousMatch}
             disabled={!matches.length}
             onClick={() => locate(-1)}
           >
             <ChevronUp size={16} />
-          </button>
-          <button type="submit" aria-label={labels.nextMatch} disabled={!matches.length}>
+          </Button>
+          <Button type="submit" aria-label={labels.nextMatch} disabled={!matches.length}>
             <ChevronDown size={16} />
-          </button>
-          <button type="button" onClick={close}>
+          </Button>
+          <Button type="button" onClick={close}>
             {labels.close}
-          </button>
+          </Button>
         </form>
       ) : (
-        <button
-          ref={opener}
-          className="workbench-button"
-          type="button"
-          onClick={() => setFinding(true)}
-        >
+        <Button ref={opener} className="text-xs" type="button" onClick={() => setFinding(true)}>
           <Search size={14} /> {labels.findMessages}
-        </button>
+        </Button>
       )}
     </div>
   );
